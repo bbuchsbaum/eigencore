@@ -804,14 +804,15 @@ extern "C" SEXP eigencore_shift_invert_lanczos_dense(SEXP A_, SEXP sigma_,
     error("sigma must be finite");
   }
 
-  std::vector<double> lu(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
-  std::memcpy(lu.data(), REAL(A_), sizeof(double) * static_cast<size_t>(n) * static_cast<size_t>(n));
+  // R owns the workspace so a factorization error also releases it.
+  double* lu = reinterpret_cast<double*>(R_alloc(static_cast<size_t>(n) * n, sizeof(double)));
+  std::memcpy(lu, REAL(A_), sizeof(double) * static_cast<size_t>(n) * static_cast<size_t>(n));
   for (int i = 0; i < n; ++i) {
     lu[static_cast<int64_t>(i) + static_cast<int64_t>(i) * n] -= sigma;
   }
-  std::vector<int> pivots(static_cast<size_t>(n), 0);
+  int* pivots = reinterpret_cast<int*>(R_alloc(n, sizeof(int)));
   int info = 0;
-  F77_CALL(dgetrf)(&n, &n, lu.data(), &n, pivots.data(), &info);
+  F77_CALL(dgetrf)(&n, &n, lu, &n, pivots, &info);
   if (info < 0) {
     error("LAPACK dgetrf failed for native dense shift-invert with info=%d", info);
   }
@@ -850,8 +851,8 @@ extern "C" SEXP eigencore_shift_invert_lanczos_dense(SEXP A_, SEXP sigma_,
     REAL(history_max_residual_)[i] = R_PosInf;
   }
 
-  std::vector<double> apply_work(static_cast<size_t>(n), 0.0);
-  DenseShiftInvertOperator impl = {n, lu.data(), pivots.data(), apply_work.data()};
+  double* apply_work = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
+  DenseShiftInvertOperator impl = {n, lu, pivots, apply_work};
   int iterations = 0;
   int matvecs = 0;
   const int status = native_lanczos_run(
@@ -926,8 +927,8 @@ extern "C" SEXP eigencore_shift_invert_lanczos_tridiagonal(
   const double* lower = REAL(lower_);
   const double* diag = REAL(diag_);
   const double* upper = REAL(upper_);
-  std::vector<double> cprime(static_cast<size_t>(n > 1 ? n - 1 : 1), 0.0);
-  std::vector<double> denom(static_cast<size_t>(n), 0.0);
+  double* cprime = reinterpret_cast<double*>(R_alloc(n > 1 ? n - 1 : 1, sizeof(double)));
+  double* denom = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
   if (fabs(diag[0]) <= DBL_EPSILON) {
     error("native tridiagonal shift-invert factorization has a zero first pivot; perturb sigma");
   }
@@ -976,9 +977,9 @@ extern "C" SEXP eigencore_shift_invert_lanczos_tridiagonal(
     REAL(history_max_residual_)[i] = R_PosInf;
   }
 
-  std::vector<double> apply_work(static_cast<size_t>(n), 0.0);
+  double* apply_work = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
   TridiagonalShiftInvertOperator impl = {
-    n, lower, cprime.data(), denom.data(), apply_work.data()
+    n, lower, cprime, denom, apply_work
   };
   int iterations = 0;
   int matvecs = 0;
@@ -1062,8 +1063,8 @@ extern "C" SEXP eigencore_shift_invert_lanczos_tridiagonal_generalized(
     }
   }
 
-  std::vector<double> cprime(static_cast<size_t>(n > 1 ? n - 1 : 1), 0.0);
-  std::vector<double> denom(static_cast<size_t>(n), 0.0);
+  double* cprime = reinterpret_cast<double*>(R_alloc(n > 1 ? n - 1 : 1, sizeof(double)));
+  double* denom = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
   if (fabs(diag[0]) <= DBL_EPSILON) {
     error("native generalized tridiagonal shift-invert factorization has a zero first pivot; perturb sigma");
   }
@@ -1112,9 +1113,9 @@ extern "C" SEXP eigencore_shift_invert_lanczos_tridiagonal_generalized(
     REAL(history_max_residual_)[i] = R_PosInf;
   }
 
-  std::vector<double> apply_work(static_cast<size_t>(n), 0.0);
+  double* apply_work = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
   TridiagonalGeneralizedShiftInvertOperator impl = {
-    n, lower, cprime.data(), denom.data(), sqrt_metric, apply_work.data()
+    n, lower, cprime, denom, sqrt_metric, apply_work
   };
   int iterations = 0;
   int matvecs = 0;
@@ -1198,11 +1199,11 @@ extern "C" SEXP eigencore_shift_invert_lanczos_dense_generalized(
     error("sigma must be finite");
   }
 
-  std::vector<double> chol(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
-  std::memcpy(chol.data(), REAL(B_), sizeof(double) * static_cast<size_t>(n) * static_cast<size_t>(n));
+  double* chol = reinterpret_cast<double*>(R_alloc(static_cast<size_t>(n) * n, sizeof(double)));
+  std::memcpy(chol, REAL(B_), sizeof(double) * static_cast<size_t>(n) * static_cast<size_t>(n));
   char uplo = 'U';
   int info = 0;
-  F77_CALL(dpotrf)(&uplo, &n, chol.data(), &n, &info FCONE);
+  F77_CALL(dpotrf)(&uplo, &n, chol, &n, &info FCONE);
   if (info != 0) {
     error("LAPACK dpotrf failed for native generalized shift-invert B with info=%d", info);
   }
@@ -1212,12 +1213,12 @@ extern "C" SEXP eigencore_shift_invert_lanczos_dense_generalized(
     }
   }
 
-  std::vector<double> lu(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
+  double* lu = reinterpret_cast<double*>(R_alloc(static_cast<size_t>(n) * n, sizeof(double)));
   for (int64_t pos = 0; pos < static_cast<int64_t>(n) * n; ++pos) {
     lu[static_cast<size_t>(pos)] = REAL(A_)[pos] - sigma * REAL(B_)[pos];
   }
-  std::vector<int> pivots(static_cast<size_t>(n), 0);
-  F77_CALL(dgetrf)(&n, &n, lu.data(), &n, pivots.data(), &info);
+  int* pivots = reinterpret_cast<int*>(R_alloc(n, sizeof(int)));
+  F77_CALL(dgetrf)(&n, &n, lu, &n, pivots, &info);
   if (info < 0) {
     error("LAPACK dgetrf failed for native dense generalized shift-invert with info=%d", info);
   }
@@ -1256,10 +1257,10 @@ extern "C" SEXP eigencore_shift_invert_lanczos_dense_generalized(
     REAL(history_max_residual_)[i] = R_PosInf;
   }
 
-  std::vector<double> rhs(static_cast<size_t>(n), 0.0);
-  std::vector<double> sol(static_cast<size_t>(n), 0.0);
+  double* rhs = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
+  double* sol = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
   DenseGeneralizedShiftInvertOperator impl = {
-    n, lu.data(), pivots.data(), chol.data(), rhs.data(), sol.data()
+    n, lu, pivots, chol, rhs, sol
   };
   int iterations = 0;
   int matvecs = 0;
@@ -1290,7 +1291,7 @@ extern "C" SEXP eigencore_shift_invert_lanczos_dense_generalized(
   setAttrib(cache_, R_NamesSymbol, cache_names_);
 
   SEXP chol_ = PROTECT(allocMatrix(REALSXP, n, n));
-  std::memcpy(REAL(chol_), chol.data(), sizeof(double) * static_cast<size_t>(n) * static_cast<size_t>(n));
+  std::memcpy(REAL(chol_), chol, sizeof(double) * static_cast<size_t>(n) * static_cast<size_t>(n));
 
   SEXP out_ = PROTECT(allocVector(VECSXP, 9));
   SET_VECTOR_ELT(out_, 0, Q_);

@@ -493,20 +493,18 @@ static int native_lobpcg_run(void* impl,
   std::vector<double> constraint_bx;
   if (constraint_cols > 0) {
     constraint_q.assign(static_cast<size_t>(n) * constraint_cols, 0.0);
-    std::memcpy(constraint_q.data(), constraints,
-                sizeof(double) * static_cast<size_t>(n) * constraint_cols);
     constraint_coeff.assign(static_cast<size_t>(constraint_cols) * max_trial_cols, 0.0);
     if (generalized) {
       constraint_bq.assign(static_cast<size_t>(n) * constraint_cols, 0.0);
       constraint_bscratch.assign(static_cast<size_t>(n), 0.0);
       constraint_bx.assign(static_cast<size_t>(n) * max_trial_cols, 0.0);
       constraint_rank = lobpcg_b_orthonormalize_apply(
-        b_impl, b_apply, constraint_q.data(), n, constraint_cols,
+        b_impl, b_apply, constraints, n, constraint_cols,
         100.0 * DBL_EPSILON, constraint_q.data(), constraint_bq.data(), tmp,
         constraint_bscratch.data(), &workspace);
     } else {
       constraint_rank = lobpcg_orthonormalize(
-        constraint_q.data(), n, constraint_cols, 100.0 * DBL_EPSILON,
+        constraints, n, constraint_cols, 100.0 * DBL_EPSILON,
         constraint_q.data(), tmp);
     }
     if (constraint_rank < 0) {
@@ -1250,12 +1248,14 @@ extern "C" SEXP eigencore_lobpcg_csc_shifted_tridiagonal(
     error("shift must be a finite non-negative scalar");
   }
 
-  std::vector<double> lower(static_cast<size_t>(n > 1 ? n - 1 : 1), 0.0);
-  std::vector<double> diag(static_cast<size_t>(n), 0.0);
-  std::vector<double> upper(static_cast<size_t>(n > 1 ? n - 1 : 1), 0.0);
+  // Extraction and the solver can both raise an R error.
+  const int off_diagonal_size = n > 1 ? n - 1 : 1;
+  double* lower = reinterpret_cast<double*>(R_alloc(off_diagonal_size, sizeof(double)));
+  double* diag = reinterpret_cast<double*>(R_alloc(n, sizeof(double)));
+  double* upper = reinterpret_cast<double*>(R_alloc(off_diagonal_size, sizeof(double)));
   const int tri_status = extract_shifted_symmetric_tridiagonal_from_csc(
     INTEGER(i_), INTEGER(p_), REAL(x_), n, shift,
-    lower.data(), diag.data(), upper.data()
+    lower, diag, upper
   );
   if (tri_status == -6) {
     error("CSC matrix is not tridiagonal");
@@ -1271,6 +1271,6 @@ extern "C" SEXP eigencore_lobpcg_csc_shifted_tridiagonal(
   return lobpcg_run_native_checked(
     &impl, eigencore_csc_apply, nullptr, nullptr,
     n, k, maxit, target_kind, tol, REAL(start_),
-    lower.data(), diag.data(), upper.data(),
+    lower, diag, upper,
     nullptr, 0, "CSC shifted-tridiagonal");
 }

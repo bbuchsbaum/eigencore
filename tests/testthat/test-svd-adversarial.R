@@ -965,8 +965,12 @@ test_that("retained IRLBA residual-augmented path certifies a larger sparse wide
 })
 
 test_that("retained IRLBA reused native certificate diagnostics match direct recomputation", {
+  # A wide matrix with separated singular values exercises the retained
+  # solve and the swap back to the original left and right coordinates.
+  d <- exp(-0.05 * (0:79))
+  wide <- Matrix::sparseMatrix(i = seq_along(d), j = seq_along(d), x = d,
+                               dims = c(80L, 120L))
   set.seed(702)
-  wide <- Matrix::t(Matrix::rsparsematrix(600L, 90L, density = 0.03))
   fit <- eigencore:::native_irlba_lbd_retained_svd(
     wide,
     rank = 5L,
@@ -985,6 +989,8 @@ test_that("retained IRLBA reused native certificate diagnostics match direct rec
     tol = 1e-8
   )
 
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$d, head(d, 5L), tolerance = 1e-8)
   expect_true(fit$restart$irlba_lbd_native_certificate_diagnostics_reused)
   expect_true(fit$restart$irlba_lbd_native_certificate_diagnostics_swapped)
   expect_lt(max(abs(fit$certificate$residuals$left - direct$residuals$left)), 1e-10)

@@ -1,3 +1,11 @@
+# eigencore 1.0.4
+
+* Release native factorization and preconditioner workspaces when shift-invert
+  Lanczos or shifted-tridiagonal LOBPCG reports an error. LOBPCG also
+  orthonormalizes constraints directly from the input into a separate buffer.
+* Check adaptive SVD work accounting and certificate reuse across BLAS
+  implementations using independently computed singular values and residuals.
+
 # eigencore 1.0.3
 
 * Fix compilation with LLVM 23 and libc++ 23. `native_operators.cpp` now
