@@ -416,3 +416,19 @@ test_that("native LDL' solve kernels match Matrix::solve", {
   expect_equal(sort(values(fit_g)), sort(evg[order(abs(evg - 0.5))][1:3]),
                tolerance = 1e-8)
 })
+
+test_that("cross-slice orthogonality repair preserves rank and the original metric", {
+  # Two independent directions in a repeated eigenspace. Both have zero
+  # residual but their inner product in the metric exceeds the tolerance.
+  B <- diag(c(4, 1, 1))
+  problem <- eigen_problem(diag(c(8, 2, 3)), metric = B)
+  X <- cbind(c(0.5, 0, 0), c(1e-6, 1, 0))
+  repair <- eigencore:::interval_repair_orthogonality
+  rr <- repair(problem, X, 1e-8)
+  expect_true(rr$certificate$passed)
+  expect_equal(rr$values, c(2, 2), tolerance = 1e-12)
+  expect_equal(crossprod(rr$vectors, B %*% rr$vectors), diag(2), tolerance = 1e-12)
+  expect_null(repair(problem, X[, c(1, 1)], 1e-8))
+  X[3, 2] <- 0.2
+  expect_null(repair(problem, X, 1e-8))
+})
