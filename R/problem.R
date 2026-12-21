@@ -430,6 +430,12 @@ plan_solver.eigencore_eigen_problem <- function(
     "dense oracle prototype"
   }
   controls <- lanczos_plan_controls(problem, k = k, method = method, chosen = chosen)
+  if (identical(chosen, "native scalar thick-restart Hermitian Lanczos") &&
+      is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method_requested_max_subspace(method, problem)) &&
+      is.null(problem$metric) && is.null(problem$transform)) {
+    controls <- auto_scalar_lanczos_controls(problem, k, controls)
+  }
   if (identical(chosen, native_arnoldi_label()) ||
       identical(chosen, native_refined_arnoldi_label()) ||
       identical(chosen, native_matrix_free_arnoldi_label()) ||
@@ -1277,6 +1283,27 @@ lanczos_plan_controls <- function(problem, k, method, chosen) {
       certified_in_original_coordinates = TRUE,
       certification_policy = "residual certificate on original eigenproblem"
     ))
+  }
+  controls
+}
+
+#' @keywords internal
+auto_scalar_lanczos_controls <- function(problem, k, controls) {
+  op <- problem$A
+  n <- op$dim[1L]
+  if (n < 512L || !problem$target$kind %in% c("largest", "smallest", "largest_magnitude")) {
+    return(controls)
+  }
+  if (k >= 12L && 3 * k + 20 < n &&
+      identical(op$metadata$storage, "dgCMatrix") &&
+      (isTRUE(op$metadata$symmetric_storage) ||
+       is_square_symmetric(op$metadata$matrix, tol = 0))) {
+    # Start at 3k + 20, shrink as pairs lock and grow only after a stall.
+    # The two extra n-by-width arrays together cost at most 32 MiB above
+    # the fixed-width plan. The native sweep always respects this ceiling.
+    controls$max_subspace <- as.integer(min(n - 1, 6 * k + 20,
+      controls$max_subspace + floor(2^21 / n)))
+    controls$adaptive_sparse <- TRUE
   }
   controls
 }

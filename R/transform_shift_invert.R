@@ -73,6 +73,11 @@ shift_invert_tridiagonal_parts <- function(A, shift = 0) {
     return(NULL)
   }
 
+  # A tridiagonal has at most 3n - 2 stored entries. Reject a larger
+  # pattern before expanding the column indices or allocating three bands.
+  if (inherits(A, "CsparseMatrix") && length(A@i) > 3 * n - 2) {
+    return(NULL)
+  }
   diag <- numeric(n)
   lower <- numeric(max(n - 1L, 0L))
   upper <- numeric(max(n - 1L, 0L))

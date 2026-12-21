@@ -1797,6 +1797,13 @@ static void block_lanczos_maybe_capture_best_snapshot(
 // re-orthogonalise-and-apply path.
 static const double kRestartReuseOrthTol = 1e-12;
 
+// Use the same guard band for Ritz extraction and retention at restart.
+static int lanczos_guard_columns(int block, int k, bool adaptive) {
+  int pad = block > 4 ? block : 4;
+  if (adaptive && k / 3 > pad) pad = k / 3;
+  return pad < k ? pad : k;
+}
+
 static int block_lanczos_restart_with_continuation_tail(
     void* impl,
     EigencoreApplyFn apply,
@@ -1805,6 +1812,7 @@ static int block_lanczos_restart_with_continuation_tail(
     int m_max,
     int block_size,
     int restart_idx,
+    bool adaptive,
     int selected_count,
     int n_locked,
     double norm_scale,
@@ -1828,10 +1836,7 @@ static int block_lanczos_restart_with_continuation_tail(
   if (keep_room < 0) {
     keep_room = 0;
   }
-  int pad = block_size > 4 ? block_size : 4;
-  if (pad > k_target) {
-    pad = k_target;
-  }
+  const int pad = lanczos_guard_columns(block_size, k_target, adaptive);
   int k_keep = remaining + pad;
   if (k_keep < remaining) {
     k_keep = remaining;
@@ -1877,9 +1882,8 @@ static int block_lanczos_restart_with_continuation_tail(
       for (int row = 0; row < kk; ++row) {
         const double expected = (row == col) ? 1.0 : 0.0;
         const double d = fabs(buf->S_eig[row + static_cast<int64_t>(col) * kk] - expected);
-        if (!(d <= deviation)) {
-          deviation = d;
-        }
+        if (!R_FINITE(d)) deviation = R_PosInf;
+        else if (d > deviation) deviation = d;
       }
     }
     if (n_locked > 0) {
@@ -1889,12 +1893,11 @@ static int block_lanczos_restart_with_continuation_tail(
       const int64_t total = static_cast<int64_t>(n_locked) * kk;
       for (int64_t i = 0; i < total; ++i) {
         const double d = fabs(buf->S_eig[i]);
-        if (!(d <= deviation)) {
-          deviation = d;
-        }
+        if (!R_FINITE(d)) deviation = R_PosInf;
+        else if (d > deviation) deviation = d;
       }
     }
-    reuse = (deviation <= kRestartReuseOrthTol);
+    reuse = (deviation <= (adaptive ? 256 * DBL_EPSILON : kRestartReuseOrthTol));
   }
 
   if (reuse) {
@@ -1920,7 +1923,17 @@ static int block_lanczos_restart_with_continuation_tail(
 
   const int tail_start = *m_active;
   int tail_accepted = 0;
-  for (int p = 0; p < selected_count && tail_accepted < block_size && *m_active < m_max; ++p) {
+  // Collinear scalar Ritz residuals differ in relative cancellation.
+  // Start with the largest retained one, then try the others if necessary.
+  int first_tail = 0;
+  if (adaptive && kk) {
+    first_tail = keep[0];
+    for (int p : keep) {
+      if (buf->ritz_res[p] > buf->ritz_res[first_tail]) first_tail = p;
+    }
+  }
+  for (int j = 0; j < selected_count && tail_accepted < block_size && *m_active < m_max; ++j) {
+    const int p = j == 0 ? first_tail : (j == first_tail ? 0 : j);
     if (buf->is_locked[p] || !(buf->ritz_res[p] > 100.0 * DBL_EPSILON * scale)) {
       continue;
     }
@@ -1958,6 +1971,9 @@ static int block_lanczos_restart_with_continuation_tail(
   }
 
   timer = native_timer_now();
+  // Refresh both retained products and the projection periodically to
+  // limit accumulated rounding error across many cached restarts.
+  if (adaptive && (restart_idx + 1) % 8 == 0) reuse = false;
   const int apply_start = reuse ? tail_start : 0;
   int rc = apply_active_block(impl, apply, n, apply_start, *m_active - apply_start,
                               buf->V_active, buf->AV_active, workspace,
@@ -1997,6 +2013,7 @@ static int block_lanczos_finalize_return(
     double norm_a,
     int selected_count_final,
     bool have_last_rr,
+    bool recheck,
     ThickRestartBuffers* buf,
     EigencoreWorkspace* workspace,
     NativeBlockStageSeconds* stages,
@@ -2045,7 +2062,26 @@ static int block_lanczos_finalize_return(
     return 0;
   }
 
-  const int locked_prefix = *n_locked;
+  if (recheck) {
+    // Cached products only guide the iteration. Check every returned vector
+    // against a fresh product, including the locked prefix and best snapshot.
+    auto timer = native_timer_now();
+    int rc = apply(impl, EIGENCORE_TRANSPOSE_NONE, k_target, V_out, n,
+                   1.0, 0.0, buf->B_av, n, workspace);
+    if (rc != 0) return rc;
+    ++*matvecs_out;
+    *operator_columns_out += k_target;
+    *certification_operator_columns_out += k_target;
+    for (int j = 0; j < k_target; ++j) {
+      const int64_t offset = static_cast<int64_t>(j) * n;
+      residuals_out[j] = ec_residual_norm(buf->B_av + offset, V_out + offset,
+                                           lambda_out[j], n);
+    }
+    const double elapsed = native_timer_elapsed(timer);
+    stages->ritz_residual += elapsed;
+    stages->ritz_operator_apply += elapsed;
+  }
+  const int locked_prefix = recheck ? 0 : *n_locked;
   const int full_best_snapshot = best.filled && best.nconv >= k_target;
   const int polish_offset = (!full_best_snapshot &&
                              locked_prefix > 0 && locked_prefix < k_target) ?
@@ -2358,7 +2394,8 @@ static int native_block_thick_restart_lanczos_run(
     int64_t* operator_allocations_out,
     int64_t* operator_bytes_allocated_out,
     NativeBlockStageSeconds* stage_out,
-    NativeBlockRestartHistory* history
+    NativeBlockRestartHistory* history,
+    bool adaptive = false
 ) {
   *n_locked_out = 0;
   *iterations_out = 0;
@@ -2460,6 +2497,7 @@ static int native_block_thick_restart_lanczos_run(
   // from the right one only within the tie), yet small enough that a confirmed
   // window stays cheap.
   const int complement_steps = 8;
+  int stalled = 0;
 
   while (true) {
     eigencore_check_interrupt();
@@ -2468,7 +2506,16 @@ static int native_block_thick_restart_lanczos_run(
     // chunk up to the m_max budget (legacy behaviour). The chunk target is
     // computed in 64-bit and clamped to m_max so a large check_stride cannot
     // overflow int or push m_stop past the budget.
-    int m_stop = m_max;
+    // For higher-rank automatic CSC solves, orthogonalizing against a
+    // wide basis can cost more than applying A. Reduce the active width
+    // as pairs lock, and spend the full allowance if progress stalls.
+    int sweep_limit = m_max;
+    if (adaptive && stalled < 3) {
+      const int64_t width = static_cast<int64_t>(1 + stalled) * k_target +
+        2LL * (k_target - n_locked) + 20;
+      if (width < m_max) sweep_limit = static_cast<int>(width);
+    }
+    int m_stop = sweep_limit;
     if (check_stride > 0) {
       const int64_t chunk = static_cast<int64_t>(check_stride) *
                             static_cast<int64_t>(block_size);
@@ -2498,13 +2545,10 @@ static int native_block_thick_restart_lanczos_run(
     // that stopped strictly at the chunk boundary (m_stop < m_max) is a
     // mid-sweep evaluation. With check_stride == 0 the sweep is always complete
     // here, so every downstream decision matches the legacy path bit-for-bit.
-    const bool sweep_complete = (m_active >= m_max) || (m_active < m_stop);
+    const bool sweep_complete = (m_active >= sweep_limit) || (m_active < m_stop);
 
     const int remaining_before_lock = k_target - n_locked;
-    int pad = block_size > 4 ? block_size : 4;
-    if (pad > k_target) {
-      pad = k_target;
-    }
+    const int pad = lanczos_guard_columns(block_size, k_target, adaptive);
     int selected_count = remaining_before_lock + pad;
     if (selected_count < remaining_before_lock) {
       selected_count = remaining_before_lock;
@@ -2574,9 +2618,7 @@ static int native_block_thick_restart_lanczos_run(
     // Mid-sweep checkpoints must not spend operator applications: recombine the
     // cached AV_active block (dgemm) for the residual regardless of the passed
     // apply_ritz_vectors policy. Sweep-boundary evaluations keep that policy
-    // exactly as before. block_lanczos_finalize_return always re-certifies the
-    // returned block with fresh operator applications, so the cached residual
-    // here only steers mid-sweep locking, never the reported certificate.
+    // except on adaptive sparse solves, which reapply A to the final block.
     const bool eval_apply_ritz = (apply_ritz_vectors != 0) && sweep_complete;
     timer = native_timer_now();
     rc = 0;
@@ -2811,8 +2853,9 @@ static int native_block_thick_restart_lanczos_run(
     if (sweep_complete) {
       // A thick restart (and only a thick restart) advances restart_idx, so the
       // restart_idx / max_restarts accounting matches the legacy semantics.
+      stalled = lock_now > 0 ? 0 : (stalled < 3 ? stalled + 1 : 3);
       rc = block_lanczos_restart_with_continuation_tail(
-        impl, apply, n, k_target, m_max, block_size, restart_idx, selected_count,
+        impl, apply, n, k_target, m_max, block_size, restart_idx, adaptive, selected_count,
         n_locked, norm_scale, &buf, &workspace, stages, &m_active,
         &previous_block_start, &previous_block_cols, &last_block_start,
         &last_block_cols, &last_column_known, V_out,
@@ -2834,7 +2877,7 @@ static int native_block_thick_restart_lanczos_run(
 
   rc = block_lanczos_finalize_return(
     impl, apply, n, k_target, target_kind, tol, norm_scale, selected_count_final,
-    have_last_rr, &buf, &workspace, stages, best, V_out, lambda_out,
+    have_last_rr, adaptive, &buf, &workspace, stages, best, V_out, lambda_out,
     residuals_out, converged_out, &n_locked, matvecs_out,
     operator_columns_out, certification_operator_columns_out
   );
@@ -3155,7 +3198,8 @@ static int scaled_lanczos_apply(void* impl, EigencoreTranspose op,
 static SEXP block_thick_restart_lanczos_impl(
     void* impl, EigencoreApplyFn apply, int n, int apply_ritz_vectors,
     int k, int m_max, int block_size, int target_kind, double tol,
-    int max_restarts, double norm_a, const double* start, int check_stride) {
+    int max_restarts, double norm_a, const double* start, int check_stride,
+    bool adaptive = false) {
   std::vector<double> V(static_cast<size_t>(n) * static_cast<size_t>(k), 0.0);
   std::vector<double> lambda(static_cast<size_t>(k), 0.0);
   std::vector<double> residuals(static_cast<size_t>(k), R_PosInf);
@@ -3210,7 +3254,7 @@ static SEXP block_thick_restart_lanczos_impl(
     V.data(), lambda.data(), residuals.data(), converged.data(), &n_locked,
     &iterations, &matvecs, &operator_columns, &certification_operator_columns,
     &restarts, &m_active, &locking_events, &ortho_passes,
-    &operator_allocations, &operator_bytes_allocated, &stage_seconds, &history);
+    &operator_allocations, &operator_bytes_allocated, &stage_seconds, &history, adaptive);
   if (status != 0) {
     error("native block thick-restart Lanczos failed with status=%d", status);
   }
@@ -3332,11 +3376,22 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(
     tol, max_restarts, norm_a, REAL(start_), check_stride);
   EIGENCORE_ENTRY_END
 }
+
+// For an exactly symmetric CSC matrix, the dot-product form writes each
+// output once. Approximate symmetry still uses the original forward product.
+static int csc_symmetric_apply(void* impl, EigencoreTranspose,
+                               int64_t cols, const double* X, int64_t ldx,
+                               double alpha, double beta, double* Y,
+                               int64_t ldy, EigencoreWorkspace* workspace) {
+  return eigencore_csc_apply(impl, EIGENCORE_TRANSPOSE_ADJOINT, cols, X,
+                             ldx, alpha, beta, Y, ldy, workspace);
+}
+
 extern "C" SEXP eigencore_block_thick_restart_lanczos_csc(
     SEXP i_, SEXP p_, SEXP x_, SEXP dim_, SEXP k_,
     SEXP m_max_, SEXP block_size_, SEXP target_kind_,
     SEXP tol_, SEXP max_restarts_, SEXP norm_a_, SEXP start_,
-    SEXP check_stride_) {
+    SEXP check_stride_, SEXP adaptive_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isInteger(i_) || !isInteger(p_) || !isReal(x_) || !isInteger(dim_) ||
       !isReal(start_)) {
@@ -3368,9 +3423,11 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_csc(
   if (check_stride < 0) error("check_stride must be >= 0");
 
   CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
+  const bool adaptive = asLogical(adaptive_) == TRUE && block_size == 1 && check_stride == 0;
   return block_thick_restart_lanczos_impl(
-    &impl, eigencore_csc_apply, n, 1, k, m_max, block_size, target_kind,
-    tol, max_restarts, norm_a, REAL(start_), check_stride);
+    &impl, adaptive ? csc_symmetric_apply : eigencore_csc_apply,
+    n, adaptive ? 0 : 1, k, m_max, block_size, target_kind,
+    tol, max_restarts, norm_a, REAL(start_), check_stride, adaptive);
   EIGENCORE_ENTRY_END
 }
 

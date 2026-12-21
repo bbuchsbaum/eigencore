@@ -678,7 +678,7 @@ completeness_repair_tol_factor <- function() {
 # over span(Y, X_c), selected by the problem's own target.
 #' @keywords internal
 hermitian_completeness_repair_round <- function(std, Y, pop, vG, probe, margin,
-                                                tol, target, k) {
+                                                tol, target, k, repeated = FALSE) {
   n <- nrow(Y)
   basis <- cbind(std$fixed, Y)
   nc <- n - ncol(basis)
@@ -699,7 +699,10 @@ hermitian_completeness_repair_round <- function(std, Y, pop, vG, probe, margin,
       integer()
     }
     kc <- min(length(vG), nc)
-    block <- min(max(2L, length(intruding) + 1L), 8L, nc)
+    # A scalar start spans only one direction in an exact eigenspace.
+    # A nearly tied, but distinct, competitor can hide the missing copies
+    # from a short complement probe. Allow one independent start per slot.
+    block <- if (repeated) kc else min(max(2L, length(intruding) + 1L), 8L, nc)
     m_max <- min(n, default_block_lanczos_max_subspace(kc, block))
     if (m_max < kc + block) {
       kc <- max(1L, m_max - block)
@@ -761,7 +764,9 @@ hermitian_completeness_repair_round <- function(std, Y, pop, vG, probe, margin,
 hermitian_completeness_probe_check <- function(std, values, target, tol,
                                                solve_T = NULL, norm_scale = NULL,
                                                force_part = NA_integer_,
-                                               controls = hermitian_completeness_controls()) {
+                                               controls = hermitian_completeness_controls(),
+                                               initial_residuals = NULL,
+                                               repeated = FALSE) {
   Y <- std$Y
   k <- length(values)
   record <- list(
@@ -794,17 +799,25 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
       record$probe_operators <- unique(c(record$probe_operators, pop$space))
       vG <- pop$map(values[part$idx])
       Yp <- Y[, part$idx, drop = FALSE]
-      GY <- as.matrix(apply_operator(pop$G, Yp))
-      rG <- sqrt(colSums((GY - sweep(Yp, 2L, vG, `*`))^2))
-      record$operator_columns <- record$operator_columns + ncol(Yp)
-      record$operator_block_calls <- record$operator_block_calls + 1L
+      if (round == 0L && identical(std$space, "standard") &&
+          identical(pop$space, "direct") && length(initial_residuals) == k &&
+          all(is.finite(initial_residuals))) {
+        # Same values, vectors, operator and coordinates as the fresh
+        # residual certificate. A repaired or transformed set never reuses it.
+        rG <- initial_residuals[part$idx]
+      } else {
+        GY <- as.matrix(apply_operator(pop$G, Yp))
+        rG <- col_norms(GY - sweep(Yp, 2L, vG, `*`))
+        record$operator_columns <- record$operator_columns + ncol(Yp)
+        record$operator_block_calls <- record$operator_block_calls + 1L
+      }
       scale <- if (identical(pop$space, "direct")) norm_scale else NULL
       g_margin <- if (identical(pop$space, "direct")) {
         NULL
       } else {
         # The eigenvalue-space margin of the direct probe, mapped into G.
         AY <- as.matrix(apply_operator(std$op, Yp))
-        r_lambda <- sqrt(colSums((AY - sweep(Yp, 2L, values[part$idx], `*`))^2))
+        r_lambda <- col_norms(AY - sweep(Yp, 2L, values[part$idx], `*`))
         record$operator_columns <- record$operator_columns + ncol(Yp)
         record$operator_block_calls <- record$operator_block_calls + 1L
         hermitian_completeness_mapped_margin(
@@ -832,7 +845,8 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
       record$exhausted <- isTRUE(probe$exhausted)
       intruder <- length(probe$theta) &&
         any(completeness_beyond(probe$theta, edge, margin, pop$kind))
-      forced <- !intruder && round == 0L && !is.na(force_part) && p == force_part
+      forced <- !intruder && round == 0L &&
+        (repeated || (!is.na(force_part) && p == force_part))
       if ((intruder || forced) && is.null(hit)) {
         if (intruder) {
           record$intruder_found <- TRUE
@@ -853,7 +867,7 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
     }
     round <- round + 1L
     fixed <- hermitian_completeness_repair_round(std, Y, hit$pop, hit$vG, hit$probe,
-                                                 hit$margin, tol, target, k)
+                                                 hit$margin, tol, target, k, repeated)
     if (is.null(fixed)) {
       status <- "failed"
       break
@@ -954,6 +968,11 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
   constraints <- hermitian_completeness_constraints(plan)
   tol <- cert$tolerance %||% plan$execution$tol
   solve_T <- result$transform$completeness_solve %||% NULL
+  # Prefer the inertia count where available. A repeated scalar window
+  # needs independent directions when that count fails or is unavailable.
+  adaptive <- isTRUE(plan$controls$adaptive_sparse)
+  repeated <- adaptive && length(values) > 1L && all(is.finite(values)) &&
+    any(diff(sort(values)) <= sqrt(.Machine$double.eps) * max(abs(values)))
   started <- proc.time()[["elapsed"]]
 
   gate <- NULL
@@ -985,7 +1004,7 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
         repair_T <- solve_T %||% hermitian_completeness_repair_solve(problem, parts)
         pc <- hermitian_completeness_probe_check(
           std, values, target, tol, solve_T = repair_T, norm_scale = cert$scale,
-          force_part = count$failed_part, controls = controls
+          force_part = count$failed_part, controls = controls, repeated = repeated
         )
         record$probe <- pc$record
         record$operator_columns <- record$operator_columns + pc$record$operator_columns
@@ -1039,7 +1058,9 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
   pc <- hermitian_completeness_probe_check(std, values, target, tol,
                                            solve_T = solve_T,
                                            norm_scale = cert$scale,
-                                           controls = controls)
+                                           controls = controls,
+                                           initial_residuals = if (adaptive) cert$residuals,
+                                           repeated = repeated)
   record <- pc$record
   record$seconds <- proc.time()[["elapsed"]] - started
   record$constrained <- !is.null(constraints)
