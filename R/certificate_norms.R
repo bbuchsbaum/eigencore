@@ -158,7 +158,12 @@ operator_two_norm_structural_compute <- function(op) {
   if (identical(meta[["storage", exact = TRUE]] %||% NULL, "dgCMatrix")) {
     css <- meta[["column_sum_squares", exact = TRUE]] %||% NULL
     if (is.numeric(css) && length(css)) {
-      return(cert_norm_bound(sqrt(max(css)), source = "column_norms"))
+      largest <- max(css)
+      if (is.finite(largest) && largest >= .Machine$double.xmin / .Machine$double.eps) {
+        return(cert_norm_bound(sqrt(largest), source = "column_norms"))
+      }
+      # The cached squares may have over/underflowed. Fall through to
+      # scaled columns of the original sparse matrix in that case.
     }
     if (!is.null(meta[["matrix", exact = TRUE]])) {
       return(matrix_two_norm_structural(meta[["matrix", exact = TRUE]]))
@@ -189,7 +194,8 @@ matrix_two_norm_structural <- function(x) {
     return(cert_norm_bound(0, exact = TRUE, source = "empty"))
   }
   value <- if (inherits(x, "sparseMatrix")) {
-    sqrt(max(Matrix::colSums(abs(x)^2)))
+    scale <- as.numeric(Matrix::norm(x, type = "M"))
+    if (scale == 0) 0 else scale * sqrt(max(Matrix::colSums((x / scale)^2)))
   } else {
     x <- as.matrix(x)
     max(col_norms(x))
@@ -277,7 +283,7 @@ two_norm_krylov_compute <- function(target, steps = 24L) {
     for (j in seq_len(steps)) {
       z <- as.matrix(target$apply(q))
       best <- max(best, ratio(z, q))
-      zn <- sqrt(sum(Mod(z)^2))
+      zn <- residual_norm(z)
       if (!is.finite(zn) || zn <= 0) {
         break
       }
@@ -295,15 +301,23 @@ two_norm_krylov_compute <- function(target, steps = 24L) {
     if (j == steps) {
       break
     }
+    # Rescaling an intermediate changes neither the Krylov space nor
+    # the final bound, which uses the original products in Z.
+    if (normal) {
+      size <- max(Mod(z))
+      if (is.finite(size) && size > 0 && (size < 1e-140 || size > 1e140)) {
+        z <- z / size
+      }
+    }
     w <- if (normal) as.matrix(target$adjoint(z)) else z
     if (!all(is.finite(Mod(w)))) {
       break
     }
-    w_before <- sqrt(sum(Mod(w)^2))
+    w_before <- residual_norm(w)
     for (pass in 1:2) {
       w <- w - Q %*% cert_inner(Q, w)
     }
-    wn <- sqrt(sum(Mod(w)^2))
+    wn <- residual_norm(w)
     # Stop once the Krylov space is (numerically) invariant.
     if (!is.finite(wn) ||
         wn <= 1e3 * .Machine$double.eps * max(w_before, .Machine$double.xmin)) {
@@ -317,7 +331,10 @@ two_norm_krylov_compute <- function(target, steps = 24L) {
   best <- max(best, ratio(Z, Q))
   # Rayleigh-Ritz on A^H A over span(Q): the top eigenvector s of Z^H Z gives
   # y = Q s with A y = Z s (A is linear), so ||Z s|| / ||Q s|| <= ||A||_2.
-  G <- cert_inner(Z, Z)
+  size <- max(Mod(Z))
+  if (!is.finite(size) || size == 0) return(best)
+  Zg <- if (size < 1e-140 || size > 1e140) Z / size else Z
+  G <- cert_inner(Zg, Zg)
   G <- (G + Conj(t(G))) / 2
   ev <- tryCatch(eigen(G, symmetric = TRUE), error = function(e) NULL)
   if (!is.null(ev)) {
@@ -471,15 +488,32 @@ eigen_two_norm_backward <- function(A, values, residuals, vec_norms, tol,
     scale <- rep(Inf, length(values))
     backward <- rep(Inf, length(values))
     if (length(idx)) {
-      # Floor only against division by zero: an `eps` floor made the
-      # backward error of operators with ||A||_2 < eps (e.g. a 1e-12-scale
-      # crossprod) an under-estimate, certifying wrong pairs.
-      scale[idx] <- pmax(
-        (norms[["A"]] + Mod(values[idx]) * norms[["B"]]) *
-          pmax(vec_norms[idx], .Machine$double.xmin),
-        .Machine$double.xmin
-      )
+      a <- norms[["A"]]
+      b <- norms[["B"]]
+      scale[idx] <- (a + Mod(values[idx]) * b) * vec_norms[idx]
       backward[idx] <- residuals[idx] / scale[idx]
+      # The sum or product can overflow even for a representable ratio.
+      # Dividing by Inf then reports a zero error for an inaccurate pair.
+      # Reconstruct just those ratios on a log scale, including underflow.
+      exceptional <- idx[!is.finite(scale[idx]) | scale[idx] < .Machine$double.xmin]
+      if (length(exceptional)) {
+        j <- exceptional
+        backward[j] <- Inf
+        j <- j[is.finite(values[j]) & is.finite(vec_norms[j]) & vec_norms[j] > 0 &
+               is.finite(residuals[j])]
+        zero <- a == 0 & (b == 0 | Mod(values[j]) == 0)
+        # The zero operator on a nonzero vector has zero backward error.
+        backward[j[zero & residuals[j] == 0]] <- 0
+        j <- j[!zero]
+        if (length(j)) {
+          la <- log(a)
+          lb <- log(Mod(values[j])) + log(b)
+          hi <- pmax(la, lb)
+          log_scale <- hi + log1p(exp(pmin(la, lb) - hi)) + log(vec_norms[j])
+          scale[j] <- exp(log_scale)
+          backward[j] <- exp(log(residuals[j]) - log_scale)
+        }
+      }
     }
     list(backward = backward, scale = scale)
   }

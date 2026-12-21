@@ -6,6 +6,7 @@
 #include <Rinternals.h>
 #include <R_ext/BLAS.h>
 #include "native_operators.h"
+#include "real_norm.h"
 #include "certificates.h"
 
 extern "C" void eigencore_validate_csc_structure(SEXP i_, SEXP p_, SEXP x_,
@@ -74,13 +75,7 @@ static void gram_upper_dsyrk_cert(const double* X, int rows, int k,
 }
 
 static double column_norm_cert(const double* X, int rows, int col) {
-  long double sum = 0.0L;
-  const R_xlen_t offset = static_cast<R_xlen_t>(col) * rows;
-  for (int row = 0; row < rows; ++row) {
-    const long double value = X[offset + row];
-    sum += value * value;
-  }
-  return sqrt(static_cast<double>(sum));
+  return real_norm::vector(rows, X + static_cast<R_xlen_t>(col) * rows);
 }
 
 // Largest column 2-norm of a dense column-major matrix: ||A e_j|| <= ||A||_2,
@@ -160,7 +155,7 @@ static double svd_certificate_finalize_cert(double* left_matrix,
     }
     left[col] = column_norm_cert(left_matrix, m, col);
     right[col] = column_norm_cert(right_matrix, n, col);
-    combined[col] = sqrt(left[col] * left[col] + right[col] * right[col]);
+    combined[col] = std::hypot(left[col], right[col]);
   }
   double lower = (R_FINITE(norm_lower) && norm_lower > 0.0) ? norm_lower : 0.0;
   const double norm_A = fmax(lower, applied);
@@ -505,7 +500,7 @@ extern "C" SEXP eigencore_dense_svd_residuals(SEXP A_, SEXP d_,
     const double right = column_norm_cert(REAL(right_matrix_), n, col);
     REAL(left_)[col] = left;
     REAL(right_)[col] = right;
-    REAL(combined_)[col] = sqrt(left * left + right * right);
+    REAL(combined_)[col] = std::hypot(left, right);
   }
 
   SEXP out_ = PROTECT(allocVector(VECSXP, 3));
@@ -947,43 +942,25 @@ extern "C" SEXP eigencore_tridiagonal_eigen_certificate(SEXP alpha_, SEXP beta_,
   // ||T x_j|| / ||x_j|| for the candidate vectors.
   double column_bound = 0.0;
   for (int row = 0; row < n; ++row) {
-    double sq = alpha[row] * alpha[row];
-    if (row > 0) {
-      sq += beta[row - 1] * beta[row - 1];
-    }
-    if (row + 1 < n) {
-      sq += beta[row] * beta[row];
-    }
-    if (sq > column_bound) {
-      column_bound = sq;
-    }
+    double norm = std::abs(alpha[row]);
+    if (row > 0) norm = std::hypot(norm, beta[row - 1]);
+    if (row + 1 < n) norm = std::hypot(norm, beta[row]);
+    column_bound = fmax(column_bound, norm);
   }
-  column_bound = sqrt(column_bound);
   std::vector<double> vector_norms(static_cast<size_t>(k), 0.0);
   std::vector<double> av_norms(static_cast<size_t>(k), 0.0);
+  std::vector<double> applied(static_cast<size_t>(n));
   for (int col = 0; col < k; ++col) {
-    const double lambda = values[col];
-    const R_xlen_t offset = static_cast<R_xlen_t>(col) * n;
-    long double residual_sum = 0.0L;
-    long double vector_sum = 0.0L;
-    long double av_sum = 0.0L;
+    const double* v = vectors + static_cast<R_xlen_t>(col) * n;
     for (int row = 0; row < n; ++row) {
-      const double v = vectors[offset + row];
-      double Av = alpha[row] * v;
-      if (row > 0) {
-        Av += beta[row - 1] * vectors[offset + row - 1];
-      }
-      if (row + 1 < n) {
-        Av += beta[row] * vectors[offset + row + 1];
-      }
-      const long double residual = Av - lambda * v;
-      residual_sum += residual * residual;
-      vector_sum += static_cast<long double>(v) * v;
-      av_sum += static_cast<long double>(Av) * Av;
+      double Av = alpha[row] * v[row];
+      if (row > 0) Av += beta[row - 1] * v[row - 1];
+      if (row + 1 < n) Av += beta[row] * v[row + 1];
+      applied[row] = Av;
     }
-    REAL(residuals_)[col] = sqrt(static_cast<double>(residual_sum));
-    vector_norms[static_cast<size_t>(col)] = sqrt(static_cast<double>(vector_sum));
-    av_norms[static_cast<size_t>(col)] = sqrt(static_cast<double>(av_sum));
+    REAL(residuals_)[col] = real_norm::residual(n, applied.data(), v, values[col]);
+    vector_norms[col] = real_norm::vector(n, v);
+    av_norms[col] = real_norm::vector(n, applied.data());
   }
   const double applied_bound =
     applied_ratio_bound_cert(av_norms.data(), vector_norms.data(), k);

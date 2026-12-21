@@ -272,7 +272,7 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
   vmax <- max(abs(values))
   xnorm <- sqrt((1 + omega) / beta)
   rounding <- sqrt(k) * 32 * eps * (ctx$normA + vmax * ctx$normB) * xnorm
-  rho <- (sqrt(sum(residuals^2)) + rounding) / sqrt(beta * gram_floor)
+  rho <- (residual_norm(residuals) + rounding) / sqrt(beta * gram_floor)
   f <- inertia_preference(values, kind, center)
   E <- max(f)
   record$edge <- E
@@ -583,7 +583,7 @@ inertia_completeness_run <- function(problem, values, vectors, cert, tol, ctx,
       values <- fixed$values
       V <- fixed$vectors
       AV <- as.matrix(apply_operator(op, V))
-      residuals <- sqrt(colSums((AV - sweep(V, 2L, values, `*`))^2))
+      residuals <- col_norms(AV - sweep(V, 2L, values, `*`))
       record$operator_columns <- record$operator_columns + ncol(V)
       record$operator_block_calls <- record$operator_block_calls + 1L
       orth <- max(abs(crossprod(V) - diag(length(values))))

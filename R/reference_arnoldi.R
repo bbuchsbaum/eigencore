@@ -317,7 +317,7 @@ arnoldi_certificate_operator <- function(op) {
   # estimate (which withholds `passed`).
   matrix <- op$metadata$matrix
   if (is.null(view$metadata$frobenius_norm) && inherits(matrix, "dgCMatrix")) {
-    view$metadata$frobenius_norm <- sqrt(sum(methods::slot(matrix, "x")^2))
+    view$metadata$frobenius_norm <- residual_norm(methods::slot(matrix, "x"))
   }
   view$metadata$matrix <- NULL
   view
@@ -895,7 +895,7 @@ reference_arnoldi_cycle <- function(op, start, m) {
   for (j in seq_len(m)) {
     w <- apply_operator(op, matrix(V[, j], n, 1L))[, 1L]
     matvecs <- matvecs + 1L
-    scale <- max(scale, sqrt(sum(Mod(w)^2)))
+    scale <- max(scale, residual_norm(w))
     for (i in seq_len(j)) {
       H[i, j] <- sum(Conj(V[, i]) * w)
       w <- w - H[i, j] * V[, i]
@@ -905,7 +905,7 @@ reference_arnoldi_cycle <- function(op, start, m) {
       H[i, j] <- H[i, j] + corr
       w <- w - corr * V[, i]
     }
-    beta <- sqrt(sum(Mod(w)^2))
+    beta <- residual_norm(w)
     breakdown <- is.finite(beta) && beta <= 100 * .Machine$double.eps * scale
     H[j + 1L, j] <- if (breakdown) 0 else beta
     iterations <- j
@@ -945,7 +945,7 @@ reference_arnoldi_score_better <- function(candidate, incumbent) {
 reference_arnoldi_ritz <- function(op, cycle, k, target, tol) {
   m <- cycle$iterations
   Hm <- cycle$H[seq_len(m), seq_len(m), drop = FALSE]
-  eig <- eigen(Hm)
+  eig <- eigen(Hm, symmetric = FALSE)
   arnoldi_ritz_from_eigen(
     op, eig$values, eig$vectors, cycle$V, m, k, target, tol,
     vectors_are_ritz = FALSE,
@@ -974,7 +974,7 @@ arnoldi_projected_scale <- function(H) {
   if (!length(H)) {
     return(0)
   }
-  value <- sqrt(sum(Mod(H)^2))
+  value <- residual_norm(H)
   if (is.finite(value)) value else 0
 }
 

@@ -3102,6 +3102,38 @@ extern "C" SEXP eigencore_block_lanczos_csc(SEXP i_, SEXP p_, SEXP x_,
   EIGENCORE_ENTRY_END
 }
 
+// The recurrence compares candidate directions with roundoff at unit
+// scale. An unscaled A v can be smaller than that before the first step.
+// Rescale products by an exact power of two without copying A or changing
+// how the operator computes its products.
+struct ScaledLanczosOperator {
+  void* impl;
+  EigencoreApplyFn apply;
+  int n;
+  int shift;
+};
+
+static int scaled_lanczos_apply(void* impl, EigencoreTranspose op,
+                                int64_t cols, const double* X, int64_t ldx,
+                                double alpha, double beta, double* Y, int64_t ldy,
+                                EigencoreWorkspace* workspace) {
+  const auto* a = static_cast<ScaledLanczosOperator*>(impl);
+  if (beta != 0.0) return -1;  // All Lanczos products overwrite their output.
+  const int rc = a->apply(a->impl, op, cols, X, ldx, alpha, beta, Y, ldy, workspace);
+  if (rc != 0) return rc;
+  // The reciprocal of a subnormal scale need not be representable.
+  const double factor = std::scalbn(1.0, std::min(a->shift, DBL_MAX_EXP - 1));
+  for (int64_t j = 0; j < cols; ++j) {
+    double* y = Y + j * ldy;
+    if (a->shift < DBL_MAX_EXP) {
+      for (int i = 0; i < a->n; ++i) y[i] *= factor;
+    } else {
+      for (int i = 0; i < a->n; ++i) y[i] = std::scalbn(y[i], a->shift);
+    }
+  }
+  return 0;
+}
+
 // Shared driver for the three concrete block thick-restart Lanczos bindings
 // (dense, CSC, matrix-free R operator). The per-storage wrappers validate and
 // build their operator impl, then hand off here so allocation, restart-history
@@ -3153,6 +3185,14 @@ static SEXP block_thick_restart_lanczos_impl(
   history.max_residual = history_max_residual.data();
   history.max_backward_error = history_max_backward_error.data();
 
+  ScaledLanczosOperator scaled = {impl, apply, n, 0};
+  if (norm_a > 0.0 && std::isfinite(norm_a) &&
+      (norm_a < 1.0 || norm_a > std::sqrt(DBL_MAX) / n)) {
+    scaled.shift = -std::ilogb(norm_a);
+    norm_a = std::scalbn(norm_a, scaled.shift);
+    impl = &scaled;
+    apply = scaled_lanczos_apply;
+  }
   const int status = native_block_thick_restart_lanczos_run(
     impl, apply, n, k, m_max, block_size, target_kind,
     tol, max_restarts, norm_a, apply_ritz_vectors, check_stride, start,
@@ -3162,6 +3202,15 @@ static SEXP block_thick_restart_lanczos_impl(
     &operator_allocations, &operator_bytes_allocated, &stage_seconds, &history);
   if (status != 0) {
     error("native block thick-restart Lanczos failed with status=%d", status);
+  }
+  if (scaled.shift != 0) {
+    for (int i = 0; i < k; ++i) {
+      lambda[i] = std::scalbn(lambda[i], -scaled.shift);
+      residuals[i] = std::scalbn(residuals[i], -scaled.shift);
+    }
+    for (int i = 0; i < history.length; ++i) {
+      history.max_residual[i] = std::scalbn(history.max_residual[i], -scaled.shift);
+    }
   }
   return block_thick_lanczos_pack_result(
     n, k, V.data(), lambda.data(), residuals.data(), converged.data(),

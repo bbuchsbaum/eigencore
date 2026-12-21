@@ -315,8 +315,10 @@ nonsym_returned_basis <- function(op, values, vectors, tol) {
   out$columns <- ncol(Q)
   T <- crossprod(Q, AQ)
   R <- AQ - Q %*% T
-  coupling <- sqrt(sum(R * R))
-  ev <- eigen(T, only.values = TRUE)$values
+  coupling <- residual_norm(R)
+  # The compression of a real general operator need not be symmetric.
+  # Automatic symmetry detection can discard small imaginary parts.
+  ev <- eigen(T, symmetric = FALSE, only.values = TRUE)$values
   match_tol <- max(sqrt(max(tol, .Machine$double.eps)) * max(scale, 1e-300),
                    10 * coupling)
   # Multiset match: each returned value claims a distinct eigenvalue of T.
@@ -392,7 +394,7 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
   p <- cycle$iterations
   Tp <- cycle$H[seq_len(p), seq_len(p), drop = FALSE]
   b <- cycle$H[p + 1L, seq_len(p)]
-  eig <- eigen(Tp)
+  eig <- eigen(Tp, symmetric = FALSE)
   yn <- sqrt(colSums(Mod(eig$vectors)^2))
   res <- Mod(colSums(eig$vectors * b)) / pmax(yn, .Machine$double.eps)
   if (exhausted) {
@@ -419,7 +421,7 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
   Z <- cbind(Q, nonsym_orthonormalize(Vc, Q))
   AZ <- nonsym_apply(op, Z)
   H <- crossprod(Z, AZ)
-  eig <- eigen(H)
+  eig <- eigen(H, symmetric = FALSE)
   idx <- utils::head(order_indices(eig$values, target), k)
   values <- eig$values[idx]
   vectors <- Z %*% eig$vectors[, idx, drop = FALSE]

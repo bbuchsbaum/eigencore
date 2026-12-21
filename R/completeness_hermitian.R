@@ -640,7 +640,7 @@ hermitian_completeness_margin <- function(values, residuals, theta, tol,
     x[is.finite(x)]
   }
   scale <- max(c(finite_abs(values), finite_abs(theta), finite_abs(scale), 0))
-  residual_mass <- sqrt(sum(finite_abs(residuals)^2))
+  residual_mass <- residual_norm(finite_abs(residuals))
   max(2 * residual_mass, 64 * .Machine$double.eps * scale)
 }
 

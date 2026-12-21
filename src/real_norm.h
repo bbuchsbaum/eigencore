@@ -1,0 +1,64 @@
+#ifndef EIGENCORE_REAL_NORM_H
+#define EIGENCORE_REAL_NORM_H
+
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+
+namespace real_norm {
+
+// Accumulate short independent sums, then compensate when combining the
+// blocks. The loop over rows can vectorize even with strict FP semantics.
+template<class Entry>
+inline double squares(int64_t n, Entry at) {
+  double sum = 0.0, correction = 0.0;
+  int64_t i = 0;
+  while (i < n) {
+    const int64_t end = n - i > 128 ? i + 128 : n;
+    double lanes[8] = {};
+    for (; i <= end - 8; i += 8) {
+      for (int r = 0; r < 8; ++r) {
+        const double v = at(i + r);
+        lanes[r] += v * v;
+      }
+    }
+    for (int r = 0; i < end; ++i, ++r) {
+      const double v = at(i);
+      lanes[r] += v * v;
+    }
+    const double block = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
+                         ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
+    const double adjusted = block - correction;
+    const double next = sum + adjusted;
+    correction = (next - sum) - adjusted;
+    sum = next;
+  }
+  return sum;
+}
+
+// A finite norm can have a square outside the range of double. Rescale
+// only in that case or near underflow. Divide directly for subnormal scales.
+template<class Entry>
+inline double norm(int64_t n, Entry at) {
+  const double ss = squares(n, at);
+  if (ss >= DBL_MIN / DBL_EPSILON && std::isfinite(ss)) return std::sqrt(ss);
+  double scale = 0.0;
+  for (int64_t i = 0; i < n; ++i) {
+    const double x = std::abs(at(i));
+    if (std::isnan(x)) return x;
+    if (x > scale) scale = x;
+  }
+  if (scale == 0.0 || !std::isfinite(scale)) return scale;
+  return scale * std::sqrt(squares(n, [&](int64_t i) { return at(i) / scale; }));
+}
+
+inline double vector(int64_t n, const double* x) {
+  return norm(n, [=](int64_t i) { return x[i]; });
+}
+
+inline double residual(int n, const double* av, const double* v, double theta) {
+  return norm(n, [=](int64_t i) { return av[i] - theta * v[i]; });
+}
+
+}  // namespace real_norm
+#endif

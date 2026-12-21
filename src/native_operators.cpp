@@ -16,6 +16,7 @@
 #include "eigencore_lapack_compat.h"
 #include <R_ext/Random.h>
 #include "native_operators.h"
+#include "real_norm.h"
 
 // CSC structure validation for every native entry point that dereferences
 // borrowed dgCMatrix slots. A dgCMatrix whose slots were edited after
@@ -3607,14 +3608,8 @@ extern "C" SEXP eigencore_col_norms(SEXP X_) {
   SEXP out_ = PROTECT(allocVector(REALSXP, cols));
   double* out = REAL(out_);
   for (int col = 0; col < cols; ++col) {
-    long double sum = 0.0L;
-    // int64_t: col * rows overflows int once the matrix exceeds 2^31 elements.
     const int64_t offset = static_cast<int64_t>(col) * rows;
-    for (int row = 0; row < rows; ++row) {
-      const long double value = X[offset + row];
-      sum += value * value;
-    }
-    out[col] = sqrt(static_cast<double>(sum));
+    out[col] = real_norm::vector(rows, X + offset);
   }
   UNPROTECT(1);
   return out_;

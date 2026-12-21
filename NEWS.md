@@ -50,6 +50,19 @@ ASan/UBSan and valgrind.
 The sections below give the details.
 
 
+## Numerical accuracy at extreme scales
+
+* The real Lanczos and Arnoldi kernels now keep their recurrences and
+  projected Schur forms in range when the input changes units. Eigenvalues,
+  residuals and residual histories stay in the input units. Verification
+  still uses spectral-norm bounds and checks the requested set.
+* Sparse symmetry checks now use a relative maximum-entry tolerance.
+  Nonsymmetric completeness checks explicitly solve general projected
+  problems. Both changes prevent an unintended symmetric solve.
+* The certificate now handles norms whose squares underflow or overflow.
+  An overflowing sum in the error denominator could previously report zero
+  backward error for an inaccurate eigenpair.
+
 ## Completeness repair accuracy
 
 * The Hermitian completeness repair solves its deflated complement in the

@@ -224,7 +224,7 @@ completeness_margin <- function(values, residuals, theta, tol, scale = NULL) {
     x[is.finite(x)]
   }
   scale <- max(c(finite_abs(values), finite_abs(theta), finite_abs(scale), 0))
-  residual_mass <- sqrt(sum(finite_abs(residuals)^2))
+  residual_mass <- residual_norm(finite_abs(residuals))
   max(tol * scale, 2 * residual_mass, 64 * .Machine$double.eps * scale)
 }
 
@@ -379,7 +379,7 @@ target_completeness_check <- function(op, values, vectors, target, tol,
     values <- fixed$values
     V <- fixed$vectors
     AV <- as.matrix(apply_operator(op, V))
-    residuals <- sqrt(colSums((AV - sweep(V, 2L, values, `*`))^2))
+    residuals <- col_norms(AV - sweep(V, 2L, values, `*`))
     record$operator_columns <- record$operator_columns + ncol(V)
     record$operator_block_calls <- record$operator_block_calls + 1L
     repaired <- TRUE

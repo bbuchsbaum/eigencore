@@ -11,6 +11,7 @@
 #include <R_ext/Lapack.h>
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
+#include "real_norm.h"
 
 static Rcomplex complex_conj(Rcomplex z) {
   Rcomplex out;
@@ -716,7 +717,30 @@ static SEXP native_krylov_schur_impl(void* impl,
       }
       b[col] = S[m + static_cast<int64_t>(col) * lds];
     }
-    const double tnorm = std::sqrt(tnorm2);
+    // Keep the projected Schur problem in range through block swaps and
+    // eigenvector recovery. The residual row b and convergence floor stay
+    // in operator units, including for an adjoint solve against given roots.
+    double tnorm = std::sqrt(tnorm2);
+    int shift = 0;
+    if (tnorm2 < DBL_MIN / DBL_EPSILON || !std::isfinite(tnorm2)) {
+      const int64_t length = static_cast<int64_t>(m) * m;
+      tnorm = real_norm::vector(length, T);
+      if (!std::isfinite(tnorm)) {
+        error("native Krylov-Schur Arnoldi produced a non-finite projected norm");
+      }
+      if (tnorm > 0.0) {
+        shift = -std::ilogb(tnorm);
+        for (int64_t i = 0; i < length; ++i) T[i] = std::scalbn(T[i], shift);
+      }
+    }
+    const auto restore_values = [&](int count) {
+      if (shift) {
+        for (int j = 0; j < count; ++j) {
+          wr[j] = std::scalbn(wr[j], -shift);
+          wi[j] = std::scalbn(wi[j], -shift);
+        }
+      }
+    };
     F77_CALL(dgees)(&jobvs, &sort, nullptr, &m, T, &m, &sdim, wr, wi, Q, &m,
                     gees_work, &lwork, bwork, &info FCONE FCONE);
     if (info != 0) {
@@ -739,6 +763,7 @@ static SEXP native_krylov_schur_impl(void* impl,
       if (info != 0) {
         error("LAPACK dtrevc failed for native Krylov-Schur Arnoldi with info=%d", info);
       }
+      restore_values(m);
       arnoldi_rank(target, m, wr, wi, order);
       nconv_now = arnoldi_count_converged(std::min(k, m), order, wr, wi, res, tol, tnorm);
     }
@@ -786,6 +811,14 @@ static SEXP native_krylov_schur_impl(void* impl,
     info = arnoldi_schur_residuals(p, T, m, bq, Y, trevc_work, res);
     if (info != 0) {
       error("LAPACK dtrevc failed for native Krylov-Schur Arnoldi with info=%d", info);
+    }
+    // DTRSEN has replaced wr and wi with the reordered roots of T.
+    restore_values(p);
+    if (shift) {
+      for (int j = 0; j < p; ++j) {
+        double* col = T + static_cast<int64_t>(j) * m;
+        for (int i = 0; i < p; ++i) col[i] = std::scalbn(col[i], -shift);
+      }
     }
     arnoldi_rank(target, p, wr, wi, order);
     const int nconv = arnoldi_count_converged(std::min(k, p), order, wr, wi, res,

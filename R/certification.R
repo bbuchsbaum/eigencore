@@ -745,9 +745,17 @@ print.eigencore_certificate <- function(x, ...) {
 #' @keywords internal
 col_norms <- function(x) {
   if (is.complex(x)) {
-    return(sqrt(colSums(Mod(as.matrix(x))^2)))
+    x <- Mod(as.matrix(x))
   }
   .Call("eigencore_col_norms", as.matrix(x), PACKAGE = "eigencore")
+}
+
+# Use the same scaled accumulation for the norm of a residual block or
+# a vector of residual norms. Squaring can lose the entire block.
+#' @keywords internal
+residual_norm <- function(x) {
+  if (is.complex(x)) x <- Mod(x)
+  col_norms(matrix(as.double(x), ncol = 1L))[[1L]]
 }
 
 # Certificate Gram V^H W. For W = V the symmetric product uses crossprod(),
@@ -1015,12 +1023,12 @@ matrix_norm <- function(x) {
   if (inherits(x, "sparseMatrix")) {
     x <- methods::as(x, "generalMatrix")
     if (methods::.hasSlot(x, "x")) {
-      return(sqrt(sum(Mod(x@x)^2)))
+      return(residual_norm(x@x))
     }
-    return(sqrt(sum(Mod(as.matrix(x))^2)))
+    return(residual_norm(as.matrix(x)))
   }
   if (is.complex(x)) {
-    return(sqrt(sum(Mod(x)^2)))
+    return(residual_norm(x))
   }
   norm(as.matrix(x), type = "F")
 }
