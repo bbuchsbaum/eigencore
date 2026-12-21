@@ -859,6 +859,144 @@ SEXP native_operator_svd_certificate_cached_av(void* impl,
                                          d_, u_, v_, tol_);
 }
 
+// The right vectors of a triangular problem can have very small support.
+// Skip only exact zeros. Use BLAS for dense columns and exceptional inputs.
+static bool sparse_ritz_overlap(int n, int p, int q, const Rcomplex* X,
+                                const Rcomplex* Y, bool conjugate, Rcomplex* out) {
+  if (n < 512 || p > 32 || q > 32) return false;
+  const R_xlen_t len = static_cast<R_xlen_t>(n) * q;
+  R_xlen_t nonzero = 0;
+  for (R_xlen_t i = 0; i < len; ++i) {
+    if ((Y[i].r != 0 || Y[i].i != 0) && ++nonzero > len / 16) return false;
+  }
+  // Do not discard 0 * Inf or 0 * NaN.
+  for (R_xlen_t i = 0; i < static_cast<R_xlen_t>(n) * p; ++i) {
+    if (!std::isfinite(X[i].r) || !std::isfinite(X[i].i)) return false;
+  }
+  for (int col = 0; col < q; ++col) {
+    Rcomplex* dest = out + col * p;
+    for (int j = 0; j < p; ++j) dest[j] = Rcomplex{};
+    const Rcomplex* y = Y + static_cast<R_xlen_t>(col) * n;
+    for (int row = 0; row < n; ++row) {
+      if (y[row].r == 0 && y[row].i == 0) continue;
+      for (int j = 0; j < p; ++j) {
+        const Rcomplex x = X[row + static_cast<R_xlen_t>(j) * n];
+        const double im = conjugate ? -x.i : x.i;
+        dest[j].r += x.r * y[row].r - im * y[row].i;
+        dest[j].i += x.r * y[row].i + im * y[row].r;
+      }
+    }
+  }
+  return true;
+}
+
+// The right Gram matrix uses V^H V. A left basis of A^T uses W^T V.
+// Pass the appropriate transpose to BLAS without materializing either.
+extern "C" SEXP eigencore_ritz_overlap(SEXP X_, SEXP Y_, SEXP conjugate_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isComplex(X_) || !isComplex(Y_) || !isMatrix(X_) || !isMatrix(Y_) ||
+      nrows(X_) != nrows(Y_) || nrows(X_) < 1 || ncols(X_) < 1 ||
+      ncols(Y_) < 1 || !isLogical(conjugate_) || XLENGTH(conjugate_) != 1 ||
+      LOGICAL(conjugate_)[0] == NA_LOGICAL) {
+    error("invalid complex Ritz overlap inputs");
+  }
+  const int n = nrows(X_), p = ncols(X_), q = ncols(Y_);
+  SEXP out = PROTECT(allocMatrix(CPLXSXP, p, q));
+  const char trans = LOGICAL(conjugate_)[0] ? 'C' : 'T', none = 'N';
+  if (sparse_ritz_overlap(n, p, q, COMPLEX(X_), COMPLEX(Y_), trans == 'C',
+                          COMPLEX(out))) {
+    UNPROTECT(1);
+    return out;
+  }
+  Rcomplex one = {}, zero = {};
+  one.r = 1.0;
+  F77_CALL(zgemm)(&trans, &none, &p, &q, &n, &one, COMPLEX(X_), &n,
+                  COMPLEX(Y_), &n, &zero, COMPLEX(out), &p FCONE FCONE);
+  UNPROTECT(1);
+  return out;
+  EIGENCORE_ENTRY_END
+}
+
+// Check complex Ritz vectors on a real sparse source. Use one column
+// of scratch storage and measure every residual in original coordinates.
+// Left vectors satisfy A^T w = lambda w under the package convention.
+extern "C" SEXP eigencore_csc_ritz_norms(SEXP i_, SEXP p_, SEXP x_,
+                                               SEXP dim_, SEXP values_,
+                                               SEXP vectors_, SEXP transpose_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isInteger(i_) || !isInteger(p_) || !isReal(x_) || !isInteger(dim_) ||
+      XLENGTH(dim_) != 2 || !isComplex(values_) || !isComplex(vectors_) ||
+      !isMatrix(vectors_) || !isLogical(transpose_) || XLENGTH(transpose_) != 1 ||
+      LOGICAL(transpose_)[0] == NA_LOGICAL) {
+    error("invalid CSC Ritz residual inputs");
+  }
+  const int n = INTEGER(dim_)[0];
+  const int k = ncols(vectors_);
+  eigencore_validate_csc_structure(i_, p_, x_, dim_, "csc_ritz_norms");
+  if (n < 1 || INTEGER(dim_)[1] != n || nrows(vectors_) != n ||
+      XLENGTH(vectors_) != static_cast<R_xlen_t>(n) * k || XLENGTH(values_) != k) {
+    error("incompatible CSC Ritz residual dimensions");
+  }
+  const int *idx = INTEGER(i_), *ptr = INTEGER(p_);
+  const double* x = REAL(x_);
+  for (int p = 0; p < ptr[n]; ++p) {
+    if (!std::isfinite(x[p])) error("non-finite CSC matrix entry");
+  }
+  auto norm = [n](const Rcomplex* v) {
+    return real_norm::norm(2LL * n, [&](int64_t i) {
+      return (i & 1) ? v[i / 2].i : v[i / 2].r;
+    });
+  };
+  const bool trans = LOGICAL(transpose_)[0];
+  // Columns store ||r||, ||v|| and ||A v||. The latter two feed the same
+  // spectral-norm lower bound as a split real/imaginary application.
+  SEXP out_ = PROTECT(allocMatrix(REALSXP, k, 3));
+  double* norms = REAL(out_);
+  SEXP work_ = PROTECT(allocVector(CPLXSXP, n));
+  Rcomplex* r = COMPLEX(work_);
+  for (int col = 0; col < k; ++col) {
+    eigencore_check_interrupt();
+    const Rcomplex lambda = COMPLEX(values_)[col];
+    const Rcomplex* v = COMPLEX(vectors_) + static_cast<R_xlen_t>(col) * n;
+    // With real A, conjugating both lambda and v conjugates the entire
+    // residual. A matching pair of eigenvalues alone is insufficient.
+    if (col > 0 && lambda.i != 0.0) {
+      const Rcomplex previous = COMPLEX(values_)[col - 1];
+      if (lambda.r == previous.r && lambda.i == -previous.i) {
+        const Rcomplex* u = v - n;
+        int j = 0;
+        while (j < n && v[j].r == u[j].r && v[j].i == -u[j].i) ++j;
+        if (j == n) {
+          for (R_xlen_t j = 0; j < 3; ++j) {
+            norms[col + j * k] = norms[col + j * k - 1];
+          }
+          continue;
+        }
+      }
+    }
+    for (int j = 0; j < n; ++j) r[j].r = r[j].i = 0.0;
+    for (int j = 0; j < n; ++j) {
+      if (!trans && v[j].r == 0.0 && v[j].i == 0.0) continue;
+      for (int p = ptr[j]; p < ptr[j + 1]; ++p) {
+        const int to = trans ? j : idx[p];
+        const int from = trans ? idx[p] : j;
+        r[to].r += x[p] * v[from].r;
+        r[to].i += x[p] * v[from].i;
+      }
+    }
+    norms[col + static_cast<R_xlen_t>(k)] = norm(v);
+    norms[col + 2LL * k] = norm(r);
+    for (int j = 0; j < n; ++j) {
+      r[j].r -= lambda.r * v[j].r - lambda.i * v[j].i;
+      r[j].i -= lambda.r * v[j].i + lambda.i * v[j].r;
+    }
+    norms[col] = norm(r);
+  }
+  UNPROTECT(2);
+  return out_;
+  EIGENCORE_ENTRY_END
+}
+
 extern "C" SEXP eigencore_csc_eigen_certificate(SEXP i_, SEXP p_, SEXP x_,
                                                 SEXP dim_, SEXP values_,
                                                 SEXP vectors_, SEXP norm_A_,

@@ -456,6 +456,15 @@ plan_solver.eigencore_eigen_problem <- function(
   }
   controls <- resolve_iteration_limit_controls(controls, problem, chosen, maxit,
                                              method = method)
+  if (identical(chosen, native_refined_arnoldi_label())) {
+    pairs <- sparse_triangular_candidate(problem, k, method, execution)
+    if (!is.null(pairs)) {
+      fallback <- chosen
+      chosen <- sparse_triangular_label()
+      controls$two_by_two_blocks <- pairs
+      reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
+    }
+  }
   if (!is.null(initial_subspace) &&
       warm_start_plan_consumes_start(problem, list(method = chosen))) {
     controls$initial_subspace_supported <- TRUE

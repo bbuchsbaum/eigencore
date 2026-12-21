@@ -50,6 +50,18 @@ ASan/UBSan and valgrind.
 The sections below give the details.
 
 
+## Sparse eigenproblems
+
+* Automatic solves can now recognise a common row and column permutation
+  with one-by-one and two-by-two diagonal blocks. The block spectrum
+  supplies an exact target check. Substitution computes just the requested
+  eigenvectors and checks them on the original sparse matrix. Larger
+  cycles, nearly repeated selected roots and unsuccessful substitutions
+  retain the native Arnoldi route.
+* When separately computed sparse interval slices lose orthogonality,
+  eigencore can now re-diagonalise the selected span. It accepts a repair
+  only at full rank, rechecks the pairs and verifies the independent count.
+
 ## Numerical accuracy at extreme scales
 
 * The real Lanczos and Arnoldi kernels now keep their recurrences and

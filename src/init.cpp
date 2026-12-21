@@ -84,6 +84,10 @@ extern "C" SEXP eigencore_lobpcg_csc_operator_b(SEXP, SEXP, SEXP, SEXP, SEXP, SE
 extern "C" SEXP eigencore_lobpcg_diagonal_operator_b(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_lobpcg_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_lobpcg_csc_shifted_tridiagonal(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_ritz_overlap(SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_ritz_norms(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_is_symmetric(SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_triangular(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_dense_cycle(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_csc_cycle(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_r_operator_cycle(SEXP, SEXP, SEXP, SEXP);
@@ -231,6 +235,10 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_lobpcg_diagonal_operator_b", (DL_FUNC) &eigencore_lobpcg_diagonal_operator_b, 13},
   {"eigencore_lobpcg_csc", (DL_FUNC) &eigencore_lobpcg_csc, 13},
   {"eigencore_lobpcg_csc_shifted_tridiagonal", (DL_FUNC) &eigencore_lobpcg_csc_shifted_tridiagonal, 10},
+  {"eigencore_ritz_overlap", (DL_FUNC) &eigencore_ritz_overlap, 3},
+  {"eigencore_csc_ritz_norms", (DL_FUNC) &eigencore_csc_ritz_norms, 7},
+  {"eigencore_csc_is_symmetric", (DL_FUNC) &eigencore_csc_is_symmetric, 5},
+  {"eigencore_csc_triangular", (DL_FUNC) &eigencore_csc_triangular, 6},
   {"eigencore_arnoldi_dense_cycle", (DL_FUNC) &eigencore_arnoldi_dense_cycle, 3},
   {"eigencore_arnoldi_csc_cycle", (DL_FUNC) &eigencore_arnoldi_csc_cycle, 6},
   {"eigencore_arnoldi_r_operator_cycle", (DL_FUNC) &eigencore_arnoldi_r_operator_cycle, 4},

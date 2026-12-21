@@ -390,11 +390,16 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
 #' @keywords internal
 solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan) {
   controls <- plan$controls %||% list()
-  native_path <- identical(plan$method, native_arnoldi_label()) ||
-    identical(plan$method, native_refined_arnoldi_label()) ||
-    identical(plan$method, native_matrix_free_arnoldi_label())
-  refined_native_path <- identical(plan$method, native_refined_arnoldi_label())
-  matrix_free_native_path <- identical(plan$method, native_matrix_free_arnoldi_label())
+  actual <- if (identical(plan$method, sparse_triangular_label())) {
+    native_refined_arnoldi_label()
+  } else {
+    plan$method
+  }
+  native_path <- identical(actual, native_arnoldi_label()) ||
+    identical(actual, native_refined_arnoldi_label()) ||
+    identical(actual, native_matrix_free_arnoldi_label())
+  refined_native_path <- identical(actual, native_refined_arnoldi_label())
+  matrix_free_native_path <- identical(actual, native_matrix_free_arnoldi_label())
   default_maxit <- if (native_path) {
     native_arnoldi_default_max_subspace(a$A$dim[[1L]], k)
   } else {
@@ -512,7 +517,7 @@ solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan
     certificate = iter$certificate,
     iter = iter,
     requested = k,
-    method_label = plan$method,
+    method_label = actual,
     target_label_value = target_label(a$target),
     plan = plan,
     warnings = warning_msg,

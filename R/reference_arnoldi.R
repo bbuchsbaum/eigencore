@@ -87,7 +87,7 @@ match_left_eigenvectors <- function(left_values, left_vectors, values) {
 normalize_left_eigenvectors <- function(left_vectors, right_vectors) {
   left_vectors <- as.matrix(left_vectors)
   right_vectors <- as.matrix(right_vectors)
-  gram <- crossprod(left_vectors, right_vectors)
+  gram <- ritz_overlap(left_vectors, right_vectors)
   diag_gram <- diag(gram)
   stable <- is.finite(Mod(diag_gram)) &
     Mod(diag_gram) > 100 * .Machine$double.eps
@@ -201,7 +201,7 @@ arnoldi_left_eigen_contract <- function(op, values, right_vectors, target,
     right_vectors = right_vectors,
     tol = tol
   )
-  biorthogonality <- crossprod(left_vectors, as.matrix(right_vectors))
+  biorthogonality <- ritz_overlap(left_vectors, as.matrix(right_vectors))
   left_certification_columns <- as.integer(
     (left_iter$certification_operator_columns %||% k) + k
   )
@@ -271,13 +271,16 @@ native_arnoldi_available <- function(op) {
 
 #' @keywords internal
 #' Certificates for complex Ritz pairs of a real sparse operator must not
-#' densify the source matrix (`as.matrix(source) %*% vectors`). This view of
+#' densify the source matrix. Keep native CSC storage for general_ritz_norms().
+#' For other operators with a materialized matrix this view of
 #' `op` drops the materialized matrix and applies the original operator to the
 #' real and imaginary parts as one real block, so the residuals are still
 #' computed against the original operator with real matvecs. Norm metadata is
 #' kept, so the certificate scale is unchanged.
 arnoldi_certificate_operator <- function(op) {
   op <- as_operator(op)
+  if (isTRUE(op$metadata$native) && identical(op$metadata$storage, "dgCMatrix") &&
+      inherits(op$metadata$matrix, "dgCMatrix")) return(op)
   if (!is.null(source_or_null(op)) || is.null(op$metadata$matrix) ||
       !identical(op$dtype, "double")) {
     return(op)

@@ -3177,6 +3177,50 @@ extern "C" SEXP eigencore_csc_randomized_project_transposed(
   EIGENCORE_ENTRY_END
 }
 
+// Compare a real CSC matrix to its transpose without materializing either
+// the transpose or the difference. A cursor in each column advances only
+// forward. An absent entry is zero even opposite an explicitly stored zero.
+extern "C" SEXP eigencore_csc_is_symmetric(SEXP i_, SEXP p_, SEXP x_,
+                                           SEXP dim_, SEXP tol_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isInteger(i_) || !isReal(tol_) || XLENGTH(tol_) != 1 ||
+      !std::isfinite(REAL(tol_)[0]) || REAL(tol_)[0] < 0) {
+    error("invalid CSC symmetry inputs");
+  }
+  eigencore_validate_csc_structure(i_, p_, x_, dim_, "csc_is_symmetric");
+  const int n = INTEGER(dim_)[1];
+  if (n != INTEGER(dim_)[0]) return ScalarLogical(FALSE);
+  const int *i = INTEGER(i_), *p = INTEGER(p_);
+  const double* x = REAL(x_);
+  double scale = 0.0;
+  for (int j = 0; j < n; ++j) {
+    for (int h = p[j]; h < p[j + 1]; ++h) {
+      if (h > p[j] && i[h] <= i[h - 1]) error("CSC rows must be strictly increasing");
+      if (!std::isfinite(x[h])) return ScalarLogical(FALSE);
+      scale = std::max(scale, std::abs(x[h]));
+    }
+  }
+  if (scale == 0.0) return ScalarLogical(TRUE);
+  const double tol = REAL(tol_)[0];
+  std::vector<int> cursor(p, p + n);
+  for (int j = 0; j < n; ++j) {
+    if ((j & 4095) == 0) eigencore_check_interrupt();
+    for (int h = p[j]; h < p[j + 1]; ++h) {
+      const int row = i[h];
+      if (row == j) continue;
+      int& pos = cursor[row];
+      const int end = p[row + 1];
+      while (pos < end && i[pos] < j) ++pos;
+      const double peer = pos < end && i[pos] == j ? x[pos] : 0.0;
+      if (x[h] != peer && std::abs(x[h] - peer) / scale > tol) {
+        return ScalarLogical(FALSE);
+      }
+    }
+  }
+  return ScalarLogical(TRUE);
+  EIGENCORE_ENTRY_END
+}
+
 extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isInteger(p_) || !isReal(x_) || !isInteger(dim_) ||

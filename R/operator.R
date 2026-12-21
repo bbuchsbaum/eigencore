@@ -624,7 +624,7 @@ csc_matrix_as_operator <- function(x, input_storage = class(x)[[1L]]) {
       csc_block_apply(x, X, alpha = alpha, beta = beta, Y = Y, transpose = TRUE)
     },
     dtype = "double",
-    structure = if (is_square_symmetric(x)) hermitian() else general(),
+    structure = if (symmetric_storage || is_square_symmetric(x)) hermitian() else general(),
     name = "sparse_csc_matrix",
     metadata = list(
       matrix = x,
@@ -754,6 +754,10 @@ is_square_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
   if (inherits(x, "Matrix")) {
     if (inherits(x, "symmetricMatrix")) {
       return(TRUE)
+    }
+    if (inherits(x, "dgCMatrix")) {
+      return(.Call("eigencore_csc_is_symmetric", x@i, x@p, x@x, x@Dim,
+                   as.double(tol), PACKAGE = "eigencore"))
     }
     # A positive Matrix::isSymmetric tolerance may be applied to a
     # relative error. Multiplying it by the data scale then accepts even

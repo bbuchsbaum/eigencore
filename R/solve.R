@@ -549,6 +549,10 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     stop(sparse_general_pencil_unsupported_message(a), call. = FALSE)
   }
   if (plan_dispatches_arnoldi(plan)) {
+    if (identical(plan$method, sparse_triangular_label())) {
+      direct <- solve_sparse_triangular(plan)
+      if (!is.null(direct)) return(direct)
+    }
     return(solve_eigen_arnoldi(a, k, method, tol, maxit, vectors, certify, plan))
   }
   if (plan$method %in% c("native dense Hermitian LAPACK fallback",
@@ -742,6 +746,7 @@ plan_dispatches_lanczos <- function(plan) {
 
 #' @keywords internal
 plan_dispatches_arnoldi <- function(plan) {
+  identical(plan$method, sparse_triangular_label()) ||
   identical(plan$method, reference_arnoldi_label()) ||
     identical(plan$method, native_arnoldi_label()) ||
     identical(plan$method, native_refined_arnoldi_label()) ||
