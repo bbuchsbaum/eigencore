@@ -460,6 +460,17 @@ static void reorth_gemm_nn_minus(int n, int k, int b, const double* V,
   if (k <= 0 || b <= 0) {
     return;
   }
+  // An aligned output can select a different summation order for this
+  // one-column product (Accelerate on arm64). Keep the update order
+  // independent of the allocation address for small scalar recurrences.
+  if (b == 1 && n <= kReorthSlabRows) {
+    for (int j = 0; j < k; ++j) {
+      const double* v = V + static_cast<int64_t>(j) * n;
+      const double c = C[j];
+      for (int i = 0; i < n; ++i) W[i] -= v[i] * c;
+    }
+    return;
+  }
   const char trans_N = 'N';
   const double one = 1.0;
   const double minus_one = -1.0;
