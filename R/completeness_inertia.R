@@ -293,13 +293,12 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
       seed_bound > 0) {
     margin <- max(margin, 4 * seed_bound)
   }
-  # P25: the verified case of a dense extremal count proved by one Cholesky
-  # factorisation instead of a Bunch-Kaufman count (same verdict, about half
-  # the time); anything else falls through to the count.
+  # P25: prove the dense extremal count with one Cholesky factorisation
+  # per spectral edge. On any inconclusive edge, run the usual count.
   chol <- inertia_deflated_cholesky_check(ctx, kind, values, vectors, E, rho,
                                           margin, f)
   if (!is.null(chol)) {
-    record$factorizations <- record$factorizations + 1
+    record$factorizations <- record$factorizations + chol$factorizations
     if (isTRUE(chol$verified)) {
       record$proof <- "deflated_cholesky"
       record$inertia_method <- "dense_deflated_cholesky"
@@ -357,6 +356,42 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
          "the k-th and (k+1)-th eigenvalues are not separated by more than the residual bound")
 }
 
+# For one real symmetric eigenpair, the residual encloses an eigenvalue
+# within rho of theta. If there were another beyond the threshold, the
+# sum of their squared distances from trace(A)/n would exceed that sum for
+# the entire spectrum. Thus the corresponding inertia count is exactly 1.
+# For magnitude, the reverse triangle inequality covers the opposite sign.
+#' @keywords internal
+inertia_dense_separation <- function(op, target, theta, cert) {
+  A <- source_or_null(op)
+  if (!is.matrix(A) || !is.double(A) || !isTRUE(dense_exact_symmetric_flag(op)) ||
+      length(cert$residuals) != 1L || !is.finite(cert$residuals) ||
+      !isTRUE(cert$max_orthogonality_loss < 0.5)) return(NULL)
+  spread <- dense_lanczos_spread(op, A)
+  if (is.null(spread)) return(NULL)
+  center <- spread[[1L]]
+  radius <- spread[[2L]]
+  # The certified vector has norm above 1/2. Include rounding of the
+  # matrix-vector product and choose a threshold strictly outside rho.
+  rho <- 2 * abs(cert$residuals) +
+    64 * nrow(A) * .Machine$double.eps * two_norm_upper_bound(op)
+  margin <- max(rho, 64 * .Machine$double.eps * abs(theta))
+  kind <- inertia_completeness_kind(target)
+  edge <- inertia_preference(theta, kind)
+  threshold <- edge + rho + margin
+  first <- abs(theta - center) - rho
+  other <- switch(kind, largest = -threshold - center, smallest = center - threshold,
+                  largest_magnitude = -threshold - abs(center), NA_real_)
+  if (!all(is.finite(c(first, other, threshold))) || min(first, other) <= 0 ||
+      residual_norm(c(first, other)) <= 1.01 * radius) return(NULL)
+  list(method = "inertia_count", kind = kind, k = 1L, edge = edge, rho = rho,
+       margin = margin, threshold_upper = threshold, count_upper = 1L,
+       threshold_lower = NA_real_, count_lower = NA_real_, factorizations = 0L,
+       inertia_method = "dense_frobenius_bound", proof = "frobenius_separation",
+       center = center, centered_norm_bound = radius, repaired = FALSE,
+       reason = "the centered Frobenius norm excludes a second eigenvalue")
+}
+
 # P25: deflated Cholesky proof of the verified dense extremal case.
 #
 # For the k smallest of M = sign * A (sign = 1 for smallest, -1 for
@@ -379,6 +414,13 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
 # then runs the ordinary count, which also distinguishes failed from
 # inconclusive.
 #
+# For largest magnitude take f = -abs(lambda), s < 0. Apply the same
+# argument to -A with the positive Ritz vectors and A with the negative
+# ones, using the same s and gamma for both. This bounds the two disjoint
+# tails by k+ and k-, including a zero bound on an empty tail. With the
+# larger delta the bounds hold simultaneously, and k+ + k- = k. No sign
+# assumption about the unseen spectrum is needed.
+#
 # Cost rule: used for real dense standard problems (no B) with an extremal
 # target, the returned vectors available, and
 # n >= getOption("eigencore.completeness_cholesky_min_n", 400) (Inf turns
@@ -394,7 +436,7 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
     min_n <- 400
   }
   k <- length(values)
-  if (is.null(vectors) || !kind %in% c("largest", "smallest") ||
+  if (is.null(vectors) || !kind %in% c("largest", "smallest", "largest_magnitude") ||
       !identical(ctx$kind, "dense") || isTRUE(ctx$generalized) ||
       isTRUE(ctx$complex) || !is.null(ctx$B) || ctx$n < min_n ||
       !is.matrix(vectors) || !is.double(vectors) || nrow(vectors) != ctx$n ||
@@ -404,9 +446,10 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
   n <- ctx$n
   eps <- .Machine$double.eps
   g <- function(m) m * eps / (1 - m * eps)
-  sign <- if (identical(kind, "largest")) -1 else 1
+  both <- identical(kind, "largest_magnitude")
+  signs <- switch(kind, largest = -1, smallest = 1, largest_magnitude = c(-1, 1))
   xf2 <- sum(vectors^2)
-  trA <- sign * sum(diag(ctx$A))
+  trA <- max(signs * sum(diag(ctx$A)))
   delta_for <- function(s, gamma, frob2) {
     2 * (g(n + 1) * frob2 + g(k + 2) * (gamma * xf2 + ctx$normA + abs(s)))
   }
@@ -417,27 +460,36 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
   for (pass in 1:2) {
     s <- E + rho + m
     gamma <- 2 * (s - min(f))
+    if (!is.finite(gamma) || !is.finite(s) || (both && s >= 0)) return(NULL)
     pred <- delta_for(s, gamma, max(trA - n * s + gamma * xf2, 0) * 1.01)
-    if (pred < m) break
+    if (!is.finite(pred)) return(NULL)
+    if (pred < m || pass == 2L) break
     m <- 2 * pred
   }
-  out <- tryCatch(
-    .Call("eigencore_dense_deflated_cholesky", ctx$A, vectors, sign, s, gamma,
-          PACKAGE = "eigencore"),
-    error = function(e) NULL
-  )
-  if (is.null(out)) {
-    return(list(verified = FALSE, reason = "factorisation error"))
+  delta <- 0
+  for (i in seq_along(signs)) {
+    sign <- signs[[i]]
+    X <- if (both) vectors[, sign * values < 0, drop = FALSE] else vectors
+    out <- tryCatch(
+      .Call("eigencore_dense_deflated_cholesky", ctx$A, X, sign, s, gamma,
+            PACKAGE = "eigencore"),
+      error = function(e) NULL
+    )
+    if (is.null(out)) {
+      return(list(verified = FALSE, factorizations = i, reason = "factorisation error"))
+    }
+    if (out[[1L]] != 0) {
+      return(list(verified = FALSE, factorizations = i,
+                  reason = "H = sign A - s I + gamma X X' is not positive definite"))
+    }
+    delta <- max(delta, delta_for(s, gamma, out[[2L]]))
+    if (!is.finite(delta) || delta >= m) {
+      return(list(verified = FALSE, factorizations = i,
+                  reason = "rounding bound exceeds the margin"))
+    }
   }
-  if (out[[1L]] != 0) {
-    return(list(verified = FALSE,
-                reason = "H = sign A - s I + gamma X X' is not positive definite"))
-  }
-  delta <- delta_for(s, gamma, out[[2L]])
-  if (!is.finite(delta) || delta >= m) {
-    return(list(verified = FALSE, reason = "rounding bound exceeds the margin"))
-  }
-  list(verified = TRUE, margin = m, delta = delta, threshold = s - delta)
+  list(verified = TRUE, factorizations = length(signs),
+       margin = m, delta = delta, threshold = s - delta)
 }
 
 # Item 2 (tranche 5 phase 2): a shift-invert solve already factored
@@ -491,9 +543,25 @@ inertia_completeness_gate <- function(problem, mode, k, solve_seconds = NA_real_
   # nearest targets (two factorisations per threshold) are counted in auto
   # mode too when the cost gate below passes; an unreliable count is
   # inconclusive, never verified.
-  if (is.null(inertia_matrix_of(op)) ||
+  source <- inertia_matrix_of(op)
+  if (is.null(source) ||
       (!is.null(problem$metric) && is.null(inertia_matrix_of(problem$metric)))) {
     return(no("no explicit matrix source"))
+  }
+  per_threshold <- if (kind %in% c("largest_magnitude", "nearest")) 2 else 1
+  budget <- max(controls$seconds,
+                controls$ratio * (if (is.finite(solve_seconds)) solve_seconds else 0))
+  # For real dense standard problems the cost depends only on n. When
+  # the count exceeds the budget, avoid the full matrix norm scan needed
+  # to initialise its context. Use the same cost model as the count.
+  if (identical(mode, "auto") && is.null(problem$metric) &&
+      is.matrix(source) && is.double(source) && !is.complex(source)) {
+    cost <- inertia_factor_cost(list(kind = "dense", n = nrow(source)))
+    predicted <- per_threshold * cost$flops / controls$dense_rate
+    if (is.finite(predicted) && predicted > budget) {
+      return(list(use = FALSE, reason = "predicted factorisation cost exceeds the gate",
+                  ctx = NULL, predicted_seconds = predicted))
+    }
   }
   ctx <- tryCatch(inertia_context(op, problem$metric), error = function(e) e)
   if (inherits(ctx, "error")) {
@@ -506,10 +574,6 @@ inertia_completeness_gate <- function(problem, mode, k, solve_seconds = NA_real_
     inertia_factor_cost(ctx)
   }
   rate <- if (identical(ctx$kind, "sparse")) controls$sparse_rate else controls$dense_rate
-  # Two factorisations in the common verified case (largest_magnitude and
-  # nearest need two per threshold).
-  per_threshold <- if (inertia_completeness_kind(problem$target) %in%
-                       c("largest_magnitude", "nearest")) 2 else 1
   predicted <- per_threshold * cost$flops / rate
   if (identical(mode, "inertia")) {
     return(list(use = TRUE, reason = "requested", ctx = ctx,
@@ -519,8 +583,6 @@ inertia_completeness_gate <- function(problem, mode, k, solve_seconds = NA_real_
     return(list(use = FALSE, reason = "factorisation cost unknown", ctx = NULL,
                 predicted_seconds = predicted))
   }
-  budget <- max(controls$seconds,
-                controls$ratio * (if (is.finite(solve_seconds)) solve_seconds else 0))
   if (predicted <= budget) {
     list(use = TRUE, reason = "cost gate passed", ctx = ctx,
          predicted_seconds = predicted)

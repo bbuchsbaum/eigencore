@@ -172,6 +172,21 @@ reference_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
 }
 
 #' @keywords internal
+dense_lanczos_spread <- function(op, A) {
+  if (nrow(A) < 512L || !isTRUE(dense_exact_symmetric_flag(op))) return(NULL)
+  frob <- two_norm_upper_bound(op)
+  if (!is.finite(frob) || frob <= .Machine$double.xmin / .Machine$double.eps) return(NULL)
+  center <- mean(diag(A))
+  # ||A - cI||_F^2 = ||A||_F^2 - n c^2, c = trace(A)/n. Evaluate in
+  # units of ||A||_F and allow for cancellation when A is nearly scalar.
+  n <- nrow(A)
+  variance <- 1 - n * (center / frob)^2
+  spread <- frob * sqrt(max(0, variance) + 64 * n * .Machine$double.eps)
+  if (!is.finite(spread)) return(NULL)
+  c(center, spread)
+}
+
+#' @keywords internal
 native_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
                                      maxit = NULL, max_restarts = NULL,
                                      vectors = TRUE, start = NULL,
@@ -350,6 +365,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       start,
       as.integer(check_stride),
       dense_exact_symmetric_flag(op),
+      if (k == 1L && block == 1L && check_stride > 0L) dense_lanczos_spread(op, source),
       PACKAGE = "eigencore"
     )
   } else if (native_matrix_free_block_lanczos_available(op)) {

@@ -975,6 +975,16 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
     any(diff(sort(values)) <= sqrt(.Machine$double.eps) * max(abs(values)))
   started <- proc.time()[["elapsed"]]
 
+  if (identical(mode, "auto") && k == 1L && isTRUE(plan$controls$dense_edge) &&
+      is.null(constraints) && is.null(problem$metric)) {
+    separated <- inertia_dense_separation(problem$A, target, values, cert)
+    if (!is.null(separated)) {
+      separated$seconds <- proc.time()[["elapsed"]] - started
+      result <- hermitian_completeness_finish(result, problem, plan, "inertia_verified",
+                                              separated)
+      return(drop_vectors(result))
+    }
+  }
   gate <- NULL
   if (is.null(constraints)) {
     gate <- hermitian_completeness_inertia_gate(

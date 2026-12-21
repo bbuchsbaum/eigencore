@@ -1072,14 +1072,48 @@ extern "C" SEXP eigencore_dense_is_symmetric(SEXP A_, SEXP tol_) {
   EIGENCORE_ENTRY_END
 }
 
-// One pass over a double matrix returning c(all_finite, is_symmetric,
+// The common exact case needs neither a scale nor a maximum difference.
+// Compare each tile with its transpose, checking both the diagonal and
+// off-diagonal entries for finiteness. A mismatch falls through to the
+// relative-tolerance test, which still inspects the whole matrix.
+static bool dense_finite_exact(const double* A, int64_t n) {
+  constexpr int64_t tile = 64;
+  constexpr int64_t width = 8;
+  for (int64_t jb = 0; jb < n; jb += tile) {
+    const int64_t je = std::min(jb + tile, n);
+    for (int64_t ib = 0; ib <= jb; ib += tile) {
+      int bad = 0;
+      int64_t j = jb;
+      // Read consecutive entries of the transpose together. Subtraction
+      // rejects nonfinite matching entries too (Inf - Inf gives NaN).
+      for (; j <= je - width; j += width) {
+        const int64_t ie = ib == jb ? j + width : ib + tile;
+        for (int64_t i = ib; i < ie; ++i) {
+          for (int w = 0; w < width; ++w) {
+            bad |= static_cast<int>(A[i + (j + w) * n] - A[j + w + i * n] != 0.0);
+          }
+        }
+      }
+      for (; j < je; ++j) {
+        const int64_t ie = ib == jb ? j + 1 : ib + tile;
+        for (int64_t i = ib; i < ie; ++i) {
+          bad |= static_cast<int>(A[i + j * n] - A[j + i * n] != 0.0);
+        }
+      }
+      if (bad != 0) return false;
+    }
+  }
+  return true;
+}
+
+// Inspect a double matrix, returning c(all_finite, is_symmetric,
 // exactly_symmetric), with the same semantics as eigencore_dense_is_symmetric
 // for is_symmetric: square, every entry finite, and
 // max |a_ij - a_ji| <= tol * max |a_ij| (relative to the largest entry, no
 // floor at 1); exactly_symmetric means maxdiff == 0 as well (P25: reported
 // from the same pass so the dense Lanczos kernel need not rescan the matrix
-// before choosing dsymv). The pair (a_ij, a_ji) is read in cache-sized tiles
-// so the transposed access stays local; each entry is read exactly once.
+// before choosing a symmetric product). The relative-tolerance path reads
+// the pairs (a_ij, a_ji) in cache-sized tiles.
 // Non-finite entries are detected via x * 0 (NaN unless x is finite)
 // accumulated into one sum, which keeps the inner loop branch-free.
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
@@ -1101,7 +1135,9 @@ extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
   double nonfinite = 0.0;
   bool symmetric = false;
   bool exact = false;
-  if (!square) {
+  if (square && n >= 256 && dense_finite_exact(A, n)) {
+    symmetric = exact = true;
+  } else if (!square) {
     for (R_xlen_t i = 0; i < len; ++i) {
       nonfinite += A[i] * 0.0;
     }

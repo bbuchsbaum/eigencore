@@ -10,6 +10,7 @@
 #include <R_ext/Lapack.h>
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
+#include "krylov_products.h"
 
 static bool ritz_value_better(double candidate, double incumbent, int target_kind) {
   switch (target_kind) {
@@ -2364,6 +2365,30 @@ static int block_lanczos_window_complement_clean(
   return (exhausted || had_mixed) ? 1 : 0;
 }
 
+struct DenseSpread {
+  double center = 0.0;
+  double norm = 0.0;
+};
+
+// One eigenvalue is within e = ||r|| / ||v|| of the Ritz value. If a
+// second eigenvalue were as desirable, their two distances from c would
+// already contribute more than ||A-cI||_F. This can finish a scalar sweep
+// even when the whole complement is a repeated root and the short probe
+// breaks down. The returned pair still needs the original certificate.
+static bool separated_dense_edge(DenseSpread spread, int kind, double theta,
+                                 double residual, const double* v, int n) {
+  if (!(spread.norm > 0.0) || !R_FINITE(spread.norm)) return false;
+  const double norm = trl_norm2(v, n);
+  if (!(norm > DBL_EPSILON) || !R_FINITE(norm)) return false;
+  const double e = residual / norm;
+  const double first = std::fabs(theta - spread.center) - e;
+  double other = 0.0;
+  if (kind == 1) other = theta - spread.center - e;
+  if (kind == 2) other = spread.center - theta - e;
+  if (kind == 3) other = std::fabs(theta) - std::fabs(spread.center) - e;
+  return first > 0 && other > 0 && std::hypot(first, other) > 1.01 * spread.norm;
+}
+
 static int native_block_thick_restart_lanczos_run(
     void* impl,
     EigencoreApplyFn apply,
@@ -2395,7 +2420,7 @@ static int native_block_thick_restart_lanczos_run(
     int64_t* operator_bytes_allocated_out,
     NativeBlockStageSeconds* stage_out,
     NativeBlockRestartHistory* history,
-    bool adaptive = false
+    bool adaptive = false, DenseSpread spread = {}
 ) {
   *n_locked_out = 0;
   *iterations_out = 0;
@@ -2792,11 +2817,15 @@ static int native_block_thick_restart_lanczos_run(
           const double window_edge = buf.theta[buf.selected[wanted - 1]];
           stages->locking += native_timer_elapsed(timer);
           int status = 0;
-          const int clean = block_lanczos_window_complement_clean(
-            impl, apply, n, target_kind, V_out, n_locked, buf.B_v, wanted,
-            window_edge, norm_scale, tol, complement_steps, probe_count, &workspace,
-            matvecs_out, operator_columns_out, &status);
-          ++probe_count;
+          int clean = 1;
+          if (k_target != 1 || !separated_dense_edge(spread, target_kind,
+                window_edge, buf.ritz_res[0], buf.B_v, n)) {
+            clean = block_lanczos_window_complement_clean(
+              impl, apply, n, target_kind, V_out, n_locked, buf.B_v, wanted,
+              window_edge, norm_scale, tol, complement_steps, probe_count, &workspace,
+              matvecs_out, operator_columns_out, &status);
+            ++probe_count;
+          }
           timer = native_timer_now();
           if (clean < 0) {
             return status != 0 ? status : -1;
@@ -3199,7 +3228,7 @@ static SEXP block_thick_restart_lanczos_impl(
     void* impl, EigencoreApplyFn apply, int n, int apply_ritz_vectors,
     int k, int m_max, int block_size, int target_kind, double tol,
     int max_restarts, double norm_a, const double* start, int check_stride,
-    bool adaptive = false) {
+    bool adaptive = false, DenseSpread spread = {}) {
   std::vector<double> V(static_cast<size_t>(n) * static_cast<size_t>(k), 0.0);
   std::vector<double> lambda(static_cast<size_t>(k), 0.0);
   std::vector<double> residuals(static_cast<size_t>(k), R_PosInf);
@@ -3245,6 +3274,8 @@ static SEXP block_thick_restart_lanczos_impl(
       (norm_a < 1.0 || norm_a > std::sqrt(DBL_MAX) / n)) {
     scaled.shift = -std::ilogb(norm_a);
     norm_a = std::scalbn(norm_a, scaled.shift);
+    spread.center = std::scalbn(spread.center, scaled.shift);
+    spread.norm = std::scalbn(spread.norm, scaled.shift);
     impl = &scaled;
     apply = scaled_lanczos_apply;
   }
@@ -3254,7 +3285,7 @@ static SEXP block_thick_restart_lanczos_impl(
     V.data(), lambda.data(), residuals.data(), converged.data(), &n_locked,
     &iterations, &matvecs, &operator_columns, &certification_operator_columns,
     &restarts, &m_active, &locking_events, &ortho_passes,
-    &operator_allocations, &operator_bytes_allocated, &stage_seconds, &history, adaptive);
+    &operator_allocations, &operator_bytes_allocated, &stage_seconds, &history, adaptive, spread);
   if (status != 0) {
     error("native block thick-restart Lanczos failed with status=%d", status);
   }
@@ -3298,8 +3329,8 @@ static bool dense_exactly_symmetric(const double* A, int n) {
   return true;
 }
 
-// Apply of an exactly symmetric dense matrix: dsymv on the lower triangle for
-// a single column, the general dense apply (dgemm) for wider blocks.
+// Scalar products can read either triangle of an exactly symmetric matrix.
+// Keep the general multiply for blocks and nonstandard layouts.
 static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
                                  int64_t block_cols, const double* X,
                                  int64_t ldx, double alpha, double beta,
@@ -3311,19 +3342,42 @@ static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
     return eigencore_dense_apply(impl, op, block_cols, X, ldx, alpha, beta, Y,
                                  ldy, workspace);
   }
-  const char uplo = 'L';
   const int n = static_cast<int>(dense->rows);
   const int inc = 1;
-  double beta_blas = beta;
-  F77_CALL(dsymv)(&uplo, &n, &alpha, dense->values, &n, X, &inc, &beta_blas,
-                  Y, &inc FCONE);
+  const char trans = 'T', no_trans = 'N';
+  if (n >= 256 && alpha == 1.0 && beta == 0.0 &&
+      krylov::products() != krylov::Products::blas) {
+    krylov::symmetric(n, dense->values, X, Y);
+    return 0;
+  }
+  if (n <= 1408 || beta != 0.0) {
+    F77_CALL(dgemv)(&trans, &n, &n, &alpha, dense->values, &n, X, &inc,
+                    &beta, Y, &inc FCONE);
+    return 0;
+  }
+  // One transposed product covers the entire top of this panel, including
+  // its diagonal square. Reuse the off-diagonal part for the earlier rows
+  // while it is still in cache, without packing or copying the matrix.
+  const double one = 1.0;
+  const int panel = 256;
+  for (int j = 0; j < n; j += panel) {
+    const int count = n - j < panel ? n - j : panel;
+    const int height = j + count;
+    const double* P = dense->values + static_cast<int64_t>(j) * n;
+    F77_CALL(dgemv)(&trans, &height, &count, &alpha, P, &n, X, &inc,
+                    &beta, Y + j, &inc FCONE);
+    if (j > 0) {
+      F77_CALL(dgemv)(&no_trans, &j, &count, &alpha, P, &n, X + j, &inc,
+                      &one, Y, &inc FCONE);
+    }
+  }
   return 0;
 }
 
 extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(
     SEXP A_, SEXP k_, SEXP m_max_, SEXP block_size_,
     SEXP target_kind_, SEXP tol_, SEXP max_restarts_,
-    SEXP norm_a_, SEXP start_, SEXP check_stride_, SEXP exact_symmetric_) {
+    SEXP norm_a_, SEXP start_, SEXP check_stride_, SEXP exact_symmetric_, SEXP spread_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isReal(A_) || !isReal(start_)) {
     error("A and start must be double");
@@ -3354,10 +3408,8 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(
   if (check_stride < 0) error("check_stride must be >= 0");
 
   DenseColumnMajorOperator impl = {n, n, REAL(A_)};
-  // P21: an exactly symmetric source is applied with dsymv, which reads one
-  // triangle (half the memory traffic of dgemv) and gives the same product
-  // up to rounding. A source that is Hermitian only within a tolerance keeps
-  // the full dgemv product. P25: the caller may pass the flag computed by the
+  // A source that is Hermitian only within a tolerance keeps the full
+  // forward product. The caller may pass the flag computed by the
   // operator's structure check (eigencore_dense_finite_symmetric) for this
   // very matrix; NA (or NULL) rescans.
   int exact_flag = NA_LOGICAL;
@@ -3367,9 +3419,14 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(
   const bool exact_symmetric = exact_flag == NA_LOGICAL ?
     dense_exactly_symmetric(REAL(A_), n) : exact_flag != 0;
   if (exact_symmetric) {
+    DenseSpread spread;
+    if (isReal(spread_) && XLENGTH(spread_) == 2) {
+      spread.center = REAL(spread_)[0];
+      spread.norm = REAL(spread_)[1];
+    }
     return block_thick_restart_lanczos_impl(
       &impl, dense_symmetric_apply, n, 0, k, m_max, block_size, target_kind,
-      tol, max_restarts, norm_a, REAL(start_), check_stride);
+      tol, max_restarts, norm_a, REAL(start_), check_stride, false, spread);
   }
   return block_thick_restart_lanczos_impl(
     &impl, eigencore_dense_apply, n, 0, k, m_max, block_size, target_kind,

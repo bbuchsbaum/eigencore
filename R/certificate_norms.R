@@ -152,6 +152,14 @@ two_norm_structural_bound <- function(x) {
 operator_two_norm_structural_compute <- function(op) {
   meta <- op$metadata
   src <- source_or_null(op)
+  if (is.matrix(src) && is.double(src) && nrow(src) == ncol(src) && nrow(src) >= 512L) {
+    # The column scan also supplies the Frobenius norm for an upper bound
+    # and the scalar Lanczos separation check. Reuse it without storing an
+    # extra vector in the operator or changing its construction token.
+    norms <- col_norms(src)
+    operator_memoised_value(op, "frobenius_norm_exact", residual_norm(norms))
+    return(cert_norm_bound(max(norms), source = "column_norms"))
+  }
   if (!is.null(src)) {
     return(matrix_two_norm_structural(src))
   }

@@ -1294,6 +1294,13 @@ auto_scalar_lanczos_controls <- function(problem, k, controls) {
   if (n < 512L || !problem$target$kind %in% c("largest", "smallest", "largest_magnitude")) {
     return(controls)
   }
+  if (k == 1L && is.matrix(source_or_null(op)) && isTRUE(dense_exact_symmetric_flag(op))) {
+    # A larger unrestarted search separates close leading values. Check
+    # early for a wide gap, retaining the native complement confirmation.
+    controls$max_subspace <- as.integer(min(96, controls$max_subspace + floor(2^20 / n)))
+    controls$check_stride <- 10L
+    controls$dense_edge <- TRUE
+  }
   if (k >= 12L && 3 * k + 20 < n &&
       identical(op$metadata$storage, "dgCMatrix") &&
       (isTRUE(op$metadata$symmetric_storage) ||

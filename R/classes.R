@@ -256,13 +256,15 @@ auto <- function(max_subspace = NULL) {
 #'   materialised by n applies). For a real dense matrix without `B`, of
 #'   order at least
 #'   `getOption("eigencore.completeness_cholesky_min_n", 400)` (`Inf`
-#'   disables it), and a `largest()` / `smallest()` target, the verified
-#'   case is proved instead by one Cholesky factorisation of
-#'   \eqn{A - t I} (or \eqn{t I - A}) deflated by the returned vectors (about half the
-#'   cost of the count and threaded by an optimised BLAS;
-#'   `certificate(fit)$completeness$inertia_method` is
-#'   `"dense_deflated_cholesky"`); when it does not succeed the count runs
-#'   as before. The check
+#'   disables it), the solver can prove the count with a deflated
+#'   Cholesky factorisation of each required shift. It checks one end for
+#'   `largest()` or `smallest()` and both ends for `largest_magnitude()`,
+#'   including an end with no returned vectors. If either check fails, the
+#'   ordinary count runs. For one leading eigenpair, `auto()` can also prove
+#'   the count without factoring when the centered Frobenius norm excludes
+#'   a second eigenvalue beyond the threshold. The field
+#'   `certificate(fit)$completeness$proof` records `"deflated_cholesky"` or
+#'   `"frobenius_separation"` for these proofs. The check
 #'   reports `"inertia_verified"`, `"inertia_failed"` (repaired when
 #'   possible, otherwise `passed = FALSE`) or `"inertia_inconclusive"` (an
 #'   eigenvalue cluster straddles the target edge within the residual

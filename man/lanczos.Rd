@@ -57,13 +57,15 @@ matrix-free operator with n at most
 materialised by n applies). For a real dense matrix without \code{B}, of
 order at least
 \code{getOption("eigencore.completeness_cholesky_min_n", 400)} (\code{Inf}
-disables it), and a \code{largest()} / \code{smallest()} target, the verified
-case is proved instead by one Cholesky factorisation of
-\eqn{A - t I} (or \eqn{t I - A}) deflated by the returned vectors (about half the
-cost of the count and threaded by an optimised BLAS;
-\code{certificate(fit)$completeness$inertia_method} is
-\code{"dense_deflated_cholesky"}); when it does not succeed the count runs
-as before. The check
+disables it), the solver can prove the count with a deflated
+Cholesky factorisation of each required shift. It checks one end for
+\code{largest()} or \code{smallest()} and both ends for \code{largest_magnitude()},
+including an end with no returned vectors. If either check fails, the
+ordinary count runs. For one leading eigenpair, \code{auto()} can also prove
+the count without factoring when the centered Frobenius norm excludes
+a second eigenvalue beyond the threshold. The field
+\code{certificate(fit)$completeness$proof} records \code{"deflated_cholesky"} or
+\code{"frobenius_separation"} for these proofs. The check
 reports \code{"inertia_verified"}, \code{"inertia_failed"} (repaired when
 possible, otherwise \code{passed = FALSE}) or \code{"inertia_inconclusive"} (an
 eigenvalue cluster straddles the target edge within the residual
