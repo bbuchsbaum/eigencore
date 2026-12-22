@@ -47,7 +47,8 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   On Apple silicon, longer scalar searches can reuse up to 24 MiB of
   packed matrix panels. The result reports this storage in
   `operator_bytes_allocated`. Dense inertia checks use blocked column
-  sums to compute the matrix 1-norm.
+  sums to compute the matrix 1-norm. On Apple silicon they also pad
+  the Cholesky workspace to reduce cache contention between columns.
 * For at least six requested eigenpairs on eligible symmetric sparse
   matrices, the Lanczos basis adapts as vectors converge. The additional
   basis storage is capped at 32 MiB. The solver reuses matrix products

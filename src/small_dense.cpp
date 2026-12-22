@@ -2446,19 +2446,30 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP A_, SEXP X_, SEXP sign_,
   if (n == 0) {
     return pack();
   }
-  const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(n);
+  int ld = n;
+#if defined(__APPLE__) && defined(__aarch64__)
+  // Keep the same alignment across columns of the Cholesky workspace
+  // on Apple silicon. Avoid a multiple of 2 KiB, where columns compete
+  // for the same cache sets. Only the workspace has a padded stride.
+  if (n >= 512 && n <= INT_MAX - 31) {
+    ld = (n + 15) & ~15;
+    if (ld % 256 == 0) ld += 16;
+  }
+#endif
+  const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(ld);
   // DPOTRF and DSYRK read only the initialized lower triangle. For a
   // single vector, form its rank-one update as the triangle is copied.
   std::unique_ptr<double[]> H(new double[nn]);
   const double* x = (k == 1 && gamma > 0.0) ? REAL(X_) : nullptr;
   const double* A = REAL(A_);
   for (int j = 0; j < n; ++j) {
-    const size_t col = static_cast<size_t>(j) * static_cast<size_t>(n);
+    const size_t col = static_cast<size_t>(j) * static_cast<size_t>(ld);
+    const double* src = A + static_cast<size_t>(j) * n;
     if (x) {
       const double weight = gamma * x[j];
-      for (int i = j; i < n; ++i) H[col + i] = sign * A[col + i] + weight * x[i];
+      for (int i = j; i < n; ++i) H[col + i] = sign * src[i] + weight * x[i];
     } else {
-      for (int i = j; i < n; ++i) H[col + i] = sign * A[col + i];
+      for (int i = j; i < n; ++i) H[col + i] = sign * src[i];
     }
   }
   const char uplo = 'L';
@@ -2466,14 +2477,14 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP A_, SEXP X_, SEXP sign_,
     const char trans = 'N';
     const double one = 1.0;
     F77_CALL(dsyrk)(&uplo, &trans, &n, &k, &gamma, REAL(X_), &n, &one,
-                    H.get(), &n FCONE FCONE);
+                    H.get(), &ld FCONE FCONE);
   }
   for (int i = 0; i < n; ++i) {
-    const size_t ii = static_cast<size_t>(i) * (static_cast<size_t>(n) + 1);
+    const size_t ii = static_cast<size_t>(i) * (static_cast<size_t>(ld) + 1);
     H[ii] -= s;
   }
   int info = 0;
-  F77_CALL(dpotrf)(&uplo, &n, H.get(), &n, &info FCONE);
+  F77_CALL(dpotrf)(&uplo, &n, H.get(), &ld, &info FCONE);
   if (info < 0) {
     error("LAPACK dpotrf failed with info=%d", info);
   }
@@ -2482,7 +2493,7 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP A_, SEXP X_, SEXP sign_,
     double squares[8] = {};
     double min_diag = R_PosInf;
     for (int j = 0; j < n; ++j) {
-      const size_t col = static_cast<size_t>(j) * static_cast<size_t>(n);
+      const size_t col = static_cast<size_t>(j) * static_cast<size_t>(ld);
       const double d = H[col + static_cast<size_t>(j)];
       if (d * d < min_diag) min_diag = d * d;
       int i = j;

@@ -4,7 +4,9 @@ test_that("deflated Cholesky reports the trace and smallest squared pivot", {
           PACKAGE = "eigencore")
   }
   set.seed(489L)
-  for (n in c(1L, 7L, 8L, 9L, 17L, 65L)) {
+  # Include a power of two and an odd leading dimension in the range
+  # where the Cholesky workspace can have a different stride from A.
+  for (n in c(1L, 7L, 8L, 9L, 17L, 65L, 512L, 519L)) {
     A <- crossprod(matrix(rnorm(n * n), n)) / n
     for (k in c(0L, 1L, 3L)) {
       X <- matrix(rnorm(n * k), n, k)
