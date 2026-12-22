@@ -3647,6 +3647,30 @@ extern "C" SEXP eigencore_dense_apply_int_guard_check(void) {
   EIGENCORE_ENTRY_END
 }
 
+// Matrix 1-norm for the error bound of a dense inertia count. Summing
+// absolute values in independent lanes avoids a serial dependency across
+// a whole column and never needs a second matrix.
+extern "C" SEXP eigencore_dense_one_norm(SEXP X_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isReal(X_) || !isMatrix(X_)) error("X must be a double matrix");
+  const int* dim = INTEGER(getAttrib(X_, R_DimSymbol));
+  const double* x = REAL(X_);
+  double largest = 0.0;
+  for (int j = 0; j < dim[1]; ++j) {
+    if ((j & 255) == 0) eigencore_check_interrupt();
+    const double* col = x + static_cast<int64_t>(j) * dim[0];
+    const double total = real_norm::sum_blocks(dim[0], [&](int64_t i) {
+      return std::abs(col[i]);
+    });
+    // Overflow can make the compensation nonfinite. In that case let
+    // the caller use the original LAPACK routine.
+    if (!std::isfinite(total)) return R_NilValue;
+    largest = std::max(largest, total);
+  }
+  return ScalarReal(largest);
+  EIGENCORE_ENTRY_END
+}
+
 extern "C" SEXP eigencore_col_norms(SEXP X_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isReal(X_)) {

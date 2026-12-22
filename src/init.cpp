@@ -30,6 +30,7 @@ extern "C" SEXP eigencore_composite_block_apply(SEXP, SEXP, SEXP, SEXP, SEXP, SE
 extern "C" SEXP eigencore_native_apply_noalloc_check(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_dense_apply_int_guard_check();
 extern "C" SEXP eigencore_col_norms(SEXP);
+extern "C" SEXP eigencore_dense_one_norm(SEXP);
 extern "C" SEXP eigencore_mgs2(SEXP, SEXP);
 extern "C" SEXP eigencore_cholqr2(SEXP);
 extern "C" SEXP eigencore_b_cholqr2(SEXP, SEXP);
@@ -185,6 +186,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_native_apply_noalloc_check", (DL_FUNC) &eigencore_native_apply_noalloc_check, 4},
   {"eigencore_dense_apply_int_guard_check", (DL_FUNC) &eigencore_dense_apply_int_guard_check, 0},
   {"eigencore_col_norms", (DL_FUNC) &eigencore_col_norms, 1},
+  {"eigencore_dense_one_norm", (DL_FUNC) &eigencore_dense_one_norm, 1},
   {"eigencore_mgs2", (DL_FUNC) &eigencore_mgs2, 2},
   {"eigencore_cholqr2", (DL_FUNC) &eigencore_cholqr2, 1},
   {"eigencore_b_cholqr2", (DL_FUNC) &eigencore_b_cholqr2, 2},

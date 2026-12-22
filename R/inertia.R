@@ -329,8 +329,12 @@ inertia_norm1 <- function(part) {
     dense = if (isTRUE(part$complex)) {
       max(colSums(Mod(part$matrix)), 0)
     } else if (length(part$matrix)) {
-      # LAPACK dlange: the same 1-norm without an n x n abs() copy (P21).
-      norm(part$matrix, "O")
+      # Both paths avoid an n x n abs() copy. Use a blocked sum on large
+      # real matrices, with LAPACK handling overflow.
+      value <- if (nrow(part$matrix) >= 512L) {
+        .Call("eigencore_dense_one_norm", part$matrix, PACKAGE = "eigencore")
+      }
+      value %||% norm(part$matrix, "O")
     } else {
       0
     },

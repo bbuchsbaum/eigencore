@@ -9,8 +9,8 @@ namespace real_norm {
 
 // Accumulate short independent sums, then compensate when combining the
 // blocks. The loop over rows can vectorize even with strict FP semantics.
-template<class Entry>
-inline double squares(int64_t n, Entry at) {
+template<class Term>
+inline double sum_blocks(int64_t n, Term term) {
   double sum = 0.0, correction = 0.0;
   int64_t i = 0;
   while (i < n) {
@@ -18,13 +18,11 @@ inline double squares(int64_t n, Entry at) {
     double lanes[8] = {};
     for (; i <= end - 8; i += 8) {
       for (int r = 0; r < 8; ++r) {
-        const double v = at(i + r);
-        lanes[r] += v * v;
+        lanes[r] += term(i + r);
       }
     }
     for (int r = 0; i < end; ++i, ++r) {
-      const double v = at(i);
-      lanes[r] += v * v;
+      lanes[r] += term(i);
     }
     const double block = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
                          ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
@@ -34,6 +32,14 @@ inline double squares(int64_t n, Entry at) {
     sum = next;
   }
   return sum;
+}
+
+template<class Entry>
+inline double squares(int64_t n, Entry at) {
+  return sum_blocks(n, [&](int64_t i) {
+    const double v = at(i);
+    return v * v;
+  });
 }
 
 // A finite norm can have a square outside the range of double. Rescale

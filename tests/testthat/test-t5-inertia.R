@@ -2,6 +2,28 @@
 # CHOLMOD LDL' sparse shift-invert, and the deterministic inertia
 # completeness certificate.
 
+test_that("the dense inertia scale is the maximum absolute column sum", {
+  set.seed(216)
+  for (n in c(511L, 512L, 519L, 641L)) {
+    # A rectangular input distinguishes row sums, column sums, and the
+    # tail of the last reduction block without requiring a factorization.
+    A <- matrix(rnorm(7L * n), n)
+    A[, 7L] <- -2 * abs(A[, 7L])
+    reference <- max(colSums(abs(A)))
+    for (scale in 2^c(-900, 0, 900)) {
+      part <- list(kind = "dense", complex = FALSE, matrix = scale * A)
+      expect_equal(eigencore:::inertia_norm1(part) / scale, reference,
+                   tolerance = 1e-14)
+    }
+  }
+  large <- matrix(.Machine$double.xmax, 513L, 2L)
+  expect_null(.Call("eigencore_dense_one_norm", large, PACKAGE = "eigencore"))
+  expect_identical(eigencore:::inertia_norm1(list(kind = "dense", matrix = large)),
+                   norm(large, "O"))
+  expect_error(.Call("eigencore_dense_one_norm", 1:5, PACKAGE = "eigencore"),
+               "double matrix")
+})
+
 t5_orthogonal <- function(n, seed) {
   set.seed(seed)
   qr.Q(qr(matrix(stats::rnorm(n * n), n)))
