@@ -1,22 +1,20 @@
 # eigencore 2.0.0
 
-eigencore 2.0.0 makes `certificate$passed` mean "the returned set is the
-requested one and every pair is accurate", adds eigenvalue counting, interval
-targets and first-class complex Hermitian problems, and closes most of the
-single-thread speed gap to RSpectra. Every route was swept by a differential
-oracle (15000 cases at the extended level: no certified wrong answers) and by
-ASan/UBSan and valgrind.
+eigencore 2.0.0 checks both the accuracy of the returned pairs and whether
+the solver found the requested part of the spectrum. The certificate
+distinguishes an exact count from a numerical probe. This release also adds
+eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Breaking changes
 
 * **Strict `certificate$passed`.** `passed` is now `TRUE` only when the
-  residuals are certified *and* the returned set was verified to be the
-  requested one (`certificate$target_completeness` is `"exact"`,
+  residuals are certified *and* the target check passed (`certificate$target_completeness` is `"exact"`,
   `"inertia_verified"`, `"probed"` or `"repaired"`). Previously a result
   with certified residuals passed even if it had missed a wanted eigenvalue.
   The two halves are reported separately as `residual_passed` and
   `target_passed`. `options(eigencore.require_completeness = FALSE)`
-  restores the old meaning.
+  restores the old meaning. A successful probe supplies numerical
+  evidence and can still miss an eigenvalue on a crowded boundary.
 * **Two-norm backward errors.** Backward errors use the standard normwise
   2-norm definition instead of Frobenius scaling, so they are larger than in
   1.x and some borderline results now fail (see "Behaviour change: two-norm
@@ -35,20 +33,22 @@ ASan/UBSan and valgrind.
   `interval(a, b)` targets with spectrum slicing.
 * Complex Hermitian problems on every iterative route (dense, sparse via
   `complex_operator()`, matrix-free, pencils), with verified completeness.
-* Speed: centred sparse PCA now runs at RSpectra's speed (it was 4.5x
-  slower); nonsymmetric solves need 2.4-8x fewer operator applications;
-  dense completeness checks use one Cholesky factorisation; sparse
-  shift-invert, dense symmetric and supernodal LDL' solves have less
-  overhead. Remaining gaps to RSpectra (1.7-2.7x on sparse symmetric, SVD,
-  shift-invert and nonsymmetric cases at one thread) are mostly the
-  certification and completeness work RSpectra does not do.
-* Multithreading degrades gracefully on busy machines (an OpenMP team
-  governor and per-region work thresholds) instead of slowing down 10-80x.
-* Reproducible benchmark suite (`inst/benchmarks/run-suite.R`) with stored
-  results behind the README table and the benchmarks article.
+* Faster leading dense eigenvectors, higher-rank sparse eigenproblems and
+  nonsymmetric solves. Explicit subspace limits remain in force.
+* The OpenMP team size adapts to the workload. The benchmark suite
+  (`inst/benchmarks/run-suite.R`) records timings and checks the answers.
 
-The sections below give the details.
+## Leading eigenvectors and higher ranks
 
+* On exactly symmetric dense matrices of order at least 512, automatic
+  single-vector searches can expand to 96 columns and check early for
+  convergence. A separated leading value can be verified from the spread
+  of the spectrum. Magnitude targets check both ends of the spectrum.
+* For at least 12 requested eigenpairs on eligible symmetric sparse
+  matrices, the Lanczos basis adapts as vectors converge. The additional
+  basis storage is capped at 32 MiB. The solver reuses matrix products
+  between checks, then reapplies the original matrix to the final vectors.
+  Independent directions help recover missing copies of repeated roots.
 
 ## Sparse eigenproblems
 
