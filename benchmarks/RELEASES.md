@@ -1,10 +1,259 @@
-# eigencore Benchmark Releases
+# eigencore benchmark results
 
-This file records curated release benchmark summaries. Raw benchmark runs are
-written under `inst/benchmarks/results/` and are intentionally ignored because
-they are machine-dependent.
+## 2.0.0 integration candidate, 22 December 2026
 
-## Methodology
+**Higher-rank sparse symmetric problems showed the clearest advantage.**
+On two fresh draws, eigencore was fastest on all ten matrices requesting
+24, 32, 40, 48 or 60 vectors. The geometric mean speedup over the fastest
+qualifying alternative was **1.43×**. For a single dense eigenvector,
+eigencore led once in the 12 main comparisons and won all three
+supplementary cases with 4,096–6,144 rows.
+
+Against upstream 2.0.0 (`8847ab2`), the candidate (`d06d7df`) won 36 of 36
+matched comparisons. Against default RSpectra it won 19 of 34 and the
+geometric mean was near parity. When each competitor could use its best
+qualifying settings, eigencore won 16 of 36. These data support a speed
+lead for the higher ranks tested here. They do not establish an overall
+speed lead.
+
+| Problem | Upstream 2.0.0 | Default RSpectra | Fastest qualifying alternative |
+|---|---:|---:|---:|
+| Permuted triangular blocks | 4/4 · 62.97× | 2/4 · 0.88× | 2/4 · 0.86× |
+| Other nonsymmetric | 8/8 · 1.40× | 3/6 · 1.02× | 1/8 · 0.58× |
+| Dense symmetric, one vector | 12/12 · 2.81× | 2/12 · 0.81× | 1/12 · 0.70× |
+| Sparse symmetric, 20–60 vectors | 12/12 · 1.97× | 12/12 · 1.37× | 12/12 · 1.35× |
+| **All problems** | **36/36 · 3.02×** | **19/34 · 1.02×** | **16/36 · 0.86×** |
+
+Each cell gives wins over eligible comparisons and the geometric mean
+of the other solver's median elapsed time divided by eigencore's.
+**Above 1 favors eigencore.** Each matrix has equal weight. The large
+improvements on triangular blocks raise the overall ratio to upstream.
+The [per-case CSV](eigen-2.0.0.csv) records times in milliseconds, the
+competitor, rejected configurations, paired rounds won and sensitivity
+to omitting one round.
+
+![Both draws favor eigencore at ranks 24–60. Most general nonsymmetric and single dense eigenvector cases favor a competing solver.](eigen-2.0.0.png)
+
+Two default RSpectra results missed the requested set in **all seven
+rounds**. The dense largest-magnitude case on draw 14 returned six
+eigenpairs, and the sparse smallest-real-part case on draw 15 returned
+nine. Their maximum measured backward errors were below `1.2e-9`.
+The set errors were 0.872 and 0.233 respectively. A wider subspace
+recovered each set. Both default comparisons are excluded from the
+denominator and neither counts as a speed win.
+
+All 36 wins over upstream held after dropping any one matched round.
+For the external comparisons, we also reselected the fastest qualifying
+configuration after dropping each round. Fifteen of the 16 wins held.
+The second rank-20 result was a practical tie at 120.89 versus 120.98 ms.
+The winner could also change on the second 3,271-row covariance matrix,
+where a competing solver led by less than 1%. CPU medians gave eigencore
+15 of 36 wins against the fastest alternatives and 18 of 34 against default
+RSpectra. The synthetic draws show how these solvers behaved on the chosen
+families. The mix of problems in an application can be quite different.
+
+### How the sparse advantage changes with rank
+
+At 20,000 rows we varied the requested rank and the target, with a
+different matrix in each cell and a common expected degree of five.
+The candidate beat upstream on all 12 matrices (1.43× geometric mean)
+and led the fastest alternative on five (0.89×). The three rank-6
+problems all favored RSpectra, as did all four largest-magnitude
+requests. At ranks 10 and 12, eigencore won both algebraic targets.
+Against default RSpectra it won seven of the 12 comparisons (0.94×).
+
+| Pairs | Largest algebraic | Smallest algebraic | Largest magnitude |
+|---:|---:|---:|---:|
+| 6 | 0.85× | 0.75× | 0.57× |
+| 8 | 1.03× | 0.75× | 0.99× |
+| 10 | 1.08× | 1.17× | 0.58× |
+| 12 | 1.14× | 1.12× | 0.97× |
+
+These ratios use the fastest qualifying alternative in each cell. The
+next three larger matrices had already been examined during development.
+The table keeps them separate from the fresh draws and reports median
+elapsed seconds over three rounds.
+
+| Rows | Pairs and target | eigencore | Fastest alternative | Ratio |
+|---:|---|---:|---:|---:|
+| 43,000 | 72 largest | 1.98 | 3.98, default RSpectra | 2.01× |
+| 52,001 | 84 smallest | 3.69 | 6.52, default RSpectra | 1.76× |
+| 70,001 | 100 largest by magnitude | 4.14 | 5.68, intermediate RSpectra | 1.37× |
+
+### Larger nonsymmetric and dense problems
+
+The three larger single-vector problems, all examined before these
+comparisons, favored eigencore. A 3,271-row covariance example had
+been close on the two fresh draws. The larger examples suggest a size
+effect, but three matrices cannot establish a crossover point.
+
+| Dense matrix | eigencore | Best qualifying time | Ratio |
+|---|---:|---:|---:|
+| 4,096 rows, covariance, largest value | 180 ms | 242 ms | 1.34× |
+| 5,120 rows, indefinite, largest magnitude | 411 ms | 612 ms | 1.49× |
+| 6,144 rows, covariance, largest value | 443 ms | 633 ms | 1.43× |
+
+All three competing times came from RSpectra with an intermediate
+subspace. Each value is the median of five rounds.
+
+On three large sparse nonsymmetric inputs, default RSpectra missed the
+requested eigenvalues in all five rounds. For the largest problem it
+returned only two of ten. Eigencore matched the requested set in every
+round. To find a competitive accurate RSpectra configuration, we timed
+both a larger subspace and a separate request for extra eigenpairs,
+including selection of the original target. These are medians in seconds.
+
+| Rows and target | eigencore | Best RSpectra, same count | eigencore, second run | Best RSpectra with extra pairs |
+|---|---:|---:|---:|---:|
+| 8,192 · 6 largest magnitudes | 0.305 | 0.145 | 0.309 | 0.412 |
+| 16,384 · 8 largest real parts | 0.495 | 0.838 | 0.499 | 0.790 |
+| 32,768 · 10 largest magnitudes | 6.714 | None passed | 6.688 | 5.462 |
+
+A 120-column subspace and 12 extra pairs gave RSpectra its best
+32,768-row result. On that problem eigencore had to repair the target
+set in two of five rounds in the first run. Across all settings, the
+fastest qualifying solver was RSpectra at 8,192 and 32,768 rows and
+eigencore at 16,384.
+
+The 20,000-row nonsymmetric stress case shows the effect of checking the
+target. Default RSpectra missed the six largest magnitudes in all five
+rounds. Asking for 14 pairs with a 78-column subspace recovered the set in
+1.027 seconds. Eigencore took 1.025 seconds, a practical tie. Four solves
+passed the first probe. One needed a repair. An independent SciPy ARPACK
+calculation agreed with all five eigencore sets to within `7.1e-10`.
+
+### Left and right vectors and application examples
+
+* Eigencore led in three of six two-sided nonsymmetric comparisons
+  on draw 9. It won on both triangular problems and on the dense
+  largest-real-part problem. The RSpectra adapter includes transposing
+  the matrix, solving again, matching and rescaling. Both bases must
+  pass the residual checks. The cross-product must agree with the
+  identity within `1e-7`.
+* On five examples from the Matrix package, eigencore beat upstream
+  on all four comparable matrices. Upstream failed certification on
+  `wrld_1deg` in all six rounds. The normalized adjacency matrix has
+  at least 24 components contributing a leading eigenvalue of one.
+  Eigencore recovered all 24 requested copies in 56.6 ms. Block PRIMME
+  with a shifted preconditioner took 80.3 ms. Several scalar methods
+  found too few copies even when they returned 24 eigenpairs.
+* Other packages won the two `KNex` problems, `USCounties` and the
+  county random walk with right vectors only. When both bases were
+  required for the walk, eigencore took 16.3 ms versus 18.6 ms for
+  shifted RSpectra.
+
+### Other builds and the older experiment
+
+The main results use Accelerate. On draw 9 with three rounds and fewer
+competitor settings, eigencore led on 7 of 18 matrices with OpenBLAS and
+2 of 7 with reference BLAS. The geometric mean ratios were 0.65× and
+0.71× respectively. The reference run used a subset. The ranking on one
+machine need not hold on another.
+
+The archived 1.1.1 experiment (`24c7914`) was faster on 17 of the 18
+draw-5 matrices. In four timed rounds on the same inputs, the integrated
+2.0.0 build took 1.60 times as long by geometric mean. Both builds passed
+the independent checks. The older solver measured residuals differently.
+The 2.0.0 solver also checks for missing roots by default. These timings
+include that work and cannot establish how much of the difference it
+explains. This comparison uses the experimental branch. We used the
+published 1.0.4 package as a baseline for downstream testing.
+
+### Standard suite
+
+The [standard suite](../inst/benchmarks/run-suite.R) uses its own
+reference and acceptance rules. In three timed rounds the median times
+for ten symmetric eigenvectors were as follows. All eight results passed
+the target check.
+
+| Problem | eigencore | Default RSpectra |
+|---|---:|---:|
+| Sparse, 20,000 rows, largest algebraic | 83.2 ms | 82.9 ms |
+| Sparse, 20,000 rows, smallest algebraic | 87.9 ms | 96.4 ms |
+| Dense, 1,500 rows | 29.4 ms | 28.9 ms |
+| Clustered dense, 2,000 rows | 52.4 ms | 35.5 ms |
+
+On the nonsymmetric problem with 20,000 rows and six requested pairs,
+eigencore took 1.018 seconds. Default RSpectra missed the target again.
+The separate stress comparison above measures what happens when it
+requests extra pairs.
+
+### Where the time goes
+
+A separate run of five solves per matrix recorded the solver's phase
+timers on draws 14 and 15. The following percentages are medians of the
+fraction of each solve spent in a phase. We excluded triangular blocks,
+which use substitution and an exact target check.
+
+* Across 40 general nonsymmetric solves the target check took **38%**
+  of elapsed time. Its additional products accounted for 36% of operator
+  columns. Reusing information from the first search while retaining
+  an independent check is the next priority.
+* For 60 dense single-vector solves, matrix products took **30%** and
+  checking the target took **27%**. The small and medium matrices are
+  where competitors still have the largest advantage.
+* Across 60 sparse solves with 20–60 vectors, reorthogonalization took
+  **39%**. The target check took **21%**.
+
+These diagnostics do not enter the speed comparisons. The timers have
+different resolutions and omit setup costs. Treat them as guides to
+further profiling.
+
+### How the comparisons work
+
+The local machine was an Apple M3 Max with 36 GiB of memory, macOS 27.2,
+arm64 R 4.5.1, Accelerate, Matrix 1.7-3, RSpectra 0.16-2 and PRIMME 3.2-6.
+The eigencore and BLAS thread limits were one. The
+[integration record](../docs/plans/2.0.0-integration.md) gives the source
+digest, checks, reproduction commands and remaining release decisions.
+
+1. Freeze the inputs before timing. Draws 14 and 15 have the same
+   dimensions and families with independent seeds. Match the matrix
+   bytes, target, rank, vector requirements and solve seed within each
+   round. A final conjugate pair can increase the requested count by one.
+2. Time the complete solve, including any factorization, vector recovery
+   and eigencore's default strict certificate. Run an untimed warm-up
+   per configuration. Alternate the two builds over six rounds in
+   isolated workers. Rotate external solver order over seven rounds.
+   Applications and two-sided comparisons use five rounds against
+   other packages.
+3. Include RSpectra with its default subspace at tolerance `1e-8`, plus
+   narrow, intermediate and wide variants. General matrices also get two
+   configurations at `1e-10`. Include PRIMME on symmetric matrices. Select
+   the fastest alternative separately for each matrix, using only
+   configurations that passed **every** measured round.
+4. Outside the timer, match the reference set with multiplicity. Require
+   the correct count and a maximum error of
+   `1e-7 * max(abs(reference)) + 500 * machine epsilon * norm(A, "I")`.
+   Reapply the original matrix. The independent check divides each
+   residual norm by the vector norm times `norm(A, "I") + abs(lambda)`
+   and requires a result at most `1e-8`. Symmetric vectors must be
+   orthonormal within `1e-7`. Eigencore must also pass its own two-norm
+   and target checks. A separate two-norm bound confirmed the
+   36 comparisons with the fastest alternatives. Six upstream solves
+   needed individual vector checks. Replaying their seeds reproduced
+   the recorded maximum residuals to within `3.5e-22`. Every vector
+   passed the `1e-8` bound.
+5. Use analytic spectra or full LAPACK solves for the smaller problems.
+   For large random sparse symmetric matrices, enlarged RSpectra and
+   PRIMME windows must agree. This is numerical evidence. Both methods
+   could miss a repeated root. For the three largest sparse nonsymmetric
+   references, an independent SciPy ARPACK check on the saved matrices
+   gave maximum eigenvalue discrepancies below `2.72e-13`.
+
+The independent audit checks all 3,820 measured solves in 16 panels.
+This includes configurations that failed accuracy checks. The audit
+rejected the original rank 6–12 run because it omitted two RSpectra
+settings below rank 12. We repeated all 504 solves for that comparison
+on the same saved inputs. Only the complete run enters the table.
+
+The [driver](bench-eigen-2.0.R), [paired workers](compare-eigen-builds.R),
+[panels](run-eigen-2.0.sh), [summary tests](test-eigen-2.0.py) and
+[audit](audit-eigen-2.0.py) specify the comparisons. The local raw data
+are under `benchmarks/results/2.0.0-integrated-d06d7df/`. Dated snapshots
+of the standard suite live under `inst/benchmarks/results/`.
+
+## Earlier benchmark methodology
 
 - Metric: time to certified answer.
 - Timer: `bench::mark`, with certificate recomputation after each method.
@@ -14,7 +263,7 @@ they are machine-dependent.
   maximum backward error, orthogonality loss, converged count, seed, and
   eigencore package version.
 
-## Unreleased
+## Earlier development notes
 
 - Benchmark plumbing added.
 - Real dense Hermitian requests already routed to the LAPACK fallback now use
