@@ -128,8 +128,10 @@ test_that("tridiagonal shift-invert pivots through a zero leading pivot", {
     diagonals = list(rep(1, n - 1L), rep(sigma, n), rep(1, n - 1L))
   )
   A <- as(A, "CsparseMatrix")
-  expected <- eigen(as.matrix(A), symmetric = TRUE, only.values = TRUE)$values
-  expected <- expected[order(abs(expected - sigma))][1:3]
+  # The two closest roots flank sigma. For the third slot the next
+  # pair is exactly tied, so a rounding difference may select either end.
+  offsets <- 2 * cos(pi * c(n / 2, n / 2 - 1) / (n + 1))
+  closest <- sigma + c(-1, 1) * offsets[1L]
 
   fit <- eig_partial(A, k = 3L, target = nearest(sigma),
                      method = shift_invert(sigma = sigma), tol = 1e-10,
@@ -140,7 +142,12 @@ test_that("tridiagonal shift-invert pivots through a zero leading pivot", {
   expect_false(any(grepl("perturbed", fit$warnings)))
   expect_equal(fit$transform$factorization_cache$factorization,
                "LAPACK dgttrf/dgttrs")
-  expect_equal(sort(values(fit)), sort(expected), tolerance = 1e-9)
+  got <- sort(values(fit))
+  expect_length(got, 3L)
+  expect_true(any(vapply(c(-1, 1), function(side) {
+    expected <- sort(c(closest, sigma + side * offsets[2L]))
+    max(abs(got - expected)) < 1e-9
+  }, logical(1L))))
   expect_certificate_clean(fit)
 })
 

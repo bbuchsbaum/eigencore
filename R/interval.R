@@ -562,9 +562,18 @@ interval_slice_solve <- function(problem, sctx, center, want, count, lower,
     AX <- as.matrix(apply_operator(problem$A, X))
     BX <- if (is.null(problem$metric)) X else as.matrix(apply_operator(problem$metric, X))
     res <- col_norms(AX - sweep(BX, 2L, lambda, `*`))
-    scale <- sctx$normA + abs(lambda) * sctx$normB
-    xn <- sqrt(colSums(X * BX))
-    converged <- res <= tol * scale * pmax(xn, .Machine$double.xmin)
+    # Use the same original-coordinate two-norm test as the final certificate.
+    # The inertia context holds one-norms, and B-normalized vectors need
+    # not have unit Euclidean length. A premature pass here skips refinement.
+    xn <- col_norms(X)
+    norm <- eigen_two_norm_backward(
+      problem$A, lambda, res, xn, tol, B = problem$metric,
+      free_A = list(bound_from_ratios(col_norms(AX), xn, "applied_vectors")),
+      free_B = if (!is.null(problem$metric)) {
+        list(bound_from_ratios(col_norms(BX), xn, "applied_vectors"))
+      }
+    )
+    converged <- is.finite(norm$backward) & norm$backward <= tol
     inside <- converged & lambda >= lower - slack & lambda <= upper + slack
     # Radius around the shift that the converged values cover: the slice is
     # covered once it reaches both slice ends.

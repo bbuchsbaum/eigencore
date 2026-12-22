@@ -61,6 +61,8 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * When separately computed sparse interval slices lose orthogonality,
   eigencore can now re-diagonalise the selected span. It accepts a repair
   only at full rank, rechecks the pairs and verifies the independent count.
+  Each slice uses the final certificate's two-norm error test to decide
+  when to stop, including for generalized problems.
 
 ## Numerical accuracy at extreme scales
 
@@ -77,6 +79,9 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Completeness repair accuracy
 
+* When a short Golub-Kahan solve misses repeated singular values, eigencore
+  scales the Gram operator and solves for missing directions more accurately.
+  It checks both singular-vector equations in the original units.
 * The Hermitian completeness repair solves its deflated complement in the
   probe's transformed space (squared shift or shift-invert) to 1/100 of the
   requested tolerance (`options(eigencore.completeness_repair_tol_factor)`).
