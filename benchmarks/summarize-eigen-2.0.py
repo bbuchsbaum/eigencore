@@ -17,6 +17,8 @@ def verify_trial(row, metric):
     tag = f"{row['case']} {row['engine']} round {row['rep']}"
     require(int(row["solve_seed"]) == int(row["matrix_seed"]) + 10000 + int(row["rep"]),
             f"Unmatched seed for {tag}")
+    require(row["sides_mode"] == row["sides_required"] in ("right", "both"),
+            f"Inconsistent requested sides for {tag}")
     require(row["valid"] in ("TRUE", "FALSE"), f"Missing verdict for {tag}")
     if row["valid"] == "FALSE":
         return False
@@ -79,6 +81,8 @@ def read_panel(stream, metric, expected_cases):
                     reps % 2 == 0 and set(first[case]) == rounds and
                     all(first[case][i] != first[case][i-1] for i in range(2, reps + 1)),
                     f"Unmatched build comparison for {case}")
+            require(binaries["eigencore"] != binaries["upstream"],
+                    f"Both builds use the same binary for {case}")
     return data, reps
 
 
