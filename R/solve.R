@@ -478,6 +478,12 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
   }
   result <- apply_target_completeness(result, plan, a, k, mode, vectors_requested,
                                       solve_seconds = solve_seconds, seed = seed)
+  if (!is.null(plan$controls$retry_zero) && identical(mode, "auto") &&
+      is.null(restart_preparation$prepared_start) &&
+      (length(result$values) != k || !isTRUE(result$certificate$passed) ||
+       !isTRUE(result$certificate$target_passed))) {
+    return(retry_sparse_zero(plan, result))
+  }
   if (isTRUE(plan$controls$retry_tridiagonal_edge) &&
       (length(result$values) != k || !isTRUE(result$certificate$passed) ||
        (mode != "none" && !isTRUE(result$certificate$target_passed)))) {

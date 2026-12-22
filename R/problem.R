@@ -470,6 +470,25 @@ plan_solver.eigencore_eigen_problem <- function(
     controls$retry_tridiagonal_edge <- TRUE
     fallback <- native_tridiagonal_hermitian_label()
   }
+  # An interior Ritz value can stall in a short restarted search. At most
+  # 128 rows keeps each full Krylov basis within 128 KiB. Keep A and B sparse.
+  if (is_native_csc && identical(problem$target$kind, "smallest_magnitude") &&
+      is_auto_method(method) && isTRUE(certify) && is.null(problem$transform) &&
+      is.null(maxit) && is.null(initial_subspace) && is.null(method$max_subspace) &&
+      problem$A$dim[1L] <= 128L && k < problem$A$dim[1L]) {
+    if (identical(chosen, "native scalar thick-restart Hermitian Lanczos")) {
+      # In particular A can be singular, so do not require a zero shift.
+      controls$max_subspace <- as.integer(problem$A$dim[1L])
+    } else if (identical(chosen, native_generalized_lobpcg_label()) &&
+               identical(problem$metric$metadata$storage, "dgCMatrix") &&
+               identical(target_completeness_mode(method), "auto") &&
+               is.null(getOption("eigencore.lobpcg_maxit"))) {
+      # Keep the original LOBPCG attempt when the optional factor is singular.
+      controls$retry_zero <- list(max_subspace = as.integer(problem$A$dim[1L]),
+                                  max_restarts = 0L)
+      fallback <- shift_invert_sparse_label(generalized = TRUE)
+    }
+  }
   if (identical(chosen, native_refined_arnoldi_label()) &&
       sparse_general_candidate(problem, k, method, execution)) {
     pairs <- sparse_triangular(problem, k, 0L)

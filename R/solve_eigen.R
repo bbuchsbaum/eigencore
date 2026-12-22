@@ -103,6 +103,54 @@ solve_eigen_lobpcg <- function(a, k, method, tol, maxit, vectors, certify, plan)
   )
 }
 
+# Retry an uncertified small generalized problem in the reciprocal spectrum.
+# The inner plan takes its limits from the original plan. Recheck both the
+# residual and the requested set in the original coordinates before switching.
+#' @keywords internal
+retry_sparse_zero <- function(plan, first) {
+  a <- plan$problem
+  controls <- plan$controls$retry_zero
+  a$transform <- shift_invert(0, max_subspace = controls$max_subspace)
+  retry <- new_plan(
+    a, plan$requested, shift_invert_sparse_label(generalized = TRUE),
+    reasons = "uncertified generalized eigenvalues near zero",
+    controls = controls, method_descriptor = a$transform,
+    execution = plan$execution, planner_policy = plan$planner_policy
+  )
+  # A can be singular precisely when the requested spectrum contains zero.
+  # Only the optional factorization is allowed to fail here.
+  second <- tryCatch(execute_eigen_plan(retry), eigencore_sparse_shift_error = identity)
+  if (inherits(second, "eigencore_sparse_shift_error")) {
+    first$restart$attempted_shift <- list(sigma = 0, error = conditionMessage(second))
+    return(first)
+  }
+  accept <- length(second$values) == plan$requested &&
+    isTRUE(second$certificate$passed) && isTRUE(second$certificate$target_passed)
+  if (accept) {
+    fit <- second
+    other <- first
+    fit$plan <- plan
+    fit$planned_method <- plan$method
+    fit$fallback_used <- TRUE
+    fit$fallback_reason <- new_fallback_reason(
+      "certificate_failed", "LOBPCG did not certify the requested set near zero.",
+      plan$method, fit$method
+    )
+    fit$restart$attempted_lobpcg <- first[c("iterations", "matvecs", "nconv", "work")]
+  } else {
+    fit <- first
+    other <- second
+    fit$restart$attempted_shift <- second[c("sigma", "iterations", "matvecs", "nconv", "work")]
+  }
+  fit$iterations <- first$iterations + second$iterations
+  fit$matvecs <- first$matvecs + second$matvecs
+  fit$work$complete <- isTRUE(first$work$complete) && isTRUE(second$work$complete)
+  for (field in c(work_counter_fields(), "iterations", "restarts", "legacy_matvecs")) {
+    fit$work[[field]] <- fit$work[[field]] + other$work[[field]]
+  }
+  fit
+}
+
 #' @keywords internal
 solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan,
                                 initial_subspace = NULL,

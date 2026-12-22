@@ -474,6 +474,11 @@ shift_invert_solver_dense <- function(A, sigma, B = NULL) {
 }
 
 #' @keywords internal
+sparse_shift_factor_error <- function(...) {
+  stop(errorCondition(paste0(...), class = "eigencore_sparse_shift_error"))
+}
+
+#' @keywords internal
 shift_invert_solver_csc <- function(A, sigma, B = NULL) {
   n <- nrow(A)
   if (is.null(B)) {
@@ -489,11 +494,10 @@ shift_invert_solver_csc <- function(A, sigma, B = NULL) {
   factor <- tryCatch(
     tryCatch(Matrix::lu(M, order = 1L), error = function(e) Matrix::lu(M)),
     error = function(e) {
-      stop(
+      sparse_shift_factor_error(
         "shift_invert(sigma = ", sigma, ") could not factor the sparse shifted ",
         "operator; perturb sigma or supply a stable solve function. ",
-        conditionMessage(e),
-        call. = FALSE
+        conditionMessage(e)
       )
     }
   )
@@ -528,10 +532,11 @@ shift_invert_solver_csc <- function(A, sigma, B = NULL) {
   # Krylov-Schur kernel ("operator apply failed with status=-8", oracle sweep).
   if (isTRUE(u_diag_estimate$ratio < .Machine$double.eps) ||
       isTRUE(u_diag_estimate$min == 0)) {
-    stop("shift_invert(sigma = ", sigma, "): the shifted sparse operator is ",
-         "numerically singular (LU pivot ratio ",
-         format(u_diag_estimate$ratio, digits = 3), "); perturb sigma.",
-         call. = FALSE)
+    sparse_shift_factor_error(
+      "shift_invert(sigma = ", sigma, "): the shifted sparse operator is ",
+      "numerically singular (LU pivot ratio ",
+      format(u_diag_estimate$ratio, digits = 3), "); perturb sigma."
+    )
   }
   list(
     solve_fn = function(X) {

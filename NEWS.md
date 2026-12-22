@@ -59,6 +59,12 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Sparse eigenproblems
 
+* For eigenvalues nearest zero on sparse matrices of order at most 128,
+  an automatic Lanczos search can use the full basis. This also works
+  when zero is a repeated eigenvalue. If a small sparse generalized
+  problem fails certification, the automatic solver can try a zero shift.
+  It keeps the first result when the factorization fails or the new
+  eigenpairs fail verification. Explicit work limits disable the retry.
 * Disconnected graphs can supply several independent eigenvectors at the
   same spectral edge. The automatic solver checks a scaled row bound,
   then verifies the selected vectors and the requested spectrum.
