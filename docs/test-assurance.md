@@ -307,22 +307,25 @@ the environment, and the ASan runtime is preloaded):
 
 ```sh
 R CMD build --no-build-vignettes --no-manual .
+EIGENCORE_SANITIZER_CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -g' \
 EIGENCORE_SANITIZER_CXXFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -g' \
 EIGENCORE_SANITIZER_LIBS='-fsanitize=address,undefined' \
-  R CMD INSTALL --no-test-load -l "$SANLIB" eigencore_1.3.0.tar.gz
+  R CMD INSTALL --no-test-load -l "$SANLIB" eigencore_2.0.0.tar.gz
 
 export R_LIBS="$SANLIB" NOT_CRAN=true
 export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
-export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1:allocator_may_return_null=1
+export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1
 export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 EIGENCORE_TEST_THREADS=4 Rscript -e 'library(eigencore); testthat::test_dir("tests/testthat", package = "eigencore", load_package = "installed")'
 Rscript inst/validation/native-smoke.R
 Rscript inst/validation/native-entry-points.R
 ```
 
-- `allocator_may_return_null=1` is required: the C10 unwind tests request
-  absurd sizes on purpose and expect `std::bad_alloc` / an R error, which ASan
-  would otherwise turn into an abort (`allocation-size-too-big`).
+- The C10 unwind tests exercise the vector constructor with a length above
+  `max_size()`. It must throw before allocating. Another test throws
+  `std::bad_alloc` while a tracked C++ object is alive. An allocation of
+  2^60 doubles could abort the process under Apple's ASan even with
+  `allocator_may_return_null=1`.
 - `detect_leaks=1` is usable: R does not leak at exit, so LeakSanitizer
   reports are actionable (verified with a deliberately leaking `.so`). The
   only report in a full run is one byte leaked by `sed`, which the R
@@ -407,9 +410,9 @@ certificate field list predated `norm_source`/`norm_values` (C12),
 `residual_passed`/`target_passed` and `target_completeness` (C50), so the
 snapshot test failed whenever `NOT_CRAN=true` (CI, coverage, sanitizer runs).
 
-**F3 (not a bug, documented): sanitizer configuration.** Running the suite
-under ASan needs `allocator_may_return_null=1` (see above) and skipping the
-RSS-growth assertion; both are now encoded in the CI workflow and the test.
+**F3 (sanitizer configuration).** The test skips the RSS growth assertion
+under ASan because ASan retains freed blocks. The unwind tests now reject
+oversized vectors before calling the allocator.
 
 **F4 (fixed, route quality): `eigs_sym(sparse, which = "BE")`.**
 Sparse `both_ends` went to the R reference Hermitian Lanczos ("target

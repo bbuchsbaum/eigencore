@@ -1,17 +1,13 @@
 # AddressSanitizer + UndefinedBehaviorSanitizer run of the full test suite.
 #
 # Approach (see docs/test-assurance.md, "Native code assurance"): R itself is
-# the stock (uninstrumented) build from setup-r; only eigencore's C++ is
-# compiled with -fsanitize=address,undefined through the Makevars hooks
-# EIGENCORE_SANITIZER_CXXFLAGS / EIGENCORE_SANITIZER_LIBS (make reads them
-# from the environment). Because R is not linked against libasan, the ASan
+# the stock (uninstrumented) build from setup-r. Instrument eigencore's C
+# and C++ code through the sanitizer variables in src/Makevars.
+# Because R is not linked against libasan, the ASan
 # runtime must be the first library loaded, so every R process that loads the
 # package runs with LD_PRELOAD=$(gcc -print-file-name=libasan.so).
 #
 # ASAN_OPTIONS:
-#   allocator_may_return_null=1  the suite deliberately requests absurd sizes
-#                                (C10 unwind tests); ASan would abort instead
-#                                of returning NULL / throwing std::bad_alloc.
 #   detect_leaks                 0 for the main run; the leak job turns it on
 #                                (R does not leak at exit, so LeakSanitizer
 #                                reports are actionable).
@@ -61,6 +57,9 @@ jobs:
 
       - name: Install eigencore with ASan/UBSan
         env:
+          EIGENCORE_SANITIZER_CFLAGS: >-
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+            -fno-sanitize-recover=undefined -g
           EIGENCORE_SANITIZER_CXXFLAGS: >-
             -fsanitize=address,undefined -fno-omit-frame-pointer
             -fno-sanitize-recover=undefined -g
@@ -76,7 +75,7 @@ jobs:
         run: |
           export R_LIBS="$RUNNER_TEMP/sanlib"
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
-          export ASAN_OPTIONS="detect_leaks=${{ matrix.leaks }}:abort_on_error=1:allocator_may_return_null=1"
+          export ASAN_OPTIONS="detect_leaks=${{ matrix.leaks }}:abort_on_error=1"
           export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
           export EIGENCORE_ENTRY_THREADS="${{ matrix.threads }}"
           Rscript inst/validation/native-smoke.R
