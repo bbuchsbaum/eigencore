@@ -28,6 +28,7 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
         expect_gt(cycle$native_workspace_bytes, 4 * n)
         expect_lte(cycle$native_workspace_bytes, 4 * n + 12 * length(M@x))
       }
+      if (is.matrix(M) && !transpose) expect_equal(cycle$native_workspace_bytes, 8 * n * n)
       expect_equal(crossprod(V), diag(ncol(V)), tolerance = 1e-11)
       expect_lt(max(abs(as.matrix(AX) - V %*% cycle$H)), 1e-11)
     }
@@ -54,6 +55,30 @@ test_that("the last Arnoldi restart returns estimates from the retained factoriz
     err <- A %*% X - sweep(X, 2L, eig$values, "*")
     expected <- sqrt(colSums(Mod(err)^2) / colSums(Mod(X)^2))
     expect_equal(sort(cycle$residual_estimates), sort(expected), tolerance = 1e-10)
+  }
+})
+
+test_that("retained Schur roots and residuals match independent Ritz extraction at scale", {
+  set.seed(5492)
+  n <- 64L
+  A <- matrix(rnorm(n * n), n) / sqrt(n)
+  start <- rnorm(n)
+  for (scale in 2^c(-550, 0, 550)) {
+    cycle <- eigencore:::native_krylov_schur(
+      A * scale, start, k = 4L, m = 19L, target = largest_magnitude(),
+      tol = 1e-10, maxit = 3L
+    )
+    p <- cycle$iterations
+    H <- cycle$H / scale
+    eig <- eigen(H[seq_len(p), , drop = FALSE], symmetric = FALSE)
+    dist <- Mod(outer(cycle$schur_values / scale, eig$values, "-"))
+    expect_equal(dim(dist), c(p, p))
+    expect_true(any(Im(eig$values) > 0))
+    expect_true(all(colSums(dist < 1e-10) == 1L))
+    expect_true(all(rowSums(dist < 1e-10) == 1L))
+    residuals <- Mod(drop(H[p + 1L, , drop = FALSE] %*% eig$vectors))
+    idx <- apply(dist, 1L, which.min)
+    expect_equal(cycle$residual_estimates / scale, residuals[idx], tolerance = 1e-10)
   }
 })
 

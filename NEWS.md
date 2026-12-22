@@ -64,6 +64,8 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * Krylov–Schur keeps its final residual estimates when the restart budget
   ends on a scheduled basis expansion. Previously the unused expansion
   could overwrite the estimates with uninitialized workspace.
+  Dense Arnoldi solves also report the storage used by a transposed copy
+  of the matrix in `restart$native_workspace_bytes`.
 
 ## Sparse eigenproblems
 
@@ -110,8 +112,9 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   residuals and residual histories stay in the input units. Verification
   still uses spectral-norm bounds and checks the requested set.
 * Sparse symmetry checks now use a relative maximum-entry tolerance.
-  Nonsymmetric completeness checks explicitly solve general projected
-  problems. Both changes prevent an unintended symmetric solve.
+  Nonsymmetric completeness checks reuse the general Schur form and the
+  residuals of its eigenvectors. Both changes prevent an unintended
+  symmetric solve. Refined Arnoldi extraction also reuses the Schur roots.
 * The certificate now handles norms whose squares underflow or overflow.
   An overflowing sum in the error denominator could previously report zero
   backward error for an inaccurate eigenpair.

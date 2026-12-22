@@ -401,18 +401,17 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     Q, PACKAGE = "eigencore"
   )
   p <- cycle$iterations
-  Tp <- cycle$H[seq_len(p), seq_len(p), drop = FALSE]
-  b <- cycle$H[p + 1L, seq_len(p)]
-  eig <- eigen(Tp, symmetric = FALSE)
-  yn <- sqrt(colSums(Mod(eig$vectors)^2))
-  res <- Mod(colSums(eig$vectors * b)) / pmax(yn, .Machine$double.eps)
+  # The native Schur step already computed |b' y| / ||y|| for every
+  # retained root. Keep the previous modulus ordering on tied target keys.
+  theta <- cycle$schur_values
+  res <- cycle$residual_estimates
   if (exhausted) {
     res[] <- 0
   }
-  key <- nonsym_completeness_key(eig$values, kind)
-  ord <- order(key, decreasing = TRUE)
+  key <- nonsym_completeness_key(theta, kind)
+  ord <- order(key, Mod(theta), decreasing = TRUE)
   list(
-    theta = eig$values[ord],
+    theta = theta[ord],
     residuals = res[ord],
     basis = cycle$V[, seq_len(p), drop = FALSE],
     converged = isTRUE(cycle$converged) || exhausted,

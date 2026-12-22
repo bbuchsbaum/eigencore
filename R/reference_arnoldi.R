@@ -1012,7 +1012,13 @@ native_arnoldi_ritz <- function(op, cycle, k, target, tol,
                                 target_values = NULL) {
   extraction <- match.arg(extraction)
   m <- cycle$iterations
-  eig <- native_arnoldi_ritz_coefficients(cycle)
+  # Refined extraction computes new vectors from H and the selected roots.
+  # Only projected extraction needs the ordinary Ritz coefficients.
+  eig <- if (identical(extraction, "refined_ritz") && !is.null(cycle$schur_values)) {
+    list(values = cycle$schur_values)
+  } else {
+    native_arnoldi_ritz_coefficients(cycle)
+  }
   idx <- arnoldi_order_indices(eig$values, target, target_values)
   idx <- idx[seq_len(min(k, length(idx)))]
   values <- eig$values[idx]

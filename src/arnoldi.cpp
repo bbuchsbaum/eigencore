@@ -897,6 +897,13 @@ static SEXP native_krylov_schur_impl(void* impl,
   }
   SEXP res_ = PROTECT(allocVector(REALSXP, p));
   std::memcpy(REAL(res_), res, sizeof(double) * static_cast<size_t>(p));
+  // Both arrays describe the retained Schur blocks in the same order.
+  // The complement check needs these pairs, not another eigenvector solve.
+  SEXP theta_ = PROTECT(allocVector(CPLXSXP, p));
+  for (int j = 0; j < p; ++j) {
+    COMPLEX(theta_)[j].r = wr[j];
+    COMPLEX(theta_)[j].i = wi[j];
+  }
 
   SEXP stage_ = PROTECT(allocVector(REALSXP, 4));
   REAL(stage_)[0] = state.apply_seconds;
@@ -910,7 +917,7 @@ static SEXP native_krylov_schur_impl(void* impl,
   SET_STRING_ELT(stage_names_, 3, mkChar("restart"));
   setAttrib(stage_, R_NamesSymbol, stage_names_);
 
-  const int n_out = 14;
+  const int n_out = 15;
   SEXP out_ = PROTECT(allocVector(VECSXP, n_out));
   SEXP names_ = PROTECT(allocVector(STRSXP, n_out));
   int slot = 0;
@@ -929,12 +936,13 @@ static SEXP native_krylov_schur_impl(void* impl,
   put("nconv", ScalarInteger(state.nconv));
   put("converged", ScalarLogical(converged ? TRUE : FALSE));
   put("residual_estimates", res_);
+  put("schur_values", theta_);
   put("max_subspace", ScalarInteger(m));
   put("breakdowns", ScalarInteger(state.breakdowns));
   put("subspace_growths", ScalarInteger(state.growths));
   put("stage_seconds", stage_);
   setAttrib(out_, R_NamesSymbol, names_);
-  UNPROTECT(7);
+  UNPROTECT(8);
   return out_;
 }
 
@@ -1186,7 +1194,7 @@ struct ArnoldiDense {
 static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
                                int64_t cols, const double* x, int64_t ldx,
                                double alpha, double beta, double* y, int64_t ldy,
-                               EigencoreWorkspace*) {
+                               EigencoreWorkspace* workspace) {
   auto* A = static_cast<ArnoldiDense*>(impl);
   const int n = A->n;
   if (cols != 1 || ldx < n || ldy < n) return -1;
@@ -1205,6 +1213,10 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
     }
     A->values = rows;
     A->transposed = true;
+    if (workspace) {
+      ++workspace->allocation_count;
+      workspace->bytes_allocated += entries * sizeof(double);
+    }
   }
   const char trans = A->transposed != (op == EIGENCORE_TRANSPOSE_ADJOINT) ? 'T' : 'N';
   if (alpha == 1.0 && beta == 0.0 && krylov::use_local_vectors(n)) {
