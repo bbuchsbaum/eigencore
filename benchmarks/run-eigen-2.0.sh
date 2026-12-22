@@ -64,6 +64,9 @@ for panel in "$@"; do
         higher)
             measure "$panel" 3 "$driver" --profile=focus --sample=6 \
                 --load-inputs="$inputs" --settings=extended --reps=3 ;;
+        large)
+            measure "$panel" 6 "$driver" --profile=focus --sample=11 \
+                --load-inputs="$inputs" --settings=extended --reps=5 ;;
         stress)
             measure "$panel" 1 "$driver" --profile=tuning --cases=stress \
                 --engines=eigencore,RSpectra --reps=5 ;;

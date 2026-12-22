@@ -15,6 +15,7 @@ DENSE = ("cov_small", "cov_mid", "cov_large", "indefinite", "lower", "decay")
 RANK = ("rank20", "rank24", "rank32", "rank40", "rank48", "rank60")
 FOCUS = GENERAL + DENSE + RANK
 APPS = ("county_walk", "KNexPCA", "KNex", "USCounties", "wrld_1deg")
+BIG_GENERAL = ("sparse8192", "sparse16384", "sparse32768")
 # Each entry fixes the saved sample, number of timed rounds and case order.
 PANELS = {
     "main9": (9, 6, FOCUS),
@@ -29,6 +30,7 @@ PANELS = {
     "stress": (0, 5, ("stress",)),
     "openblas": (9, 3, FOCUS),
     "reference": (9, 3, GENERAL[2:] + ("cov_small", "rank20", "rank32")),
+    "large": (11, 5, BIG_GENERAL + ("cov4096", "indefinite5120", "cov6144")),
 }
 
 
@@ -46,7 +48,7 @@ def schedule(panel, case, extended):
     if panel.startswith("main"):
         return ["upstream", "eigencore"]
     methods = ["eigencore", "RSpectra"]
-    general = case in GENERAL + ("county_walk", "stress")
+    general = case in GENERAL + BIG_GENERAL + ("county_walk", "stress")
     if not general:
         methods.append("PRIMME")
     methods.append("RSpectra.wide")
@@ -134,9 +136,11 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--out", type=Path, help="New CSV summarizing all elapsed-time comparisons")
+    parser.add_argument("--large", action="store_true", help="Require the supplementary size study")
     args = parser.parse_args()
     builds, versions, identities = {}, {}, {}
-    rows = [row for panel in PANELS for row in verify_panel(
+    panels = [p for p in PANELS if p != "large" or args.large]
+    rows = [row for panel in panels for row in verify_panel(
         panel, args.results, args.inputs, builds, versions, identities)]
     require(len(set(builds.values())) == 2, "Both builds use the same binary")
     print("Packages", versions)

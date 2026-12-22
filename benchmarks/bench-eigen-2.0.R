@@ -26,7 +26,7 @@ only <- strsplit(arg("cases", ""), ",", fixed = TRUE)[[1L]]
 sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended"))
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(0:10)))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(0:11)))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 save_inputs <- arg("save-inputs", "")
 load_inputs <- arg("load-inputs", "")
@@ -152,6 +152,18 @@ if (profile == "focus") {
       rank100 = list(family = "sparse_wide", n = 70001L, k = 100L, which = "LM", d = 5)
     )
   }
+  # A separate size study after draws 9 and 10. Do not pool these with
+  # either the original comparisons or the previously examined stress case.
+  if (sample_id == 11L) {
+    cases <- list(
+      sparse8192 = list(family = "sparse_edge", n = 8192L, k = 6L, which = "LM", d = 5),
+      sparse16384 = list(family = "sparse_edge", n = 16384L, k = 8L, which = "LR", d = 7),
+      sparse32768 = list(family = "sparse_edge", n = 32768L, k = 10L, which = "LM", d = 6),
+      cov4096 = list(family = "wishart", n = 4096L, k = 1L, which = "LA"),
+      indefinite5120 = list(family = "wigner", n = 5120L, k = 1L, which = "LM"),
+      cov6144 = list(family = "wishart", n = 6144L, k = 1L, which = "LA")
+    )
+  }
 }
 # Supplementary, fixed examples distributed with Matrix. Report these
 # separately from the 19-case panel. Use the same audit and timing loop.
@@ -184,7 +196,7 @@ if (both) {
   eligible <- names(cases)[vapply(names(cases), function(id) {
     family <- cases[[id]][["family"]]
     if (is.null(family)) family <- id
-    family %in% c("directed", "nonsym", "general", "county_walk")
+    family %in% c("directed", "nonsym", "general", "sparse_edge", "county_walk")
   }, logical(1))]
   if (!length(only)) only <- eligible
   stopifnot(length(only) > 0L, all(only %in% eligible))
@@ -209,7 +221,7 @@ make_case <- function(id, z) {
   if (!is.null(z[["family"]])) id <- z[["family"]]
   if (id == "sparse_sa") z$seed <- if (held) offset + 71L * 6L else 101L
   if (id == "stress") z$seed <- 102L
-  z$general <- id %in% c("directed", "nonsym", "general", "stress", "county_walk")
+  z$general <- id %in% c("directed", "nonsym", "general", "stress", "sparse_edge", "county_walk")
   set.seed(z$seed)
   n <- z$n
   full <- NULL
@@ -269,6 +281,20 @@ make_case <- function(id, z) {
       c(top, runif(n - length(top), 0, 0.7))
     A <- Q %*% (full * t(Q))
     A <- (A + t(A)) / 2
+  } else if (id == "sparse_edge") {
+    A <- Matrix::rsparsematrix(n, n, z$d / n)
+    # Resolve the ordering and the gap to the next pair before timing.
+    # Check the selected set separately against ARPACK on the saved input.
+    extra <- z$k + 12L
+    set.seed(z$seed + 421L)
+    full <- RSpectra::eigs(A, extra, which = z$which, opts = list(
+      tol = 1e-11, ncv = 120L, maxitr = 3000L))$values
+    stopifnot(length(full) >= z$k + 2L, all(is.finite(full)))
+    keys <- if (z$which == "LM") Mod(full) else Re(full)
+    keys <- sort(keys, decreasing = TRUE)
+    if (keys[z$k] - keys[z$k + 1L] < 1e-10) z$k <- z$k + 1L
+    stopifnot(keys[z$k] - keys[z$k + 1L] > 1e-7 * abs(keys[1L]))
+    source <- "oversampled RSpectra"
   } else if (startsWith(id, "sparse_") || id == "graph_top") {
     A <- as_csc(Matrix::rsparsematrix(n, n, z$d / n, symmetric = TRUE))
     if (id == "graph_top") {
