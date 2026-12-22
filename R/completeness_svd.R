@@ -91,19 +91,21 @@ svd_plan_dispatches_dense <- function(plan) {
 # Lazy Gram operator of `op` on one side: "right" is A'A (n x n), "left" is
 # AA' (m x m). Never materialised.
 #' @keywords internal
-svd_completeness_gram_operator <- function(op, side) {
+svd_completeness_gram_operator <- function(op, side, scale = 1) {
   n <- if (identical(side, "right")) op$dim[[2L]] else op$dim[[1L]]
+  force(scale)
   gram_apply <- function(X, alpha = 1, beta = 0, Y = NULL) {
     X <- as.matrix(X)
     # Force the inner apply before entering the outer one (a lazily
     # evaluated argument would run nested and go uncounted).
     Z <- if (identical(side, "right")) {
       AX <- as.matrix(apply_operator(op, X))
-      apply_adjoint_operator(op, AX)
+      apply_adjoint_operator(op, if (scale == 1) AX else AX / scale)
     } else {
       AtX <- as.matrix(apply_adjoint_operator(op, X))
-      apply_operator(op, AtX)
+      apply_operator(op, if (scale == 1) AtX else AtX / scale)
     }
+    if (scale != 1) Z <- Z / scale
     Z <- alpha * as.matrix(Z)
     if (is.null(Y) || beta == 0) Z else Z + beta * Y
   }
@@ -155,6 +157,14 @@ svd_completeness_norm <- function(cert, d) {
   if (!is.finite(scale) || scale <= 0) 1 else scale
 }
 
+# Recovering u = Av / sigma divides the Gram residual by sigma. In units
+# of ||A||, allow for the two terms in the eigenpair stopping scale and
+# for a rotation of k columns (up to sqrt(k) in column norm). The original
+# triplets always have to pass a separate, unscaled residual certificate.
+svd_gram_repair_tol <- function(tol, relative_edge, k) {
+  min(tol, max(64 * .Machine$double.eps, tol * relative_edge / (4 * sqrt(k))))
+}
+
 # Gram probe (and repair) of a certified SVD result. Returns a check object:
 # list(status, record, repaired, d, u, v).
 #' @keywords internal
@@ -172,24 +182,30 @@ svd_completeness_probe_check <- function(op, d, u, v, target, cert, tol,
   normA <- svd_completeness_norm(cert, d)
   left <- as.numeric(cert$residuals$left %||% rep(0, length(d)))
   right <- as.numeric(cert$residuals$right %||% rep(0, length(d)))
-  # ||A'A v - s^2 v|| <= ||A|| ||A v - s u|| + s ||A'u - s v|| (right side);
-  # sides swap for AA'.
+  # ||A'A v - s^2 v|| <= ||A|| ||A v - s u|| + s ||A'u - s v|| (right side).
+  # Swap sides for AA'. Work in units of ||A||^2 throughout the probe.
+  rel <- abs(d) / normA
   gram_residuals <- if (identical(side, "right")) {
-    normA * left + abs(d) * right
+    left / normA + rel * (right / normA)
   } else {
-    normA * right + abs(d) * left
+    right / normA + rel * (left / normA)
   }
   edge <- if (identical(kind, "largest")) min(d) else max(d)
   # Relative tolerance on the Gram scale ||A||^2 matching tol * ||A|| on
   # the singular values at the edge.
-  tol_gram <- max(tol * (2 * edge / normA + tol), 64 * .Machine$double.eps)
-  G <- svd_completeness_gram_operator(op, side)
+  tol_gram <- max(tol * (2 * (edge / normA) + tol), 64 * .Machine$double.eps)
+  G <- svd_completeness_gram_operator(op, side, normA)
   gram_target <- svd_completeness_target(kind)
   check <- target_completeness_check(
-    G, d^2, W, gram_target, tol = tol_gram,
-    residuals = gram_residuals, norm_scale = normA^2, controls = controls
+    G, rel^2, W, gram_target, tol = tol_gram,
+    residuals = gram_residuals, norm_scale = 1, controls = controls,
+    repair_tol = svd_gram_repair_tol(tol, min(rel), length(d))
   )
   record <- check$record
+  # Keep the reported Gram diagnostics in their original units.
+  for (key in c("edge", "margin", "most_preferred_complement")) {
+    record[[key]] <- (record[[key]] * normA) * normA
+  }
   record$method <- "gram_deflated_complement_probe"
   record$gram_side <- side
   record$edge_singular_value <- edge
@@ -263,7 +279,11 @@ svd_completeness_fill <- function(op, d, u, v, target, k_req, tol) {
   if (deficit < 1L || nc < deficit) {
     return(NULL)
   }
-  G <- svd_completeness_gram_operator(op, sw$side)
+  # Keep the Gram spectrum and the deflation shift in the same units.
+  # Divide each apply separately so the scale itself need never be squared.
+  scale <- max(abs(d))
+  if (!is.finite(scale) || scale <= 0) scale <- 1
+  G <- svd_completeness_gram_operator(op, sw$side, scale)
   gram_target <- svd_completeness_target(kind)
   columns <- 0L
   if (nc <= 64L) {
@@ -276,8 +296,7 @@ svd_completeness_fill <- function(op, d, u, v, target, k_req, tol) {
     sel <- utils::head(order_indices(eig$values, gram_target), deficit)
     Xc <- Qc %*% eig$vectors[, sel, drop = FALSE]
   } else {
-    scale <- max(abs(d), 1)^2
-    shift <- completeness_shift(d^2, kind, scale)
+    shift <- completeness_shift((d / scale)^2, kind, 1)
     deflated_apply <- function(X, alpha = 1, beta = 0, Y = NULL) {
       X <- as.matrix(X)
       C <- crossprod(W, X)
@@ -294,8 +313,10 @@ svd_completeness_fill <- function(op, d, u, v, target, k_req, tol) {
     block <- min(max(2L, deficit + 1L), 8L, nc)
     m_max <- min(N, default_block_lanczos_max_subspace(deficit, block))
     start <- completeness_probe_start(N, block, 1201L)
+    edge <- if (kind == "smallest") min(abs(d)) / scale else 1
+    gram_tol <- svd_gram_repair_tol(tol, edge, k_req)
     comp <- native_block_lanczos_hermitian(
-      Gop, k = deficit, target = gram_target, tol = tol, maxit = m_max,
+      Gop, k = deficit, target = gram_target, tol = gram_tol, maxit = m_max,
       block = block, max_restarts = 100L, vectors = TRUE,
       full_subspace = FALSE, certificate_fallback = FALSE, start = start
     )

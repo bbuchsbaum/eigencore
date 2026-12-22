@@ -77,6 +77,29 @@ test_that("a short Golub-Kahan result is completed from the Gram complement", {
   expect_equal(fit$d, rep(5, 8), tolerance = 1e-8)
 })
 
+test_that("a repeated Gram complement fills both edges at different scales", {
+  withr::local_options(eigencore.target_completeness = "probe")
+  # The scalar recurrence exhausts the five distinct singular values.
+  # For these starts the Gram solve used to stop too early on some BLASes.
+  D <- Matrix::Diagonal(x = rep(5:1, each = 30L))
+  for (scale in 2^c(-12, 0, 12)) {
+    for (top in c(TRUE, FALSE)) {
+      fit <- svd_partial(scale * D, 8L, method = golub_kahan(),
+                         target = if (top) largest() else smallest(),
+                         seed = if (top) 74L else 31L)
+      expect_true(fit$certificate$passed)
+      expect_gt(fit$certificate$completeness$filled, 0L)
+      d <- fit$d / scale
+      expect_equal(d, rep(if (top) 5 else 1, 8L), tolerance = 1e-8)
+      left <- as.matrix(D %*% fit$v) - sweep(fit$u, 2L, d, `*`)
+      right <- as.matrix(D %*% fit$u) - sweep(fit$v, 2L, d, `*`)
+      expect_lte(max(sqrt(colSums(left^2 + right^2))) / 5, 1e-8)
+      expect_lt(max(abs(crossprod(fit$u) - diag(8L))), 1e-7)
+      expect_lt(max(abs(crossprod(fit$v) - diag(8L))), 1e-7)
+    }
+  }
+})
+
 test_that("matrix-free and centred operators are probed", {
   D <- Matrix::Diagonal(x = svd_completeness_diag())
   op <- linear_operator(

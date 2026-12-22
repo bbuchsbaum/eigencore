@@ -326,7 +326,8 @@ completeness_repair_round <- function(op, values, V, target, kind, tol, probe,
 #' @keywords internal
 target_completeness_check <- function(op, values, vectors, target, tol,
                                       residuals = NULL, norm_scale = NULL,
-                                      controls = target_completeness_controls()) {
+                                      controls = target_completeness_controls(),
+                                      repair_tol = tol) {
   kind <- completeness_target_kind(target)
   V <- as.matrix(vectors)
   record <- list(
@@ -372,7 +373,7 @@ target_completeness_check <- function(op, values, vectors, target, tol,
       break
     }
     round <- round + 1L
-    fixed <- completeness_repair_round(op, values, V, target, kind, tol, probe,
+    fixed <- completeness_repair_round(op, values, V, target, kind, repair_tol, probe,
                                        margin)
     record$operator_columns <- record$operator_columns + fixed$columns
     record$operator_block_calls <- record$operator_block_calls + fixed$block_calls
