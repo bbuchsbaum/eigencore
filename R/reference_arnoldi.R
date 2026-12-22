@@ -674,13 +674,13 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
   m_initial <- m
 
   for (attempt in seq_len(max_restarts + 1L)) {
-    cycle_start <- proc.time()[["elapsed"]]
+    cycle_start <- work_clock()
     cycle <- native_krylov_schur(
       op, start, k = k, m = m, target = target, tol = krylov_schur_tol,
       maxit = krylov_schur_maxit, target_values = target_values,
       subspace_limit = if (length(subspace_limit)) max(subspace_limit, m) else NULL
     )
-    cycle_seconds <- proc.time()[["elapsed"]] - cycle_start
+    cycle_seconds <- work_clock() - cycle_start
     total_cycle_seconds <- total_cycle_seconds + cycle_seconds
     total_matvecs <- total_matvecs + cycle$matvecs
     total_iterations <- total_iterations + cycle$krylov_schur_restarts + 1L
@@ -692,10 +692,10 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
     total_reorthogonalization_passes <- total_reorthogonalization_passes +
       cycle$reorthogonalization_passes
     native_workspace_bytes <- native_workspace_bytes + cycle$native_workspace_bytes
-    ritz_start <- proc.time()[["elapsed"]]
+    ritz_start <- work_clock()
     ritz <- native_arnoldi_ritz(op, cycle, k, target, tol, extraction = extraction,
                                 target_values = target_values)
-    ritz_seconds <- proc.time()[["elapsed"]] - ritz_start
+    ritz_seconds <- work_clock() - ritz_start
     total_ritz_extraction_seconds <- total_ritz_extraction_seconds + ritz_seconds
     history[[attempt]] <- data.frame(
       attempt = attempt,
@@ -839,15 +839,15 @@ reference_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
   total_ritz_extraction_seconds <- 0
 
   for (attempt in seq_len(max_restarts + 1L)) {
-    cycle_start <- proc.time()[["elapsed"]]
+    cycle_start <- work_clock()
     cycle <- reference_arnoldi_cycle(op, start, m)
-    cycle_seconds <- proc.time()[["elapsed"]] - cycle_start
+    cycle_seconds <- work_clock() - cycle_start
     total_cycle_seconds <- total_cycle_seconds + cycle_seconds
     total_matvecs <- total_matvecs + cycle$matvecs
     total_iterations <- total_iterations + cycle$iterations
-    ritz_start <- proc.time()[["elapsed"]]
+    ritz_start <- work_clock()
     ritz <- reference_arnoldi_ritz(op, cycle, k, target, tol)
-    ritz_seconds <- proc.time()[["elapsed"]] - ritz_start
+    ritz_seconds <- work_clock() - ritz_start
     total_ritz_extraction_seconds <- total_ritz_extraction_seconds + ritz_seconds
     history[[attempt]] <- data.frame(
       attempt = attempt,

@@ -27,7 +27,7 @@ struct Triangular {
 // no predecessors or a pair whose only predecessors are each other.
 // The XOR of the remaining predecessors identifies a sole predecessor
 // without a second adjacency list. Larger cycles stop the peel.
-bool triangular_order(Triangular& A) {
+bool triangular_order(Triangular& A, double& largest) {
   const int n = A.n;
   std::vector<int> degree(n, 0);
   std::fill(A.mate, A.mate + n, 0);
@@ -42,7 +42,10 @@ bool triangular_order(Triangular& A) {
       if (i <= prev || i >= n) error("invalid triangular CSC row index");
       prev = i;
       if (!std::isfinite(A.x[p])) error("matrix entries must be finite");
-      if (i != j && A.x[p] != 0.0) {
+      largest = std::max(largest, std::abs(A.x[p]));
+      if (i == j) {
+        A.diag[j] = A.x[p];
+      } else if (A.x[p] != 0.0) {
         ++degree[i];
         A.mate[i] ^= j;
       }
@@ -86,7 +89,7 @@ inline void write_entry(Rcomplex& z, Complex value) {
 // In topological order the matrix is lower block triangular. Propagate
 // contributions to later rows for A; gather from those rows in reverse
 // order for A^T. Each side uses the original CSC storage.
-bool substitute(const Triangular& A, int root, Complex lambda, bool left,
+bool substitute(const Triangular& A, int first, Complex lambda, bool left,
                 Rcomplex* v) {
   const int n = A.n;
   std::fill(v, v + n, Rcomplex{});
@@ -110,14 +113,13 @@ bool substitute(const Triangular& A, int root, Complex lambda, bool left,
     }
   };
 
-  bool active = false;
-  for (int pos = 0; pos < n;) {
+  // The homogeneous recurrence gives zeros up to the source block.
+  // Count from the corresponding end of the topological ordering.
+  for (int pos = first; pos < n;) {
     const int j = A.order[left ? n - 1 - pos : pos];
     const int h = A.mate[j];
+    const bool source = pos == first;
     pos += h < 0 ? 1 : 2;
-    const bool source = j == root || h == root;
-    if (!active && !source) continue;
-    active = true;
     const Complex a = lambda - A.diag[j];
     if (h < 0) {
       const Complex q = source ? Complex(1) : rhs(j);
@@ -144,13 +146,20 @@ bool substitute(const Triangular& A, int root, Complex lambda, bool left,
       store(h, (a * w + c * u) / det);
     }
   }
-  const double norm = real_norm::norm(2LL * n, [&](int64_t i) {
-    return (i & 1) ? v[i / 2].i : v[i / 2].r;
+  // For blocks close to a source or sink most entries must be zero.
+  // Keep contiguous access when a substantial part may be nonzero.
+  const bool short_tail = n - first < n / 8;
+  const int count = short_tail ? n - first : n;
+  auto index = [&](int i) { return short_tail ? A.order[left ? i : first + i] : i; };
+  const double norm = real_norm::norm(2LL * count, [&](int64_t i) {
+    const Rcomplex& z = v[index(static_cast<int>(i / 2))];
+    return (i & 1) ? z.i : z.r;
   });
   if (!(norm > 0.0) || !std::isfinite(norm)) return false;
-  for (int i = 0; i < n; ++i) {
-    v[i].r /= norm;
-    v[i].i /= norm;
+  for (int i = 0; i < count; ++i) {
+    Rcomplex& z = v[index(i)];
+    z.r /= norm;
+    z.i /= norm;
   }
   return true;
 }
@@ -172,15 +181,14 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
     error("invalid triangular CSC dimensions or controls");
   }
   std::vector<int> order(n), mate(n);
+  std::vector<double> diag(n);
   Triangular A{n, INTEGER(i_), INTEGER(p_), REAL(x_), order.data(), mate.data(),
-               nullptr, nullptr};
-  if (!triangular_order(A)) return R_NilValue;
+               diag.data(), nullptr};
+  double largest = 0.0;
+  if (!triangular_order(A, largest) || largest == 0.0) return R_NilValue;
 
   // Substitution uses 2x2 determinants. Normalize extreme entries by an
   // exact power of two and reject any loss in a mixed-scale matrix.
-  double largest = 0.0;
-  for (int p = 0; p < A.ptr[n]; ++p) largest = std::max(largest, std::abs(A.x[p]));
-  if (largest == 0.0) return R_NilValue;
   int shift = 0;
   std::vector<double> scaled;
   if (largest < 1e-70 || largest > 1e70) {
@@ -191,14 +199,17 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
       if (std::scalbn(scaled[p], -shift) != A.x[p]) return R_NilValue;
     }
     A.x = scaled.data();
+    for (double& value : diag) value = std::scalbn(value, shift);
   }
-  std::vector<double> diag(n), off(n);
-  A.diag = diag.data();
+  std::vector<double> off(n);
   A.off = off.data();
   for (int j = 0; j < n; ++j) {
+    if (A.mate[j] < 0) continue;
     for (int p = A.ptr[j]; p < A.ptr[j + 1]; ++p) {
-      if (A.row[p] == j) A.diag[j] = A.x[p];
-      if (A.row[p] == A.mate[j]) A.off[j] = A.x[p];
+      if (A.row[p] == A.mate[j]) {
+        A.off[j] = A.x[p];
+        break;
+      }
     }
   }
 
@@ -218,7 +229,7 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
     switch (target) {
     case 0: key[j] = re[j]; break;
     case 1: key[j] = -re[j]; break;
-    case 2: key[j] = std::hypot(re[j], im[j]); break;
+    case 2: key[j] = im[j] == 0.0 ? std::abs(re[j]) : std::hypot(re[j], im[j]); break;
     case 3: key[j] = im[j]; break;
     default: key[j] = -im[j]; break;
     }
@@ -242,6 +253,8 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
     }
   }
   if (sides == 0) return ScalarInteger(pairs);
+  std::vector<int> position(n);
+  for (int t = 0; t < n; ++t) position[order[t]] = t;
   SEXP out = PROTECT(allocVector(VECSXP, 4));
   SET_VECTOR_ELT(out, 0, ScalarInteger(pairs));
   SET_VECTOR_ELT(out, 1, allocVector(CPLXSXP, k));
@@ -263,9 +276,13 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
       Rcomplex* v = V + static_cast<R_xlen_t>(r) * n;
       if (r && A.mate[j] == selected[r - 1] && im[j] != 0.0) {
         for (int i = 0; i < n; ++i) write_entry(v[i], std::conj(read_entry(v[i - n])));
-      } else if (!substitute(A, j, lambda, side == 1, v)) {
-        UNPROTECT(1);
-        return R_NilValue;
+      } else {
+        const int a = position[j], b = A.mate[j] < 0 ? a : position[A.mate[j]];
+        const int first = side == 1 ? n - 1 - std::max(a, b) : std::min(a, b);
+        if (!substitute(A, first, lambda, side == 1, v)) {
+          UNPROTECT(1);
+          return R_NilValue;
+        }
       }
     }
   }

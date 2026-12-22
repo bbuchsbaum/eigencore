@@ -127,7 +127,7 @@ svd_partial <- function(A, rank, target = largest(), method = auto(), tol = 1e-8
   if (length(dims) == 2L) {
     rank <- validate_solution_count(rank, min(dims), "rank")
   }
-  fast_started <- proc.time()[["elapsed"]]
+  fast_started <- work_clock()
   fast_clock <- completeness_clock()
   fast <- try_svd_partial_native_gram_fastpath(
     A = A,
@@ -142,7 +142,7 @@ svd_partial <- function(A, rank, target = largest(), method = auto(), tol = 1e-8
     fast <- require_verified_completeness(apply_svd_completeness(
       fast, fast$plan, solve_seconds = completeness_seconds_since(fast_clock)))
     work_values <- unclass(fast$work)
-    work_values$total_seconds <- proc.time()[["elapsed"]] - fast_started
+    work_values$total_seconds <- work_clock() - fast_started
     fast$work <- new_typed_work_record(work_values)
     return(fast)
   }
@@ -286,7 +286,7 @@ solve.eigencore_plan <- function(
     reuse = c("auto", "basis_only", "same_operator"),
     retain_state = c("none", "basis", "same_operator"),
     replan = FALSE, ...) {
-  total_started <- proc.time()[["elapsed"]]
+  total_started <- work_clock()
   setup_started <- total_started
   reuse <- match.arg(reuse)
   retain_state <- match.arg(retain_state)
@@ -313,9 +313,9 @@ solve.eigencore_plan <- function(
   restart_preparation <- prepare_restart_state_for_plan(
     restart_state, a, reuse = reuse
   )
-  setup_seconds <- proc.time()[["elapsed"]] - setup_started
+  setup_seconds <- work_clock() - setup_started
   context <- new_work_context(a)
-  execution_started <- proc.time()[["elapsed"]]
+  execution_started <- work_clock()
   result <- with_work_context(context, with_execution_policy(a$planner_policy, {
     if (identical(a$problem_type, "eigen")) {
       execute_eigen_plan(a, restart_preparation = restart_preparation)
@@ -330,7 +330,7 @@ solve.eigencore_plan <- function(
     result <- withhold_short_certificate(result, a$requested)
   }
   result <- require_verified_completeness(result)
-  finished <- proc.time()[["elapsed"]]
+  finished <- work_clock()
   result$work <- finalize_work_record(
     result,
     context,
@@ -465,12 +465,13 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
        (mode %in% c("auto", "inertia") && inertia_completeness_eligible(a, k)))
   need_vectors <- need_vectors ||
     hermitian_completeness_wants_vectors(plan, a, k, mode)
-  started <- completeness_clock()
+  # Only Hermitian solves use a CPU-based budget for an inertia check.
+  started <- if (!identical(a$A$structure$kind, "general")) completeness_clock()
   result <- execute_eigen_plan_dispatch(
     plan, restart_preparation = restart_preparation,
     vectors = vectors_requested || need_vectors
   )
-  solve_seconds <- completeness_seconds_since(started)
+  solve_seconds <- if (is.null(started)) NA_real_ else completeness_seconds_since(started)
   seed <- result$transform$inertia_seed %||% NULL
   if (!is.null(result$transform)) {
     result$transform["inertia_seed"] <- NULL

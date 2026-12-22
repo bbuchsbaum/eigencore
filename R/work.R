@@ -3,6 +3,13 @@
 .eigencore_work_context <- new.env(parent = emptyenv())
 .eigencore_work_context$current <- NULL
 
+# Monotone wall time for phase durations. Completeness decisions that
+# depend on actual CPU use keep the separate completeness_clock().
+#' @keywords internal
+work_clock <- function() {
+  .Call("eigencore_work_clock", PACKAGE = "eigencore")
+}
+
 #' @keywords internal
 work_counter_fields <- function() {
   c(
@@ -136,7 +143,7 @@ work_phase_enter <- function(phase = c("solve", "certification")) {
     context = context,
     previous = context$phase,
     phase = phase,
-    started = proc.time()[["elapsed"]]
+    started = work_clock()
   )
   context$phase <- phase
   token
@@ -147,7 +154,7 @@ work_phase_exit <- function(token) {
   if (is.null(token)) {
     return(invisible(NULL))
   }
-  elapsed <- proc.time()[["elapsed"]] - token$started
+  elapsed <- work_clock() - token$started
   token$context$phase_seconds[[token$phase]] <-
     token$context$phase_seconds[[token$phase]] + elapsed
   token$context$phase <- token$previous

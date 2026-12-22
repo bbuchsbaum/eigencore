@@ -455,7 +455,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                       certify_fn, norm_scale = NULL,
                                       controls = NULL) {
   kind <- nonsym_completeness_target_kind(target)
-  started <- proc.time()[["elapsed"]]
+  started <- work_clock()
   k <- length(values)
   if (is.null(controls)) {
     controls <- nonsym_completeness_controls(op$dim[[1L]], k, kind)
@@ -791,7 +791,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     repaired <- TRUE
   }
   record$rounds <- round
-  record$seconds <- proc.time()[["elapsed"]] - started
+  record$seconds <- work_clock() - started
   list(status = status, record = record, repaired = repaired,
        values = values, vectors = vectors, certificate = certificate)
 }

@@ -454,6 +454,14 @@ static double eigencore_steady_seconds() {
     std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// Wall time for work records. Reading process and child CPU counters
+// at every phase change can dominate short direct solves.
+extern "C" SEXP eigencore_work_clock(void) {
+  EIGENCORE_ENTRY_BEGIN
+  return ScalarReal(eigencore_steady_seconds());
+  EIGENCORE_ENTRY_END
+}
+
 extern "C" int eigencore_parallel_threads(int requested) {
   if (requested <= 1) {
     return 1;
@@ -3239,6 +3247,10 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
   SEXP sum_squares_ = PROTECT(allocVector(REALSXP, n));
   SEXP means_ = PROTECT(allocVector(REALSXP, n));
   SEXP centered_sum_squares_ = PROTECT(allocVector(REALSXP, n));
+  double* sums = REAL(sums_);
+  double* squares = REAL(sum_squares_);
+  double* means = REAL(means_);
+  double* centered = REAL(centered_sum_squares_);
   const int* col_ptr = INTEGER(p_);
   const double* values = REAL(x_);
   for (int col = 0; col < n; ++col) {
@@ -3276,11 +3288,10 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
         centered_sum_squares >= -central_roundoff) {
       centered_sum_squares = 0.0L;
     }
-    REAL(sums_)[col] = static_cast<double>(sum);
-    REAL(sum_squares_)[col] = static_cast<double>(sum_squares);
-    REAL(means_)[col] = static_cast<double>(mean);
-    REAL(centered_sum_squares_)[col] =
-      static_cast<double>(centered_sum_squares);
+    sums[col] = static_cast<double>(sum);
+    squares[col] = static_cast<double>(sum_squares);
+    means[col] = static_cast<double>(mean);
+    centered[col] = static_cast<double>(centered_sum_squares);
   }
 
   SEXP out_ = PROTECT(allocVector(VECSXP, 4));

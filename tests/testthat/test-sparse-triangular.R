@@ -86,6 +86,34 @@ test_that("block substitution respects budgets and declines larger cycles or tie
   expect_null(eigencore:::solve_sparse_triangular(p, good))
 })
 
+test_that("source and sink conjugate blocks have the correct sparse supports", {
+  n <- 161L
+  A <- diag(seq(-0.125, 0.125, length.out = n))
+  A[cbind(2:n, 1:(n - 1L))] <- 0.25
+  A[1:2, 1:2] <- rbind(c(4, 2), c(-2, 4))
+  A[(n - 1L):n, (n - 1L):n] <- rbind(c(-5, -3), c(3, -5))
+  # Reverse the members of one pair and move the blocks away from both
+  # ends of the storage order. The short side is different for each pair.
+  perm <- c(3:80, n, n - 1L, 1:2, 81:(n - 2L))
+  B <- A[perm, perm]
+  op <- methods::as(Matrix::Matrix(B, sparse = TRUE), "dgCMatrix")
+  for (scale in 2^c(-600, 0, 600)) {
+    fit <- eig_partial(scale * op, 4L, largest_magnitude(), left_vectors = "compute")
+    values <- fit$values / scale
+    expect_match(fit$method, "block triangular")
+    expect_true(fit$certificate$passed && fit$left_certificate$passed)
+    expect_equal(sort(values), sort(c(4 + 2i, 4 - 2i, -5 + 3i, -5 - 3i)))
+    expect_true(all(fit$vectors[perm <= n - 2L, Re(values) < 0] == 0))
+    expect_true(all(fit$left_vectors[perm > 2L, Re(values) > 0] == 0))
+    V <- fit$vectors
+    W <- fit$left_vectors
+    expect_equal(colSums(Mod(V)^2), rep(1, 4))
+    expect_lt(max(Mod(B %*% V - sweep(V, 2L, values, "*"))), 1e-11)
+    expect_lt(max(Mod(t(B) %*% W - sweep(W, 2L, values, "*"))), 1e-11)
+    expect_lt(max(Mod(t(W) %*% V - diag(4))), 1e-11)
+  }
+})
+
 test_that("invalid CSC pointers cannot reach triangular substitution", {
   probe <- function(i, p) .Call("eigencore_csc_triangular", i, p, c(1, 2),
                                1L, 0L, 2L, PACKAGE = "eigencore")
