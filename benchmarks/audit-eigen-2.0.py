@@ -31,6 +31,7 @@ PANELS = {
     "openblas": (9, 3, FOCUS),
     "reference": (9, 3, GENERAL[2:] + ("cov_small", "rank20", "rank32")),
     "large": (11, 5, BIG_GENERAL + ("cov4096", "indefinite5120", "cov6144")),
+    "window": (11, 5, BIG_GENERAL),
 }
 
 
@@ -47,6 +48,8 @@ def fingerprint(path):
 def schedule(panel, case, extended):
     if panel.startswith("main"):
         return ["upstream", "eigencore"]
+    if panel == "window":
+        return ["eigencore", "RSpectra.plus4", "RSpectra.plus8", "RSpectra.plus12"]
     methods = ["eigencore", "RSpectra"]
     general = case in GENERAL + BIG_GENERAL + ("county_walk", "stress")
     if not general:
@@ -69,6 +72,7 @@ def check_schedule(panel, rows, inputs, builds, versions, identities):
     sample, reps, cases = PANELS[panel]
     paired = panel.startswith("main")
     extended = not paired and panel not in ("openblas", "reference", "stress")
+    settings = "window" if panel == "window" else "extended" if extended else "standard"
     sides = "both" if panel.endswith("both") else "right"
     profile = "focus" if sample else "tuning" if panel == "stress" else "applications"
     cursor = 0
@@ -87,7 +91,7 @@ def check_schedule(panel, rows, inputs, builds, versions, identities):
                 require((r["case"], r["engine"], int(r["rep"]), int(r["planned_reps"])) ==
                         (case, name, rep, reps), f"Unexpected order or count at {label}")
                 require(r["profile"] == profile and int(r["sample_id"]) == sample and
-                        r["settings"] == ("extended" if extended else "standard") and
+                        r["settings"] == settings and
                         r["sides_required"] == sides == r["sides_mode"], f"Wrong setup for {label}")
                 require(float(r["requested_tol"]) ==
                         (1e-10 if name.startswith("RSpectra.tight") else 1e-8),
@@ -125,7 +129,8 @@ def verify_panel(panel, root, inputs, builds, versions, identities):
             if metric == "elapsed_ms":
                 for x in recomputed:
                     r = first[x["case"]]
-                    if x["comparison"] == "best_PRIMME" and r["general"] == "TRUE":
+                    if ((x["comparison"] == "best_PRIMME" and r["general"] == "TRUE") or
+                            (panel == "window" and x["comparison"] == "RSpectra")):
                         continue
                     yield dict(panel=panel, n=r["n"], k=r["k"], target=r["target"], **x)
     print(f"{panel}: {len(rows)} timed solves checked")
@@ -139,7 +144,7 @@ def main():
     parser.add_argument("--large", action="store_true", help="Require the supplementary size study")
     args = parser.parse_args()
     builds, versions, identities = {}, {}, {}
-    panels = [p for p in PANELS if p != "large" or args.large]
+    panels = [p for p in PANELS if p not in ("large", "window") or args.large]
     rows = [row for panel in panels for row in verify_panel(
         panel, args.results, args.inputs, builds, versions, identities)]
     require(len(set(builds.values())) == 2, "Both builds use the same binary")

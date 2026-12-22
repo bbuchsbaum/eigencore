@@ -25,9 +25,12 @@ only <- strsplit(arg("cases", ""), ",", fixed = TRUE)[[1L]]
 # the adjoint solve and verifies the matched left vectors on both sides.
 sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
-settings <- match.arg(arg("settings", "standard"), c("standard", "extended"))
+settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(0:11)))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
+if (settings == "window") {
+  stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
+}
 save_inputs <- arg("save-inputs", "")
 load_inputs <- arg("load-inputs", "")
 if (nzchar(save_inputs) || nzchar(load_inputs)) {
@@ -438,6 +441,18 @@ solve_one <- function(z, engine) {
   }
   opts <- list(tol = if (startsWith(engine, "RSpectra.tight")) tol / 100 else tol,
                maxitr = 1000L)
+  if (startsWith(engine, "RSpectra.plus")) {
+    # The larger study exposed missed sets even with a wider basis. Also
+    # request extra eigenpairs and charge the selection to the timed solve.
+    extra <- as.integer(sub("RSpectra.plus", "", engine, fixed = TRUE))
+    opts$ncv <- switch(engine, RSpectra.plus4 = 64L, RSpectra.plus8 = 96L,
+                       RSpectra.plus12 = 120L)
+    fit <- RSpectra::eigs(A, k + extra, which = z$which, opts = opts)
+    j <- head(order_target(fit$values, z), k)
+    fit$values <- fit$values[j]
+    fit$vectors <- fit$vectors[, j, drop = FALSE]
+    return(fit)
+  }
   if (engine == "RSpectra.wide" && z$id == "stress") {
     # A second fully timed configuration gets more room to resolve a
     # difficult nonsymmetric edge. Keep only the requested number of pairs.
@@ -692,6 +707,10 @@ run_suite <- function() {
       if (extended && graph_case(id)) {
         methods <- c(methods, "RSpectra.shift.224", "RSpectra.shift.36", "RSpectra.shift.48")
       }
+    }
+    if (settings == "window") {
+      stopifnot(z$general, all(c("eigencore", "RSpectra") %in% engines))
+      methods <- c("eigencore", "RSpectra.plus4", "RSpectra.plus8", "RSpectra.plus12")
     }
     if (!length(methods)) next
     # Each method gets a warm-up on this exact input. Rotate order, use the
