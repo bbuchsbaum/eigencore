@@ -103,10 +103,20 @@ test_that("a screen-converged intruder repairs without the full-tolerance probe 
   expect_lte(fixed$record$operator_columns, slow$record$operator_columns)
 })
 
-test_that("sparse Lanczos uses the ARPACK subspace for cheap applies (P24)", {
+test_that("fixed and adaptive sparse Lanczos respect the cheap-apply setting (P24)", {
   A <- Matrix::rsparsematrix(3000, 3000, 0.002, symmetric = TRUE)
-  plan <- plan_solver(eigen_problem(A, target = largest()), k = 10)
+  problem <- eigen_problem(A, target = largest())
+  plan <- plan_solver(problem, k = 10, method = lanczos())
   expect_identical(plan$controls$max_subspace, 21L)
+  expect_null(plan$controls$adaptive_sparse)
+  # Automatic searches use the fixed width with an iteration budget or
+  # below the adaptive range. At k = 10 the unbounded plan can grow.
+  expect_identical(plan_solver(problem, k = 10, maxit = 3L)$controls$max_subspace, 21L)
+  expect_identical(plan_solver(problem, k = 5)$controls$max_subspace, 20L)
+  growing <- plan_solver(problem, k = 10)
+  expect_true(growing$controls$adaptive_sparse)
+  expect_gt(growing$controls$max_subspace, 21L)
+  expect_lte(growing$controls$max_subspace, 80L)
   D <- crossprod(matrix(rnorm(300 * 200), 300))
   plan_d <- plan_solver(eigen_problem(D, target = largest()), k = 10)
   expect_identical(plan_d$controls$max_subspace, 50L)
@@ -114,4 +124,6 @@ test_that("sparse Lanczos uses the ARPACK subspace for cheap applies (P24)", {
   on.exit(options(old))
   plan_o <- plan_solver(eigen_problem(A, target = largest()), k = 10)
   expect_identical(plan_o$controls$max_subspace, 50L)
+  expect_null(plan_o$controls$adaptive_sparse)
+  expect_identical(plan_solver(problem, k = 10, method = lanczos())$controls$max_subspace, 50L)
 })

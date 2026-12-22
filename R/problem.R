@@ -1349,8 +1349,7 @@ auto_scalar_lanczos_controls <- function(problem, k, controls) {
     controls$check_stride <- 10L
     controls$dense_edge <- TRUE
   }
-  if (k >= 6L && 3 * k + 20 < n &&
-      identical(op$metadata$storage, "dgCMatrix") &&
+  if (k >= 6L && 3 * k + 20 < n && lanczos_cheap_sparse_apply(op, n) &&
       (isTRUE(op$metadata$symmetric_storage) ||
        is_square_symmetric(op$metadata$matrix, tol = 0))) {
     # Start at 3k + 20, shrink as pairs lock and grow only after a stall.
@@ -1372,7 +1371,11 @@ auto_scalar_lanczos_controls <- function(problem, k, controls) {
 #' larger subspaces won at k = 30. `3k + 20` stays the default for dense
 #' and other operators whose apply costs more than a reorthogonalisation pass.
 #'
-#' P24: for a sparse (CSC) operator with few nonzeros per row the apply is
+#' P24: this is the fixed-width baseline. Eligible automatic scalar plans
+#' can increase this limit in auto_scalar_lanczos_controls(). Both decisions
+#' use the same row-density threshold, so setting it to zero disables the
+#' sparse adjustment on nonempty matrices.
+#' For a sparse (CSC) operator with few nonzeros per row the apply is
 #' cheap and the full reorthogonalisation against the m basis vectors (two
 #' memory passes over an n x m block per step) dominates the cost, so the
 #' ARPACK/RSpectra sizing `max(2k + 1, 20)` is faster: on random sparse
