@@ -34,6 +34,35 @@ test_that("order_indices selects both algebraic ends", {
   expect_equal(eigencore:::target_to_rspectra_which(both_ends(1, 1)), "BE")
 })
 
+test_that("both ends select disjoint directions at a shared eigenvalue", {
+  select <- eigencore:::order_indices
+  expect_identical(select(c(2, 1, 2, 3), both_ends(2, 2)), c(2L, 1L, 4L, 3L))
+  for (lo in 0:6) {
+    idx <- select(rep(1, 8), both_ends(lo, 6L - lo))
+    expect_length(idx, 6L)
+    expect_equal(anyDuplicated(idx), 0L)
+  }
+
+  A <- diag(c(-4, 0, 0, 7))
+  fit <- eig_partial(A, k = 4L, target = both_ends(2L, 2L))
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$values, c(-4, 0, 7, 0), tolerance = 1e-12)
+  expect_equal(crossprod(fit$vectors), diag(4), tolerance = 1e-12)
+  expect_equal(A %*% fit$vectors, sweep(fit$vectors, 2L, fit$values, "*"),
+               tolerance = 1e-12)
+})
+
+test_that("LOBPCG retains a full repeated spectrum at both ends (oracle 8684)", {
+  case <- oracle_case(8684L, level = "extended")
+  A <- oracle_build(case)$obj
+  fit <- eig_partial(A, k = 30L, target = both_ends(15L, 15L),
+                     method = lobpcg(), seed = 18684L)
+  truth <- eigen(A, symmetric = TRUE, only.values = TRUE)$values
+  expect_true(fit$certificate$passed)
+  expect_equal(sort(fit$values), sort(truth), tolerance = 1e-10)
+  expect_equal(crossprod(fit$vectors), diag(30), tolerance = 1e-10)
+})
+
 test_that("eigs_sym BE returns both algebraic ends", {
   A <- diag(c(-7, -3, 0.5, 2, 11))
 

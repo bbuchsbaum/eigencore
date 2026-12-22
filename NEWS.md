@@ -84,6 +84,10 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Completeness repair accuracy
 
+* `both_ends()` now chooses distinct eigenvectors when a repeated value
+  spans both ends of the selection. This prevents a short result from
+  dense LAPACK or a spurious rank error from LOBPCG.
+
 * When a short Golub-Kahan solve misses repeated singular values, eigencore
   scales the Gram operator and solves for missing directions more accurately.
   It checks both singular-vector equations in the original units.

@@ -675,9 +675,12 @@ order_indices <- function(x, target) {
     nearest = order(abs(x - target$value), decreasing = FALSE),
     interval = order(Re(x), decreasing = FALSE),
     both_ends = {
-      low <- order(Re(x), decreasing = FALSE)
+      # Stable sorts break ties in the same index order at both ends.
+      # Remove the low picks before taking the high quota so an eigenvalue
+      # spanning the two windows keeps its requested multiplicity.
+      low <- utils::head(order(Re(x)), target$value$k_low)
       high <- order(Re(x), decreasing = TRUE)
-      unique(c(utils::head(low, target$value$k_low), utils::head(high, target$value$k_high)))
+      c(low, utils::head(high[!high %in% low], target$value$k_high))
     },
     order(Re(x), decreasing = TRUE)
   )
