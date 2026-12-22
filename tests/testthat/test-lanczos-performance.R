@@ -25,6 +25,35 @@ test_that("automatic scalar Lanczos respects explicit controls and extra sparse 
   expect_null(near$controls$adaptive_sparse)
 })
 
+test_that("a scalar sparse solve reuses short rows without losing tails or empty rows", {
+  old <- options(eigencore.threads = 1L)
+  on.exit(options(old))
+  # A single row with 18 entries, 17 rows with two, 495 diagonal rows and
+  # 34 empty rows. The leading pair depends on the long row and its tail.
+  n <- 547L
+  A <- Matrix::sparseMatrix(
+    i = c(seq_len(513L), rep(1L, 17L)),
+    j = c(seq_len(513L), 2:18), x = c(900, 2:513, seq(2, 34, 2)),
+    dims = c(n, n), symmetric = TRUE
+  )
+  A <- methods::as(A, "generalMatrix")
+  before <- A@x + 0
+  top <- eigen(as.matrix(A[1:18, 1:18]), symmetric = TRUE, only.values = TRUE)$values[1L]
+  fit <- eig_partial(A, 8L, largest(), seed = 76, allow_dense_fallback = "never")
+  expect_true(fit$plan$controls$adaptive_sparse)
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$values, c(top, 513:507), tolerance = 1e-10)
+  R <- as.matrix(A %*% fit$vectors) - sweep(fit$vectors, 2L, fit$values, "*")
+  expect_lt(max(sqrt(colSums(R^2)) / (top + abs(fit$values))), 1e-8)
+  expect_identical(A@x, before)
+  # One 16-row group of pairs and 30 groups of singletons.
+  expect_equal(fit$operator_allocations, 3)
+  expect_equal(fit$operator_bytes_allocated, 4 * n + 12 * (32 + 480))
+  fixed <- eig_partial(A, 8L, largest(), method = lanczos(max_subspace = 48L), seed = 76)
+  expect_null(fixed$plan$controls$adaptive_sparse)
+  expect_equal(fixed$operator_bytes_allocated, 0)
+})
+
 test_that("dense scalar panels handle a short last panel on a known spectrum", {
   n <- 1411L
   set.seed(4721)

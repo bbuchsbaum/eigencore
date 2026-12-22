@@ -48,11 +48,15 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   packed matrix panels. The result reports this storage in
   `operator_bytes_allocated`. Dense inertia checks use blocked column
   sums to compute the matrix 1-norm.
-* For at least 12 requested eigenpairs on eligible symmetric sparse
+* For at least six requested eigenpairs on eligible symmetric sparse
   matrices, the Lanczos basis adapts as vectors converge. The additional
   basis storage is capped at 32 MiB. The solver reuses matrix products
   between checks, then reapplies the original matrix to the final vectors.
   Independent directions help recover missing copies of repeated roots.
+* On one thread, longer Arnoldi and adaptive Lanczos searches can group
+  short sparse rows of equal length. The extra workspace is limited to
+  16 MiB per native solve. Lanczos reports the allocation in
+  `operator_bytes_allocated` and Arnoldi in `restart$native_workspace_bytes`.
 * Short scalar Lanczos and Golub-Kahan recurrences now subtract projections
   in a fixed order. On Apple silicon, the alignment of the workspace could
   previously change the last few digits between runs with the same seed.

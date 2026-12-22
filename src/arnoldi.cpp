@@ -13,6 +13,7 @@
 #include "native_operators.h"
 #include "real_norm.h"
 #include "krylov_products.h"
+#include "krylov_sparse.h"
 
 static Rcomplex complex_conj(Rcomplex z) {
   Rcomplex out;
@@ -1243,113 +1244,6 @@ extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP A_, SEXP start_, SEXP k_,
   EIGENCORE_ENTRY_END
 }
 
-// The Krylov and deflated CSC kernels usually hold A^T. Group short
-// rows of A by length once per solve. Independent dot products
-// share one loop and use the original summation order within each row.
-struct ArnoldiRows {
-  CSCOperator* matrix;
-  bool transposed;
-  static constexpr int tail = 17;
-  int ends[tail + 1] = {};
-  int* order = nullptr;
-  int calls = 0;
-  double* values = nullptr;
-  int* indices = nullptr;
-  static constexpr int lanes = 16;
-
-  void group(int n) {
-    const int* p = matrix->col_ptr;
-    order = reinterpret_cast<int*>(R_alloc(n, sizeof(int)));
-    auto bucket = [&](int j) { return std::min(tail, p[j + 1] - p[j]); };
-    for (int j = 0; j < n; ++j) ++ends[bucket(j)];
-    int start = 0;
-    for (int& end : ends) {
-      const int count = end;
-      end = start;
-      start += count;
-    }
-    for (int j = 0; j < n; ++j) order[ends[bucket(j)]++] = j;
-    // Store each packet in the order in which we read it. Leave long
-    // rows and the incomplete last packet in their original locations.
-    int count = 0;
-    for (int len = 1; len < tail; ++len) {
-      count += ((ends[len] - ends[len - 1]) / lanes) * lanes * len;
-    }
-    if (count == 0) return;
-    values = reinterpret_cast<double*>(R_alloc(count, sizeof(double)));
-    indices = reinterpret_cast<int*>(R_alloc(count, sizeof(int)));
-    int k = 0;
-    for (int len = 1; len < tail; ++len) {
-      for (int i = ends[len - 1]; i <= ends[len] - lanes; i += lanes) {
-        for (int j = 0; j < len; ++j) {
-          for (int r = 0; r < lanes; ++r) {
-            const int pos = p[order[i + r]] + j;
-            values[k] = matrix->values[pos];
-            indices[k++] = matrix->row_idx[pos];
-          }
-        }
-      }
-    }
-  }
-
-  void product(const double* x, double* y) const {
-    const int* p = matrix->col_ptr;
-    const int* idx = matrix->row_idx;
-    const double* a = matrix->values;
-    int i = 0, k = 0;
-    for (int len = 0; len <= tail; ++len) {
-      const int end = ends[len];
-      if (len < tail) {
-        for (; i <= end - lanes; i += lanes) {
-          double sum[lanes] = {};
-          for (int j = 0; j < len; ++j, k += lanes) {
-            for (int r = 0; r < lanes; ++r) {
-              sum[r] += values[k + r] * x[indices[k + r]];
-            }
-          }
-          for (int r = 0; r < lanes; ++r) y[order[i + r]] = sum[r];
-        }
-      }
-      for (; i < end; ++i) {
-        const int row = order[i];
-        double sum = 0.0;
-        for (int j = p[row]; j < p[row + 1]; ++j) sum += a[j] * x[idx[j]];
-        y[row] = sum;
-      }
-    }
-  }
-};
-
-static int arnoldi_csc_apply(void* impl, EigencoreTranspose op,
-                              int64_t block_cols, const double* X,
-                              int64_t ldx, double alpha, double beta,
-                              double* Y, int64_t ldy, EigencoreWorkspace* workspace) {
-  auto* rows = static_cast<ArnoldiRows*>(impl);
-  CSCOperator* mat = rows->matrix;
-  const int n = static_cast<int>(mat->cols);
-  if (rows->transposed) {
-    op = (op == EIGENCORE_TRANSPOSE_NONE)
-      ? EIGENCORE_TRANSPOSE_ADJOINT : EIGENCORE_TRANSPOSE_NONE;
-  }
-  // Limit row indices and packed entries to 16 MiB. Short solves use
-  // the ordinary CSC product throughout.
-  const int nnz = mat->col_ptr[n];
-  const int64_t bytes = static_cast<int64_t>(n) * sizeof(int) +
-    static_cast<int64_t>(nnz) * (sizeof(double) + sizeof(int));
-  if (op == EIGENCORE_TRANSPOSE_ADJOINT && block_cols == 1 &&
-      alpha == 1.0 && beta == 0.0 && n >= 512 && bytes <= (16 << 20) &&
-      nnz <= 12LL * n && eigencore_thread_count() == 1) {
-    if (!rows->order && ++rows->calls == 16) rows->group(n);
-    if (rows->order) {
-      rows->product(X, Y);
-      return 0;
-    }
-  }
-  return eigencore_csc_apply(mat, op, block_cols, X, ldx, alpha, beta, Y, ldy, workspace);
-}
-
-// CSC Krylov-Schur. With transposed = TRUE the CSC slots hold the transpose
-// B = A^T of the operator and A x is applied as B^T x (row gather).
 extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
                                           SEXP transposed_,
                                           SEXP start_, SEXP k_,
@@ -1373,9 +1267,9 @@ extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
   }
   const bool transposed = asLogical(transposed_) == TRUE;
   CSCOperator impl = {nrow, ncol, INTEGER(i_), INTEGER(p_), REAL(x_)};
-  ArnoldiRows rows{&impl, transposed};
+  krylov::ShortRows rows{&impl, transposed};
   return native_krylov_schur_impl(
-    &rows, arnoldi_csc_apply,
+    &rows, krylov::apply_csc,
     nrow, REAL(start_), asInteger(k_),
     asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
     asReal(tol_), asInteger(maxit_), nullptr, 0, arnoldi_subspace_limit(maxit_)
@@ -1464,9 +1358,9 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     }
     const bool transposed = asLogical(VECTOR_ELT(op_, 5)) == TRUE;
     CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
-    ArnoldiRows rows{&impl, transposed};
+    krylov::ShortRows rows{&impl, transposed};
     return native_krylov_schur_impl(
-      &rows, arnoldi_csc_apply,
+      &rows, krylov::apply_csc,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,
       asReal(tol_), asInteger(maxit_), REAL(D_), dcols);
   }

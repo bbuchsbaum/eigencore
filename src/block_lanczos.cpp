@@ -14,6 +14,7 @@
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
 #include "krylov_products.h"
+#include "krylov_sparse.h"
 
 static bool ritz_value_better(double candidate, double incumbent, int target_kind) {
   switch (target_kind) {
@@ -3452,16 +3453,6 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(
   EIGENCORE_ENTRY_END
 }
 
-// For an exactly symmetric CSC matrix, the dot-product form writes each
-// output once. Approximate symmetry still uses the original forward product.
-static int csc_symmetric_apply(void* impl, EigencoreTranspose,
-                               int64_t cols, const double* X, int64_t ldx,
-                               double alpha, double beta, double* Y,
-                               int64_t ldy, EigencoreWorkspace* workspace) {
-  return eigencore_csc_apply(impl, EIGENCORE_TRANSPOSE_ADJOINT, cols, X,
-                             ldx, alpha, beta, Y, ldy, workspace);
-}
-
 extern "C" SEXP eigencore_block_thick_restart_lanczos_csc(
     SEXP i_, SEXP p_, SEXP x_, SEXP dim_, SEXP k_,
     SEXP m_max_, SEXP block_size_, SEXP target_kind_,
@@ -3499,8 +3490,12 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_csc(
 
   CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
   const bool adaptive = asLogical(adaptive_) == TRUE && block_size == 1 && check_stride == 0;
+  // The adaptive route requires exact symmetry. Others use the original
+  // forward product even if A is symmetric to the structural tolerance.
+  krylov::ShortRows rows{&impl, true};
   return block_thick_restart_lanczos_impl(
-    &impl, adaptive ? csc_symmetric_apply : eigencore_csc_apply,
+    adaptive ? static_cast<void*>(&rows) : &impl,
+    adaptive ? krylov::apply_csc : eigencore_csc_apply,
     n, adaptive ? 0 : 1, k, m_max, block_size, target_kind,
     tol, max_restarts, norm_a, REAL(start_), check_stride, adaptive);
   EIGENCORE_ENTRY_END

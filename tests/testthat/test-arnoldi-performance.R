@@ -1,4 +1,6 @@
 test_that("long Arnoldi cycles preserve the factorization in both orientations", {
+  old <- options(eigencore.threads = 1L)
+  on.exit(options(old))
   # Cover empty rows, all short row lengths, odd tails and a few long rows.
   # The dense version runs long enough to switch storage during the cycle.
   set.seed(1123)
@@ -22,6 +24,10 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
       AX <- if (transpose) Matrix::t(M) %*% X else M %*% X
       expect_gte(cycle$matvecs, 49L)
       expect_identical(cycle$max_subspace, 49L)
+      if (!is.matrix(M) && !transpose) {
+        expect_gt(cycle$native_workspace_bytes, 4 * n)
+        expect_lte(cycle$native_workspace_bytes, 4 * n + 12 * length(M@x))
+      }
       expect_equal(crossprod(V), diag(ncol(V)), tolerance = 1e-11)
       expect_lt(max(abs(as.matrix(AX) - V %*% cycle$H)), 1e-11)
     }

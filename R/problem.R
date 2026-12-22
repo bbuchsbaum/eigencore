@@ -1349,7 +1349,7 @@ auto_scalar_lanczos_controls <- function(problem, k, controls) {
     controls$check_stride <- 10L
     controls$dense_edge <- TRUE
   }
-  if (k >= 12L && 3 * k + 20 < n &&
+  if (k >= 6L && 3 * k + 20 < n &&
       identical(op$metadata$storage, "dgCMatrix") &&
       (isTRUE(op$metadata$symmetric_storage) ||
        is_square_symmetric(op$metadata$matrix, tol = 0))) {
