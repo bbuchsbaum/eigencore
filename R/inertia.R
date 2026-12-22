@@ -13,9 +13,8 @@
 #                 counting (LAPACK dstebz semantics)
 #   dense         Bunch-Kaufman LDL' (LAPACK dsytrf); complex Hermitian by
 #                 the Hermitian LDL^H (LAPACK zhetrf, R/complex_inertia.R)
-#   sparse        CHOLMOD simplicial LDL' with a fill-reducing (AMD) ordering
-#                 through Matrix::Cholesky(LDL = TRUE, super = FALSE); the
-#                 symbolic factor is reused (Matrix::update) across shifts.
+#   sparse        CHOLMOD simplicial LDL' through Matrix, with a fill-reducing
+#                 ordering and reuse of the symbolic factor across shifts.
 #
 # CHOLMOD's LDL' does not pivot, so a tiny pivot can make the computed
 # inertia that of a matrix far from A - sigma B. Every count therefore carries
@@ -49,8 +48,9 @@
 #'   the Hermitian Bunch-Kaufman \eqn{LDL^H} `zhetrf` (2x2 pivot blocks are
 #'   Hermitian; their inertia follows from determinant and trace);
 #' * sparse (`dsCMatrix`, symmetric `dgCMatrix`, other sparse classes):
-#'   CHOLMOD simplicial \eqn{LDL^T} with an AMD fill-reducing ordering via
-#'   [Matrix::Cholesky()].
+#'   CHOLMOD simplicial \eqn{LDL^T} with a fill-reducing ordering via the
+#'   Matrix C interface, falling back to [Matrix::Cholesky()] when the
+#'   installed Matrix ABI differs from the build.
 #'
 #' **Reliability.** The computed inertia is exact for a nearby matrix
 #' `A - sigma B + E`. `eigen_count()` bounds `||E||` by
@@ -579,22 +579,34 @@ inertia_at <- function(ctx, s) {
   out
 }
 
+# Keep the last usable factor alive across zero pivots. The C bridge
+# releases the attempted factor even when CHOLMOD or R reports an error.
+#' @keywords internal
+matrix_simplicial_ldl <- function(A, shift = 0, previous = NULL) {
+  if (cholmod_bridge_available() && inherits(A, "dsCMatrix") &&
+      (is.null(previous) || inherits(previous, "dCHMsimpl"))) {
+    return(.Call("eigencore_cholmod_ldl", A, as.double(shift), previous,
+                 PACKAGE = "eigencore"))
+  }
+  if (is.null(previous)) {
+    Matrix::Cholesky(A, LDL = TRUE, super = FALSE, perm = TRUE, Imult = -shift)
+  } else {
+    Matrix::update(previous, A, mult = -shift)
+  }
+}
+
 # Numeric CHOLMOD LDL' of A - s B; the symbolic analysis of the first
 # successful factorisation is reused for later shifts (identity B only:
 # A - s B with a general B can change pattern through cancellation).
 #' @keywords internal
 inertia_sparse_factor <- function(ctx, s) {
   if (is.null(ctx$B)) {
-    F <- if (!is.null(ctx$factor)) {
-      Matrix::update(ctx$factor, ctx$A, mult = -s)
-    } else {
-      Matrix::Cholesky(ctx$A, LDL = TRUE, super = FALSE, perm = TRUE, Imult = -s)
-    }
+    F <- matrix_simplicial_ldl(ctx$A, s, ctx$factor)
     ctx$factor <- F
     return(F)
   }
   M <- Matrix::forceSymmetric(methods::as(ctx$A - s * ctx$B, "CsparseMatrix"), uplo = "U")
-  Matrix::Cholesky(M, LDL = TRUE, super = FALSE, perm = TRUE)
+  matrix_simplicial_ldl(M)
 }
 
 #' @keywords internal
@@ -831,8 +843,9 @@ cholmod_bridge_available <- function() {
 }
 
 # Predicted cost of one LDL' factorisation: list(flops, factor_nnz, source).
-# Sparse uses CHOLMOD's symbolic analysis (exact fill / flop count of the AMD
-# ordering) when the Matrix C API matches the compiled ABI; otherwise NA.
+# A simplicial LDL' factor with column counts c has sum(c) entries and
+# costs sum(c^2) flops. Reuse its counts when the pattern is fixed across
+# shifts. Without an analysis, bound every column by a full triangle.
 #' @keywords internal
 inertia_factor_cost <- function(ctx) {
   n <- as.numeric(ctx$n)
@@ -848,6 +861,14 @@ inertia_factor_cost <- function(ctx) {
       list(flops = m^3 / 3, factor_nnz = m^2 / 2, source = "exact")
     },
     sparse = {
+      if (is.null(ctx$B) && methods::is(ctx$factor, "CHMsimpl")) {
+        counts <- as.numeric(methods::slot(ctx$factor, "colcount"))
+        if (length(counts) == n && all(is.finite(counts) & counts > 0)) {
+          ctx$cost <- list(flops = sum(counts^2), factor_nnz = sum(counts),
+                           source = "symbolic_factor")
+          return(ctx$cost)
+        }
+      }
       a <- if (cholmod_bridge_available()) {
         M <- if (is.null(ctx$B)) ctx$A else
           Matrix::forceSymmetric(methods::as(ctx$A + ctx$B, "CsparseMatrix"), uplo = "U")
@@ -856,7 +877,8 @@ inertia_factor_cost <- function(ctx) {
                  error = function(e) NULL)
       }
       if (is.null(a) || !is.finite(a[["flops"]])) {
-        list(flops = NA_real_, factor_nnz = NA_real_, source = "unavailable")
+        list(flops = n * (n + 1) * (2 * n + 1) / 6, factor_nnz = n * (n + 1) / 2,
+             source = "full_triangle_bound")
       } else {
         list(flops = a[["flops"]], factor_nnz = a[["lnz"]], source = "cholmod_analyze")
       }

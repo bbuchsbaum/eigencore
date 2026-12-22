@@ -216,6 +216,28 @@ test_that("input validation", {
   expect_output(print(r), "below: 2")
 })
 
+test_that("a failed sparse shift preserves the previous numeric factor", {
+  S <- t5_zero_diagonal_pairs(seq(1, 2, length.out = 40L))
+  ctx <- eigencore:::inertia_context(S)
+  # Below the spectrum, then at a zero pivot, then above the spectrum.
+  first <- eigencore:::inertia_at(ctx, -3)
+  expect_true(first$ok)
+  expect_equal(first$neg, 0)
+  original <- serialize(ctx$factor, NULL)
+  failed <- eigencore:::inertia_at(ctx, 0)
+  expect_false(failed$ok)
+  expect_identical(serialize(ctx$factor, NULL), original)
+  last <- eigencore:::inertia_at(ctx, 3)
+  expect_true(last$ok)
+  expect_equal(last$neg, nrow(S))
+  expect_identical(serialize(first$factor, NULL), original)
+  b <- seq_len(nrow(S)) / nrow(S)
+  for (a in list(first, last)) {
+    x <- as.numeric(Matrix::solve(a$factor, b))
+    expect_lt(max(abs(as.numeric(S %*% x) - a$sigma * x - b)), 1e-12)
+  }
+})
+
 test_that("unpivoted LDL' breakdown is perturbed, falls back, or is reported unreliable", {
   # Zero diagonal, eigenvalues +/- b: the unpivoted LDL' of S - 0 I meets an
   # exactly zero pivot (CHOLMOD aborts); nearby shifts recover the count.
@@ -521,9 +543,16 @@ test_that("internal interval counts reuse one context", {
   expect_true(iv$reliable)
   expect_equal(iv$count, sum(lam > iv$interval[[1L]] & lam < iv$interval[[2L]]))
   cost <- eigencore:::inertia_factor_cost(ctx)
+  expect_identical(cost$source, "symbolic_factor")
+  expect_equal(cost$factor_nnz, sum(ctx$factor@nz))
+  expect_equal(cost$flops, sum(as.numeric(ctx$factor@nz)^2))
+  fresh <- eigencore:::inertia_factor_cost(eigencore:::inertia_context(L2))
   if (eigencore:::cholmod_bridge_available()) {
-    expect_identical(cost$source, "cholmod_analyze")
-    expect_gt(cost$flops, 0)
+    expect_identical(fresh$source, "cholmod_analyze")
+    expect_gt(fresh$flops, 0)
+  } else {
+    expect_identical(fresh$source, "full_triangle_bound")
+    expect_gte(fresh$flops, cost$flops)
   }
 })
 

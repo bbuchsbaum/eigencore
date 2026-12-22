@@ -568,7 +568,7 @@ inertia_completeness_gate <- function(problem, mode, k, solve_seconds = NA_real_
     return(no(paste0("inertia context: ", conditionMessage(ctx))))
   }
   inertia_seed_context(ctx, seed)
-  cost <- if (is.null(problem$metric)) {
+  cost <- if (is.null(problem$metric) && is.null(ctx$factor)) {
     operator_memoised_value(op, "inertia_factor_cost", inertia_factor_cost(ctx))
   } else {
     inertia_factor_cost(ctx)

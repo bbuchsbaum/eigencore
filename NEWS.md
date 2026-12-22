@@ -52,6 +52,11 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Sparse eigenproblems
 
+* With a compatible Matrix installation, sparse eigenvalue counts and
+  shift-invert solves release the temporary factor when a pivot is zero.
+  Later shifts can still reuse the last successful factor. If symbolic
+  analysis is unavailable, cost estimates use the factor's column counts
+  when possible and a full triangular bound otherwise.
 * Automatic solves can now recognise a common row and column permutation
   with one-by-one and two-by-two diagonal blocks. The block spectrum
   supplies an exact target check. Substitution computes just the requested

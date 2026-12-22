@@ -620,9 +620,9 @@ shift_invert_solver_ldl <- function(A, sigma, B = NULL, tol = NULL,
   spd_factor <- !supplied && !is.null(F)
   if (is.null(F)) F <- tryCatch(
     suppressWarnings(if (B_identity) {
-      Matrix::Cholesky(As, LDL = TRUE, super = FALSE, perm = TRUE, Imult = -sigma)
+      matrix_simplicial_ldl(As, sigma)
     } else {
-      Matrix::Cholesky(M, LDL = TRUE, super = FALSE, perm = TRUE)
+      matrix_simplicial_ldl(M)
     }),
     error = function(e) e
   )
@@ -703,6 +703,10 @@ shift_invert_solver_ldl <- function(A, sigma, B = NULL, tol = NULL,
     cache = list(
       factorization = if (spd_factor) {
         "CHOLMOD supernodal LL' (positive definite) converted to simplicial LDL'"
+      } else if (supplied) {
+        "Reused CHOLMOD simplicial LDL'"
+      } else if (cholmod_bridge_available() && inherits(if (B_identity) As else M, "dsCMatrix")) {
+        "CHOLMOD simplicial LDL' (Matrix C interface)"
       } else {
         "Matrix::Cholesky(LDL = TRUE, super = FALSE)"
       },

@@ -125,6 +125,7 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_tridiagonal_inertia(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_simplicial_ldl_diagnostics(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_cholmod_abi(void);
+extern "C" SEXP eigencore_cholmod_ldl(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_cholmod_analyze(SEXP);
 extern "C" SEXP eigencore_cholmod_spd_ldl(SEXP, SEXP);
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP, SEXP);
@@ -276,6 +277,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_tridiagonal_inertia", (DL_FUNC) &eigencore_tridiagonal_inertia, 4},
   {"eigencore_simplicial_ldl_diagnostics", (DL_FUNC) &eigencore_simplicial_ldl_diagnostics, 4},
   {"eigencore_cholmod_abi", (DL_FUNC) &eigencore_cholmod_abi, 0},
+  {"eigencore_cholmod_ldl", (DL_FUNC) &eigencore_cholmod_ldl, 3},
   {"eigencore_cholmod_analyze", (DL_FUNC) &eigencore_cholmod_analyze, 1},
   {"eigencore_cholmod_spd_ldl", (DL_FUNC) &eigencore_cholmod_spd_ldl, 2},
   {"eigencore_dense_finite_symmetric", (DL_FUNC) &eigencore_dense_finite_symmetric, 2},
