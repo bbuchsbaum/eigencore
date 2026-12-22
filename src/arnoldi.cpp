@@ -828,8 +828,12 @@ static SEXP native_krylov_schur_impl(void* impl,
     //    residual vector, S_p <- [T_p; bq_p^T].
     krylov::combine(n, m, p, V, Q, Wbuf);
     std::memcpy(V, Wbuf, sizeof(double) * n_sz * static_cast<size_t>(p));
-    std::memcpy(V + static_cast<int64_t>(p) * n, V + static_cast<int64_t>(m) * n,
-                sizeof(double) * n_sz);
+    // A full complement can retain every Schur vector. In that case the
+    // residual column is already in place and memcpy would overlap itself.
+    if (p < m) {
+      std::memcpy(V + static_cast<int64_t>(p) * n, V + static_cast<int64_t>(m) * n,
+                  sizeof(double) * n_sz);
+    }
     std::memset(S, 0, sizeof(double) * static_cast<size_t>(lds) * m);
     for (int col = 0; col < p; ++col) {
       for (int row = 0; row < p; ++row) {
