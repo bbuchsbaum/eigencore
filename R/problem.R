@@ -470,13 +470,34 @@ plan_solver.eigencore_eigen_problem <- function(
     controls$retry_tridiagonal_edge <- TRUE
     fallback <- native_tridiagonal_hermitian_label()
   }
-  if (identical(chosen, native_refined_arnoldi_label())) {
-    pairs <- sparse_triangular_candidate(problem, k, method, execution)
+  if (identical(chosen, native_refined_arnoldi_label()) &&
+      sparse_general_candidate(problem, k, method, execution)) {
+    pairs <- sparse_triangular(problem, k, 0L)
     if (!is.null(pairs)) {
       fallback <- chosen
       chosen <- sparse_triangular_label()
       controls$two_by_two_blocks <- pairs
       reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
+    } else {
+      walk <- reversible_walk_controls(problem, k, tol)
+      if (!is.null(walk)) {
+        fallback <- chosen
+        chosen <- reversible_walk_label()
+        controls$walk <- walk
+        reasons <- c(reasons, "a connected stochastic matrix satisfies detailed balance")
+      }
+    }
+  }
+  if (is_native_csc && identical(chosen, "native scalar thick-restart Hermitian Lanczos") &&
+      is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method$max_subspace) && isTRUE(certify) &&
+      identical(target_completeness_mode(method), "auto")) {
+    edge <- sparse_component_edge(problem, k)
+    if (!is.null(edge)) {
+      fallback <- chosen
+      chosen <- component_edge_label()
+      controls$component_edge <- edge
+      reasons <- c(reasons, "independent components attain the same scaled row bound")
     }
   }
   if (!is.null(initial_subspace) &&

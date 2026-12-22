@@ -52,6 +52,14 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Sparse eigenproblems
 
+* Disconnected graphs can supply several independent eigenvectors at the
+  same spectral edge. The automatic solver checks a scaled row bound,
+  then verifies the selected vectors and the requested spectrum.
+* For a connected reversible walk, eigencore checks detailed balance and
+  uses a symmetric matrix to find the eigenvalues with largest real part.
+  It checks the right and requested left vectors on the original matrix.
+  The stationary pair needs no factorization. Larger requests use this
+  route only when the factor fits a conservative storage bound.
 * If an automatic tridiagonal shift-invert solve cannot certify the
   requested largest or smallest eigenpairs, eigencore selects them by
   index from the two diagonals. The original plan and the work of the

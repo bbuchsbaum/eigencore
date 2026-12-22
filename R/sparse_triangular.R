@@ -19,7 +19,7 @@ sparse_triangular <- function(problem, k, sides) {
 # Freeze recognition in the plan. Explicit Arnoldi budgets, nonstandard
 # problems and requests for a particular verification policy keep their route.
 #' @keywords internal
-sparse_triangular_candidate <- function(problem, k, method, execution) {
+sparse_general_candidate <- function(problem, k, method, execution) {
   op <- problem$A
   if (!is_auto_method(method) || !is.null(method$max_subspace) ||
       !is.null(execution$maxit) || !is.null(execution$initial_subspace) ||
@@ -31,8 +31,8 @@ sparse_triangular_candidate <- function(problem, k, method, execution) {
       !is.null(problem$metric) || !is.null(problem$transform) ||
       !identical(op$metadata$storage, "dgCMatrix") || !isTRUE(op$metadata$native) ||
       !reference_arnoldi_target_supported(problem$target) ||
-      op$dim[1L] < 128L || k > op$dim[1L] / 4) return(NULL)
-  sparse_triangular(problem, k, 0L)
+      op$dim[1L] < 128L || k > op$dim[1L] / 4) return(FALSE)
+  TRUE
 }
 
 # Return NULL for any unsafe substitution, including a failed residual or
@@ -74,7 +74,7 @@ solve_sparse_triangular <- function(plan, blocks = NULL) {
   # One logical block of k vectors on each requested side.
   columns <- as.integer(k)
   iter <- list(
-    iterations = 0L, matvecs = 0L,
+    iterations = 0L, matvecs = 0L, vectors = right,
     operator_block_calls = 1L, operator_columns = columns,
     adjoint_block_calls = 0L, adjoint_columns = 0L,
     certification_operator_block_calls = 1L,

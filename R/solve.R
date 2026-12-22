@@ -549,6 +549,10 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     return(solve_eigen_native_tridiagonal_hermitian(a, k, tol, vectors, certify, plan))
   }
   if (plan_dispatches_lanczos(plan)) {
+    if (identical(plan$method, component_edge_label()) && is.null(prepared_restart)) {
+      direct <- solve_component_edge(plan)
+      if (!is.null(direct)) return(direct)
+    }
     return(solve_eigen_lanczos(
       a, k, method, tol, maxit, vectors, certify, plan,
       initial_subspace = initial_subspace,
@@ -567,6 +571,12 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     if (identical(plan$method, sparse_triangular_label())) {
       direct <- solve_sparse_triangular(plan)
       if (!is.null(direct)) return(direct)
+    }
+    if (identical(plan$method, reversible_walk_label())) {
+      walk <- solve_reversible_walk(plan)
+      if (!is.null(walk$result)) return(walk$result)
+      fit <- solve_eigen_arnoldi(a, k, method, tol, maxit, vectors, certify, plan)
+      return(record_walk_attempt(fit, walk))
     }
     return(solve_eigen_arnoldi(a, k, method, tol, maxit, vectors, certify, plan))
   }
@@ -750,6 +760,7 @@ plan_rejects_sparse_general_pencil <- function(plan) {
 #' @keywords internal
 plan_dispatches_lanczos <- function(plan) {
   plan$method %in% c(
+    component_edge_label(),
     "native scalar thick-restart Hermitian Lanczos",
     "native block Hermitian Lanczos thick-restart candidate",
     "native block Hermitian Lanczos (thick restart, locking)",
@@ -765,6 +776,7 @@ plan_dispatches_lanczos <- function(plan) {
 #' @keywords internal
 plan_dispatches_arnoldi <- function(plan) {
   identical(plan$method, sparse_triangular_label()) ||
+    identical(plan$method, reversible_walk_label()) ||
   identical(plan$method, reference_arnoldi_label()) ||
     identical(plan$method, native_arnoldi_label()) ||
     identical(plan$method, native_refined_arnoldi_label()) ||
@@ -774,6 +786,7 @@ plan_dispatches_arnoldi <- function(plan) {
 #' @keywords internal
 plan_dispatches_native_lanczos <- function(plan) {
   plan$method %in% c(
+    component_edge_label(),
     "native scalar thick-restart Hermitian Lanczos",
     "native block Hermitian Lanczos thick-restart candidate",
     "native block Hermitian Lanczos (thick restart, locking)",

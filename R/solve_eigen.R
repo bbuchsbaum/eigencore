@@ -355,7 +355,9 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
     certificate = iter$certificate,
     iter = iter,
     requested = k,
-    method_label = plan$method,
+    method_label = if (identical(plan$method, component_edge_label())) {
+      plan$fallback
+    } else plan$method,
     target_label_value = target_label(a$target),
     plan = plan,
     warnings = warning_msg,
@@ -391,7 +393,7 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
 #' @keywords internal
 solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan) {
   controls <- plan$controls %||% list()
-  actual <- if (identical(plan$method, sparse_triangular_label())) {
+  actual <- if (plan$method %in% c(sparse_triangular_label(), reversible_walk_label())) {
     native_refined_arnoldi_label()
   } else {
     plan$method
