@@ -355,14 +355,16 @@ expect_certified_set_ok <- function(id) {
 }
 
 test_that("O16: nonsymmetric Arnoldi does not certify pairs outside the LI/SI/LM target set", {
-  # Fixed by the deflated Krylov-Schur completeness probe
-  # (R/completeness_nonsym.R): the intruder is found and the set repaired,
-  # or the result is not certified. These five cases are repaired.
+  # The restart schedule can already recover the correct set. Require the
+  # complement check either way. test-completeness-nonsym.R separately feeds
+  # an incorrect set to the probe and requires the repair.
   for (id in c(2692L, 2783L, 4543L, 7072L, 13198L)) {
     rec <- oracle_run_case(id)
     expect_true(isTRUE(rec$certified) && isTRUE(rec$set_ok),
-                label = sprintf("case %d [%s] repaired and certified", id, rec$describe))
-    expect_identical(rec$completeness, "repaired")
+                label = sprintf("case %d [%s] correct and certified", id, rec$describe))
+    expect_length(rec$hard, 0L)
+    expect_lte(rec$true_backward, rec$tol)
+    expect_true(rec$completeness %in% c("probed", "repaired"))
   }
 })
 
