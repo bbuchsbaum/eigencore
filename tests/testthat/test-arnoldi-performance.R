@@ -34,6 +34,29 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
   }
 })
 
+test_that("the last Arnoldi restart returns estimates from the retained factorization", {
+  set.seed(622)
+  n <- 211L
+  A <- matrix(rnorm(n * n), n) / sqrt(n)
+  start <- rnorm(n)
+  for (budget in 11:13) {
+    cycle <- eigencore:::native_krylov_schur(
+      A, start, k = 4L, m = 10L, target = largest_magnitude(), tol = 1e-13,
+      maxit = budget, subspace_limit = 40L
+    )
+    expect_false(cycle$converged)
+    expect_equal(cycle$krylov_schur_restarts, budget)
+    expect_identical(cycle$subspace_growths, as.integer(budget > 12L))
+    expect_identical(cycle$max_subspace, if (budget > 12L) 20L else 10L)
+    p <- cycle$iterations
+    eig <- eigen(cycle$H[seq_len(p), , drop = FALSE], symmetric = FALSE)
+    X <- cycle$V[, seq_len(p), drop = FALSE] %*% eig$vectors
+    err <- A %*% X - sweep(X, 2L, eig$values, "*")
+    expected <- sqrt(colSums(Mod(err)^2) / colSums(Mod(X)^2))
+    expect_equal(sort(cycle$residual_estimates), sort(expected), tolerance = 1e-10)
+  }
+})
+
 test_that("the complement search respects imaginary ties and explicit widths", {
   controls <- eigencore:::nonsym_completeness_controls
   old <- options(eigencore.nonsym_probe_subspace = NULL)

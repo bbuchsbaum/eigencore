@@ -854,7 +854,10 @@ static SEXP native_krylov_schur_impl(void* impl,
     //    edge, where the fixed ARPACK-size subspace stalls), double the
     //    subspace up to m_limit. The kept decomposition A V_p = V_{p+1} S_p
     //    carries over unchanged; only the workspace is enlarged.
-    if (m < m_limit && restarts_at_size >= kKrylovSchurGrowAfter) {
+    // Do not replace the final Schur values and residual estimates with
+    // uninitialized work arrays when no expansion remains.
+    if (iter + 1 < max_iterations && m < m_limit &&
+        restarts_at_size >= kKrylovSchurGrowAfter) {
       const int m_new = std::min(m_limit, 2 * m);
       const int lds_new = m_new + 1;
       double* V_new = reinterpret_cast<double*>(

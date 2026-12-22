@@ -60,6 +60,9 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * Short scalar Lanczos and Golub-Kahan recurrences now subtract projections
   in a fixed order. On Apple silicon, the alignment of the workspace could
   previously change the last few digits between runs with the same seed.
+* Krylov–Schur keeps its final residual estimates when the restart budget
+  ends on a scheduled basis expansion. Previously the unused expansion
+  could overwrite the estimates with uninitialized workspace.
 
 ## Sparse eigenproblems
 
