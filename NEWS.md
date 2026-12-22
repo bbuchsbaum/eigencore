@@ -53,6 +53,9 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   basis storage is capped at 32 MiB. The solver reuses matrix products
   between checks, then reapplies the original matrix to the final vectors.
   Independent directions help recover missing copies of repeated roots.
+* Short scalar Lanczos and Golub-Kahan recurrences now subtract projections
+  in a fixed order. On Apple silicon, the alignment of the workspace could
+  previously change the last few digits between runs with the same seed.
 
 ## Sparse eigenproblems
 

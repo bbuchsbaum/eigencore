@@ -97,6 +97,20 @@ inline void project(int n, int cols, const double* V, const double* x, double* o
   F77_CALL(dgemv)(&trans, &n, &cols, &one, V, &n, x, &inc, &zero, out, &inc FCONE);
 }
 
+// For a short scalar projection, Accelerate can change the summation
+// order of both GEMV and single-column GEMM with the alignment of y.
+// Apply the precomputed coefficients in a fixed order in both recurrences.
+inline bool subtract_short(int n, int cols, const double* V,
+                           const double* coeff, double* y) {
+  if (n > 1024) return false;
+  for (int j = 0; j < cols; ++j) {
+    const double* v = V + static_cast<int64_t>(j) * n;
+    const double c = coeff[j];
+    for (int i = 0; i < n; ++i) y[i] -= v[i] * c;
+  }
+  return true;
+}
+
 // y += alpha V x. Update each slice of y with eight columns per pass.
 inline void add(int n, int cols, double alpha, const double* V,
                 const double* x, double* y) {
