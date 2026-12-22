@@ -925,10 +925,15 @@ solve_interval_sparse <- function(problem, plan) {
     empty_certificate(tol, note = "certification disabled by caller")
   }
   repaired <- FALSE
+  # Across slices, aim for the caller's tolerance even when the general
+  # orthogonality check accepts a loss up to sqrt(machine epsilon).
+  merge_tol <- max(tol, 64 * .Machine$double.eps)
   if (certify && length(values) == m && nrow(slices) > 1L &&
-      identical(cert$orthogonality_passed, FALSE) && all(cert$converged)) {
+      (isFALSE(cert$orthogonality_passed) ||
+       isTRUE(cert$max_orthogonality_loss >= merge_tol)) && all(cert$converged)) {
     rr <- interval_repair_orthogonality(problem, X, tol)
-    if (!is.null(rr)) {
+    if (!is.null(rr) && (isFALSE(cert$orthogonality_passed) ||
+        rr$certificate$max_orthogonality_loss < cert$max_orthogonality_loss)) {
       X <- rr$vectors
       values <- rr$values
       cert <- rr$certificate

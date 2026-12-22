@@ -92,34 +92,20 @@ static const double kDgksEta = 0.7071067811865475;
 static int trl_orthogonalise(const double* V_locked, int n_locked,
                              const double* V_active, int m_active,
                              double* z, double* tmp, int n,
-                             int max_passes = 2) {
+                             int max_passes = 2, double* scratch = nullptr) {
   if (n_locked <= 0 && m_active <= 0) {
     return 0;
   }
-  const char trans_T = 'T';
-  const char trans_N = 'N';
-  const double one = 1.0;
-  const double zero = 0.0;
-  const double minus_one = -1.0;
-  int incx = 1;
   int passes_done = 0;
   double pre_norm = trl_norm2(z, n);
   for (int pass = 0; pass < max_passes; ++pass) {
     if (n_locked > 0) {
-      F77_CALL(dgemv)(&trans_T, &n, &n_locked, &one,
-                      V_locked, &n, z, &incx,
-                      &zero, tmp, &incx FCONE);
-      F77_CALL(dgemv)(&trans_N, &n, &n_locked, &minus_one,
-                      V_locked, &n, tmp, &incx,
-                      &one, z, &incx FCONE);
+      krylov::subtract_projection(n, n_locked, V_locked, z, tmp, scratch,
+                                  krylov::projection_width(n, n_locked));
     }
     if (m_active > 0) {
-      F77_CALL(dgemv)(&trans_T, &n, &m_active, &one,
-                      V_active, &n, z, &incx,
-                      &zero, tmp, &incx FCONE);
-      F77_CALL(dgemv)(&trans_N, &n, &m_active, &minus_one,
-                      V_active, &n, tmp, &incx,
-                      &one, z, &incx FCONE);
+      krylov::subtract_projection(n, m_active, V_active, z, tmp, scratch,
+                                  krylov::projection_width(n, m_active));
     }
     ++passes_done;
     if (pass + 1 >= max_passes) {
@@ -135,6 +121,10 @@ static int trl_orthogonalise(const double* V_locked, int n_locked,
 }
 
 static double trl_norm2(const double* x, int n) {
+  if (n >= 512 && krylov::products() == krylov::Products::reference) {
+    const double ss = krylov::dot(n, x, x);
+    if (ss >= 1e-280 && ss <= 1e280) return std::sqrt(ss);
+  }
   return ec_norm2(x, n);
 }
 
@@ -343,12 +333,7 @@ static int vector_is_independent_from_locked(const double* V_locked,
     return 1;
   }
   std::vector<double> dots(static_cast<size_t>(n_locked), 0.0);
-  const char trans_T = 'T';
-  const double one = 1.0;
-  const double zero = 0.0;
-  int inc = 1;
-  F77_CALL(dgemv)(&trans_T, &n, &n_locked, &one, V_locked, &n, v, &inc,
-                  &zero, dots.data(), &inc FCONE);
+  krylov::project(n, n_locked, V_locked, v, dots.data());
   for (int col = 0; col < n_locked; ++col) {
     const double locked_norm =
       trl_norm2(V_locked + static_cast<int64_t>(col) * n, n);
@@ -374,8 +359,10 @@ static int block_accept_work_vector(const double* V_locked, int n_locked,
   if (*m_active >= m_max) {
     return 0;
   }
-  const int passes_done =
-    trl_orthogonalise(V_locked, n_locked, V_active, *m_active, z, tmp, n, 2);
+  double* next = V_active + static_cast<int64_t>(*m_active) * n;
+  const int passes_done = trl_orthogonalise(
+    V_locked, n_locked, V_active, *m_active, z, tmp, n, 2,
+    z == next ? nullptr : next);
   if (ortho_passes != nullptr) {
     *ortho_passes += passes_done;
   }
@@ -387,9 +374,8 @@ static int block_accept_work_vector(const double* V_locked, int n_locked,
     return 0;
   }
   const double inv_nz = 1.0 / nz;
-  double* dst = V_active + static_cast<int64_t>(*m_active) * n;
   for (int row = 0; row < n; ++row) {
-    dst[row] = z[row] * inv_nz;
+    next[row] = z[row] * inv_nz;
   }
   ++(*m_active);
   return 1;
@@ -398,7 +384,7 @@ static int block_accept_work_vector(const double* V_locked, int n_locked,
 // Reorthogonalisation kernels (C36/C43/P26): C (k x b, ld ldc) = V^T W and
 // W -= V C for an n x k basis V and an n x b block W (both ld n). With
 // eigencore_reorth_threads() <= 1 (one thread, or a threaded BLAS that does
-// the work itself) they are single BLAS dgemm calls. Otherwise BLAS runs on
+// the work itself), use BLAS or the scalar kernels. Otherwise BLAS runs on
 // one thread (switched by this call, configured, or a serial BLAS) and the
 // rows are cut into fixed slabs of kReorthSlabRows: each slab is one
 // single-threaded BLAS dgemm (the same vectorised kernels as the serial
@@ -420,6 +406,10 @@ static void reorth_gemm_tn(int n, int k, int b, const double* V,
   const double one = 1.0;
   const double zero = 0.0;
   const int threads = eigencore_reorth_threads();
+  if (b == 1 && n > kReorthSlabRows && threads <= 1 && krylov::use_local_vectors(n)) {
+    krylov::project(n, k, V, W, C);
+    return;
+  }
   if (threads <= 1 || n <= kReorthSlabRows) {
     F77_CALL(dgemm)(&trans_T, &trans_N, &k, &b, &n, &one, V, &n, W, &n,
                     &zero, C, &ldc FCONE FCONE);
@@ -476,6 +466,10 @@ static void reorth_gemm_nn_minus(int n, int k, int b, const double* V,
   const double one = 1.0;
   const double minus_one = -1.0;
   const int threads = eigencore_reorth_threads();
+  if (b == 1 && n > kReorthSlabRows && threads <= 1 && krylov::use_local_vectors(n)) {
+    krylov::add(n, k, -1.0, V, C, W);
+    return;
+  }
   if (threads <= 1 || n <= kReorthSlabRows) {
     F77_CALL(dgemm)(&trans_N, &trans_N, &n, &b, &k, &minus_one, V, &n,
                     C, &ldc, &one, W, &n FCONE FCONE);
@@ -775,15 +769,8 @@ static void projection_update_self_block(double* T_proj, int ldt,
     }
     return;
   }
-  const char trans_T = 'T';
-  const char trans_N = 'N';
-  const double one = 1.0;
-  const double zero = 0.0;
-  F77_CALL(dgemm)(&trans_T, &trans_N, &cols, &cols, &n,
-                  &one,
-                  V_active + static_cast<int64_t>(start) * n, &n,
-                  AV_active + static_cast<int64_t>(start) * n, &n,
-                  &zero, scratch, &cols FCONE FCONE);
+  const int64_t offset = static_cast<int64_t>(start) * n;
+  krylov::gram(n, cols, cols, V_active + offset, AV_active + offset, scratch);
   symmetrize_packed_square(scratch, cols);
   for (int col = 0; col < cols; ++col) {
     for (int row = 0; row < cols; ++row) {
@@ -825,15 +812,8 @@ static void projection_update_appended_block(double* T_proj, int ldt,
       }
     }
   } else {
-    const char trans_T = 'T';
-    const char trans_N = 'N';
-    const double one = 1.0;
-    const double zero = 0.0;
-    F77_CALL(dgemm)(&trans_T, &trans_N, &old_cols, &new_cols, &n,
-                    &one,
-                    V_active, &n,
-                    AV_active + static_cast<int64_t>(new_start) * n, &n,
-                    &zero, scratch, &old_cols FCONE FCONE);
+    krylov::gram(n, old_cols, new_cols, V_active,
+                 AV_active + static_cast<int64_t>(new_start) * n, scratch);
     for (int col = 0; col < new_cols; ++col) {
       const int abs_col = new_start + col;
       for (int row = 0; row < old_cols; ++row) {
@@ -2498,9 +2478,6 @@ static int native_block_thick_restart_lanczos_run(
   // the caller's estimate when available, raised by every Rayleigh quotient.
   double norm_scale = (R_FINITE(norm_a) && norm_a > 0.0) ? norm_a : 0.0;
 
-  const char trans_N = 'N';
-  const double one = 1.0;
-  const double zero = 0.0;
   int selected_count_final = 0;
   int restart_idx = 0;
   bool have_last_rr = false;
@@ -2631,9 +2608,12 @@ static int native_block_thick_restart_lanczos_run(
     stages->selected_vector_copy += native_timer_elapsed(timer);
 
     timer = native_timer_now();
-    combine_basis_columns(buf.V_active, n, m_active,
-                          buf.S_selected, m_active,
-                          selected_count, buf.B_v);
+    if (n >= 128 && krylov::products() == krylov::Products::reference) {
+      krylov::combine(n, m_active, selected_count, buf.V_active, buf.S_selected, buf.B_v);
+    } else {
+      combine_basis_columns(buf.V_active, n, m_active,
+                            buf.S_selected, m_active, selected_count, buf.B_v);
+    }
     {
       const double elapsed = native_timer_elapsed(timer);
       stages->ritz_residual += elapsed;
@@ -2660,9 +2640,7 @@ static int native_block_thick_restart_lanczos_run(
         *certification_operator_columns_out += selected_count;
       }
     } else {
-      F77_CALL(dgemm)(&trans_N, &trans_N, &n, &selected_count, &m_active,
-                      &one, buf.AV_active, &n, buf.S_selected, &m_active,
-                      &zero, buf.B_av, &n FCONE FCONE);
+      krylov::combine(n, m_active, selected_count, buf.AV_active, buf.S_selected, buf.B_av);
     }
     {
       const double elapsed = native_timer_elapsed(timer);
