@@ -3262,6 +3262,32 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
     if (nonzero < 0 || nonzero > m) {
       error("inconsistent CSC column occupancy");
     }
+    // With at most half the rows stored, Cauchy-Schwarz bounds the
+    // centering correction by half the raw sum of squares. Shifting by
+    // the first entry would instead subtract two potentially huge
+    // contributions from implicit zeros, and can even give Inf - Inf.
+    if (nonzero <= m / 2) {
+      for (int pos = begin; pos < end; ++pos) {
+        const long double value = values[pos];
+        sum += value;
+        sum_squares += value * value;
+      }
+      const long double mean = m ? sum / m : 0.0L;
+      long double ss = sum_squares - mean * sum;
+      if (!std::isfinite(sum_squares) && std::isfinite(mean)) {
+        // Centering can bring a raw sum of squares back into range.
+        ss = static_cast<long double>(m - nonzero) * mean * mean;
+        for (int pos = begin; pos < end; ++pos) {
+          const long double delta = values[pos] - mean;
+          ss += delta * delta;
+        }
+      }
+      sums[col] = static_cast<double>(sum);
+      squares[col] = static_cast<double>(sum_squares);
+      means[col] = static_cast<double>(mean);
+      centered[col] = static_cast<double>(ss);
+      continue;
+    }
     const long double shift = nonzero ?
       static_cast<long double>(values[begin]) : 0.0L;
     long double shifted_sum =

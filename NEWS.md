@@ -119,6 +119,10 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * The certificate now handles norms whose squares underflow or overflow.
   An overflowing sum in the error denominator could previously report zero
   backward error for an inaccurate eigenpair.
+* When at least half of a sparse column consists of implicit zeros,
+  eigencore now centers it using the raw moments. Subtracting the first
+  stored entry from every implicit zero could lose precision or give a
+  non-finite centered sum of squares even when the result fit in range.
 
 ## Completeness repair accuracy
 

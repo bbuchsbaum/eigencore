@@ -293,6 +293,24 @@ test_that("sparse centering uses native low-rank correction without densifying",
   expect_true(check_adjoint(op, seed = 37)$passed)
 })
 
+test_that("implicit zeros keep sparse column means and centered sums in range", {
+  m <- 100003L
+  x <- c(1.1, 3.5, -6.9, 1e153)
+  A <- Matrix::sparseMatrix(i = seq_along(x), j = seq_along(x),
+                            x = x, dims = c(m, 5L))
+  moments <- eigencore:::csc_column_moments(A)
+  expected <- x^2 * (1 - 1 / m)
+  expect_equal(moments$mean[1:4] / (x / m), rep(1, 4), tolerance = 1e-14)
+  expect_equal(moments$centered_sum_squares[1:4] / expected, rep(1, 4),
+               tolerance = 1e-14)
+  expect_equal(moments$mean[5], 0)
+  expect_equal(moments$centered_sum_squares[5], 0)
+  # Half occupancy. The raw square exceeds DBL_MAX, the centered sum fits.
+  B <- Matrix::sparseMatrix(i = 1L, j = 1L, x = 1.6e154, dims = c(2L, 1L))
+  half <- eigencore:::csc_column_moments(B)
+  expect_equal(half$centered_sum_squares / 1.28e308, 1, tolerance = 1e-14)
+})
+
 test_that("centered and column-scaled CSC operators fuse without densifying", {
   dense <- matrix(c(
     4, 0, -2, 0, 1, 0, 3, 0,
