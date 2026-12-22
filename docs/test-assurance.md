@@ -1,5 +1,8 @@
 # eigencore test assurance
 
+For 2.0.0, see the [integration record](plans/2.0.0-integration.md) for
+the measured revision, current oracle counts, platform checks and open risks.
+
 Two complementary checks of the package after the 2026-10 review refactors:
 
 1. [Oracle-based differential sweep](#oracle-based-differential-sweep): "certified implies correct" against independent references across the input space.
@@ -311,9 +314,17 @@ valgrind 3.22.
 
 ### How to reproduce
 
-ASan + UBSan (R itself stays uninstrumented; only the package is compiled
-with the sanitizers through the `src/Makevars` hooks, which `make` reads from
-the environment, and the ASan runtime is preloaded):
+For current Ubuntu builds, follow the [sanitizer workflow](../.github/workflows/sanitizers.yaml).
+It instruments the package through `src/Makevars`. It also uses `patchelf`
+to load libasan first in a temporary copy of R. The parent and child R
+sessions use that copy. The installed R and other programs on the system
+are unchanged. Check the R home, installed package path and both runtime
+libraries before interpreting the results.
+
+The following commands reproduce the earlier Linux setup. Use a disposable
+shell. On Ubuntu 26.04, exporting `LD_PRELOAD` this way can produce leak
+reports from `uname` and `sed` and a crash at shutdown even for a base R
+calculation. Use the private R setup above on that system.
 
 ```sh
 R CMD build --no-build-vignettes --no-manual .
@@ -336,17 +347,18 @@ Rscript inst/validation/native-entry-points.R
   `std::bad_alloc` while a tracked C++ object is alive. An allocation of
   2^60 doubles could abort the process under Apple's ASan even with
   `allocator_may_return_null=1`.
-- `detect_leaks=1` is usable: R does not leak at exit, so LeakSanitizer
-  reports are actionable (verified with a deliberately leaking `.so`). The
-  only report in a full run is one byte leaked by `sed`, which the R
-  front-end shell script runs under the same `LD_PRELOAD`.
+- With `detect_leaks=1`, a deliberately leaking `.so` triggered LeakSanitizer.
+  The earlier Debian run reported one byte leaked by `sed`, which the R
+  front-end shell script ran under the same `LD_PRELOAD`.
 - `EIGENCORE_TEST_THREADS=<n>` (read by
   `tests/testthat/helper-native-assurance.R`) runs the whole suite with
   `options(eigencore.threads = n)`.
 - The RSS-based C10 leak test is skipped under ASan (its quarantine keeps
   freed blocks resident by design; LeakSanitizer covers the same question).
-- CI: `.github/workflows/sanitizers.yaml` (manual + weekly) does exactly this
-  on `ubuntu-latest` with 1 and 4 threads and a LeakSanitizer job.
+- The manual and weekly jobs on `ubuntu-latest` run with one and four
+  threads. A third job enables leak detection with two threads. All three
+  check the native scripts and the full suite, including exit status and
+  sanitizer diagnostics in the combined log.
 
 valgrind memcheck (plain `-O2 -g` build):
 

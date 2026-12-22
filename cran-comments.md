@@ -1,32 +1,49 @@
-# cran-comments
+# eigencore 2.0.0 (draft, 22 December 2026)
 
 ## Release summary
 
-This is a major update from 1.3.0 to 2.0.0.
+The current CRAN release is 1.0.4. Version 2.0.0 changes the meaning of
+a passing certificate and the format of saved plans.
 
-* `certificate$passed` is now strict: it is `TRUE` only when residuals are
-  certified and the returned set was verified to be the requested one.
+* By default `certificate$passed` requires both the residual and target
+  checks to pass. The reported target check distinguishes a count from a
+  numerical probe, which can still miss a wanted eigenvalue.
 * Backward errors use the standard 2-norm definition.
-* Persisted plans from 1.x must be re-planned; they fail with a typed error,
-  not a crash.
+* Users must recreate plans, restart states and PSD factors saved by 1.x.
+  Reuse raises an `identity_format_changed` error.
 
-These behaviour changes are why the major version is bumped. New features:
-eigenvalue counting, interval targets, complex Hermitian iterative routes,
-and faster single- and multi-threaded kernels.
+The release adds eigenvalue counting, interval targets and complex
+Hermitian solvers. It also speeds up sparse and dense eigenproblems.
 
-## Test environments
+## Local R CMD check results
 
-* local: Ubuntu 24.04, R 4.3.3, `R CMD check --as-cran --no-manual`
-* GitHub Actions: macOS R-release, Windows R-release, and Ubuntu R-devel,
-  R-release and R-oldrel
+All six runs used the source archive from `d06d7df` and `--as-cran`.
+The Linux containers used `--no-manual`.
 
-## R CMD check results
+| System | R | Compiler | Errors | Warnings | Notes |
+|---|---|---|---:|---:|---:|
+| macOS 27.2 arm64, reference BLAS | 4.6.2 | Apple Clang 21 | 0 | 0 | 0 |
+| macOS 27.2 arm64, reference BLAS | R-devel r91136 | Apple Clang 21 | 0 | 0 | 0 |
+| macOS 27.2 arm64, OpenBLAS | 4.5.1 | GCC 16.2 | 0 | 0 | 1 |
+| macOS 27.2 arm64, OpenBLAS | 4.5.1 | Apple Clang 21 | 0 | 1 | 0 |
+| Ubuntu 26.04 arm64 | 4.6.2 | GCC 15.2 | 0 | 0 | 1 |
+| Fedora 44 x86_64, emulated | R-devel r90539 | GCC 16.2 | 0 | 0 | 0 |
 
-0 errors | 0 warnings | 1 note
+On R 4.5.1, the GCC check could not reach the external time services.
+An independent check found no future timestamps in the 367 archive
+entries. Apple Clang warned about `-Wfixed-enum-extension` in the
+installed R header `R_ext/Boolean.h`. Ubuntu reported the flags
+`-Wdate-time`, `-Werror=format-security` and `-Wformat` from R's build.
 
-* installed package size: the compiled solver kernels (libs) are about
-  7 MB on Linux.
+On this Mac, base R 4.5.1 and 4.6.2 configured with Accelerate crash in
+a complex Hermitian `eigen()` before loading eigencore. The full suites
+passed with reference BLAS and OpenBLAS. Accelerate tests covered real
+input matrices. An additional run on emulated x86_64 with oneMKL 2026.3.0
+passed the full suite and repeatability tests with `MKL_CBWR=AUTO`.
 
-## Downstream dependencies
+## Reverse dependencies
 
-None: no reverse dependencies are affected by this release.
+We tested genpca 0.2.2 against the CRAN 1.0.4 release and this candidate.
+The per-test counts matched, with 1,620 passing assertions, one skip,
+66 warnings and no errors or failures in each run. Both genpca checks
+reported the same warning in R's header on macOS.
