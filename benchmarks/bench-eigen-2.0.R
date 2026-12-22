@@ -697,8 +697,9 @@ run_suite <- function() {
     # Give RSpectra additional subspace widths on the three optimization
     # families. Compare nonsymmetric solves at a tighter tolerance too,
     # since a converged Ritz set can miss the leading pair.
+    # Draw 18 compares all four subspace widths at each rank from 6 to 12.
     extended <- settings == "extended" && id != "stress" &&
-      (z$general || z$k == 1L || z$k >= 12L)
+      (z$general || z$k == 1L || z$k >= 12L || sample_id == 18L)
     if (extended && "RSpectra" %in% engines) {
       methods <- c(methods, "RSpectra.narrow", "RSpectra.mid")
     }
