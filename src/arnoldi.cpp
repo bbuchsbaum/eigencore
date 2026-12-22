@@ -1183,8 +1183,8 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
   const int n = A->n;
   if (cols != 1 || ldx < n || ldy < n) return -1;
   const int64_t entries = static_cast<int64_t>(n) * n;
-  if (!A->transposed && n >= 384 && entries <= (16 * 1024 * 1024) / sizeof(double)
-      && ++A->calls == 41) {
+  constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
+  if (!A->transposed && n >= 384 && entries <= max_entries && ++A->calls == 41) {
     double* rows = reinterpret_cast<double*>(R_alloc(entries, sizeof(double)));
     const int tile = 32;
     for (int i = 0; i < n; i += tile) {
