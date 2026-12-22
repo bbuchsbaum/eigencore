@@ -25,6 +25,31 @@ test_that("automatic scalar Lanczos respects explicit controls and extra sparse 
   expect_null(near$controls$adaptive_sparse)
 })
 
+test_that("dense scalar panels handle a short last panel on a known spectrum", {
+  n <- 1411L
+  set.seed(4721)
+  u <- rnorm(n)
+  u <- u / sqrt(sum(u^2))
+  # A Householder similarity gives the leading direction independently
+  # of Lanczos, even when the last panel is incomplete.
+  v <- -2 * u[1] * u
+  v[1] <- v[1] + 1
+  for (top in c(1e4, 3.1)) {
+    d <- c(top, seq(-3, 3, length.out = n - 1L))
+    A <- diag(d) - 2 * (tcrossprod(d * u, u) + tcrossprod(u, d * u)) +
+      (4 * sum(d * u^2)) * tcrossprod(u)
+    A <- (A + t(A)) / 2
+    fit <- eig_partial(A, 1L, largest(), seed = 319L, allow_dense_fallback = "never")
+    expect_true(fit$certificate$passed)
+    expect_equal(fit$values, top, tolerance = 1e-11)
+    expect_gt(abs(sum(v * fit$vectors)), 1 - 1e-9)
+    expect_lt(sqrt(sum((A %*% fit$vectors - top * fit$vectors)^2)) / top, 3e-8)
+    expect_lte(fit$operator_bytes_allocated, 24 * 2^20)
+    expect_equal(fit$operator_allocations, as.numeric(fit$operator_bytes_allocated > 0))
+    if (top == 1e4) expect_equal(fit$operator_bytes_allocated, 0)
+  }
+})
+
 test_that("automatic high-rank restarts recover the requested sparse window", {
   set.seed(5361)
   n <- 761L

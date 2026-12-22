@@ -1,7 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <vector>
 #include "eigencore_common.h"
 #include <R.h>
@@ -3307,6 +3310,46 @@ static bool dense_exactly_symmetric(const double* A, int n) {
   return true;
 }
 
+// The two GEMVs of a panel read the same upper trapezoid. On arm64
+// macOS that trapezoid can fit in cache while the strided original
+// spans too many pages. Pack once after the first short-window check,
+// and only when the buffer will occupy at most 24 MiB. The original
+// matrix is still used for blocks, general products and certification.
+struct DenseSymmetricOperator {
+  DenseColumnMajorOperator dense;
+  std::unique_ptr<double[]> panels;
+  int calls_until_pack;
+
+  static constexpr int panel = 256;
+
+  void prepare(int n, EigencoreWorkspace* workspace) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (calls_until_pack == 0 || --calls_until_pack != 0 || !workspace) return;
+    // A full panel uses (j + panel) rows. The final partial panel
+    // can require up to seven padding rows per column.
+    const int64_t count = static_cast<int64_t>(n) * (n + 16LL + panel) / 2;
+    if (count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(double))) return;
+    panels.reset(new (std::nothrow) double[static_cast<size_t>(count)]);
+    if (!panels) return;
+    ++workspace->allocation_count;
+    workspace->bytes_allocated += count * sizeof(double);
+    double* dst = panels.get();
+    for (int j = 0; j < n; j += panel) {
+      const int width = std::min(panel, n - j);
+      const int height = j + width;
+      const int ld = (height + 7) & ~7;
+      for (int col = 0; col < width; ++col) {
+        std::copy_n(dense.values + static_cast<int64_t>(j + col) * n, height, dst);
+        dst += ld;
+      }
+    }
+#else
+    (void)n;
+    (void)workspace;
+#endif
+  }
+};
+
 // Scalar products can read either triangle of an exactly symmetric matrix.
 // Keep the general multiply for blocks and nonstandard layouts.
 static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
@@ -3314,10 +3357,11 @@ static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
                                  int64_t ldx, double alpha, double beta,
                                  double* Y, int64_t ldy,
                                  EigencoreWorkspace* workspace) {
-  DenseColumnMajorOperator* dense = static_cast<DenseColumnMajorOperator*>(impl);
+  auto* symmetric = static_cast<DenseSymmetricOperator*>(impl);
+  DenseColumnMajorOperator* dense = &symmetric->dense;
   if (block_cols != 1 || dense->rows != dense->cols || ldx < dense->rows ||
       ldy < dense->rows || !eigencore_int_indexable(dense->rows)) {
-    return eigencore_dense_apply(impl, op, block_cols, X, ldx, alpha, beta, Y,
+    return eigencore_dense_apply(dense, op, block_cols, X, ldx, alpha, beta, Y,
                                  ldy, workspace);
   }
   const int n = static_cast<int>(dense->rows);
@@ -3335,17 +3379,21 @@ static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
   }
   // One transposed product covers the entire top of this panel, including
   // its diagonal square. Reuse the off-diagonal part for the earlier rows
-  // while it is still in cache, without packing or copying the matrix.
+  // while it is still in cache.
   const double one = 1.0;
-  const int panel = 256;
+  const int panel = DenseSymmetricOperator::panel;
+  symmetric->prepare(n, workspace);
+  const double* cached = symmetric->panels.get();
   for (int j = 0; j < n; j += panel) {
     const int count = n - j < panel ? n - j : panel;
     const int height = j + count;
-    const double* P = dense->values + static_cast<int64_t>(j) * n;
-    F77_CALL(dgemv)(&trans, &height, &count, &alpha, P, &n, X, &inc,
+    const int ld = cached ? (height + 7) & ~7 : n;
+    const double* P = cached ? cached : dense->values + static_cast<int64_t>(j) * n;
+    if (cached) cached += ld * count;
+    F77_CALL(dgemv)(&trans, &height, &count, &alpha, P, &ld, X, &inc,
                     &beta, Y + j, &inc FCONE);
     if (j > 0) {
-      F77_CALL(dgemv)(&no_trans, &j, &count, &alpha, P, &n, X + j, &inc,
+      F77_CALL(dgemv)(&no_trans, &j, &count, &alpha, P, &ld, X + j, &inc,
                       &one, Y, &inc FCONE);
     }
   }
@@ -3402,8 +3450,10 @@ extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(
       spread.center = REAL(spread_)[0];
       spread.norm = REAL(spread_)[1];
     }
+    const bool leading = k == 1 && block_size == 1 && check_stride > 0;
+    DenseSymmetricOperator symmetric{impl, nullptr, leading ? 12 : 0};
     return block_thick_restart_lanczos_impl(
-      &impl, dense_symmetric_apply, n, 0, k, m_max, block_size, target_kind,
+      &symmetric, dense_symmetric_apply, n, 0, k, m_max, block_size, target_kind,
       tol, max_restarts, norm_a, REAL(start_), check_stride, false, spread);
   }
   return block_thick_restart_lanczos_impl(

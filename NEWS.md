@@ -44,6 +44,10 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   single-vector searches can expand to 96 columns and check early for
   convergence. A separated leading value can be verified from the spread
   of the spectrum. Magnitude targets check both ends of the spectrum.
+  On Apple silicon, longer scalar searches can reuse up to 24 MiB of
+  packed matrix panels. The result reports this storage in
+  `operator_bytes_allocated`. Dense inertia checks use blocked column
+  sums to compute the matrix 1-norm.
 * For at least 12 requested eigenpairs on eligible symmetric sparse
   matrices, the Lanczos basis adapts as vectors converge. The additional
   basis storage is capped at 32 MiB. The solver reuses matrix products
