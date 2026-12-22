@@ -26,12 +26,12 @@ only <- strsplit(arg("cases", ""), ",", fixed = TRUE)[[1L]]
 sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended"))
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(0:8)))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(0:10)))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 save_inputs <- arg("save-inputs", "")
 load_inputs <- arg("load-inputs", "")
 if (nzchar(save_inputs) || nzchar(load_inputs)) {
-  stopifnot(profile == "focus", xor(nzchar(save_inputs), nzchar(load_inputs)))
+  stopifnot(profile %in% c("focus", "applications"), xor(nzchar(save_inputs), nzchar(load_inputs)))
   if (nzchar(save_inputs)) {
     if (!dir.create(save_inputs, showWarnings = FALSE))
       stop("--save-inputs requires a new directory.")
@@ -132,6 +132,15 @@ if (profile == "focus") {
     cases <- lapply(cases, function(x) {
       x$n <- (19L * x$n) %/% 16L + 7L
       if (x$family == "sparse_wide") x$d <- x$d + 3L
+      x
+    })
+  }
+  # Freeze new dimensions and independent draws for the final archive.
+  # Samples 7 and 8 were already measured on the preliminary build.
+  if (sample_id %in% 9:10) {
+    cases <- lapply(cases, function(x) {
+      x$n <- (9L * x$n) %/% 8L + 13L
+      if (x$family == "sparse_wide") x$d <- x$d + 2L
       x
     })
   }
@@ -418,6 +427,19 @@ solve_one <- function(z, engine) {
   if (endsWith(engine, ".wide")) opts$ncv <- min(nrow(A), max(64L, 4L * k + 16L))
   if (engine == "RSpectra.narrow") opts$ncv <- min(nrow(A), k + max(8L, ceiling(k/2)))
   if (engine == "RSpectra.mid") opts$ncv <- min(nrow(A), max(32L, 3L * k + 1L))
+  if (engine == "RSpectra.shift.224") opts$ncv <- 224L
+  if (engine %in% c("RSpectra.shift.36", "RSpectra.shift.48")) {
+    # A multiple root can defeat a scalar restart. Time the larger window
+    # and recovery of the originally requested subspace together.
+    extra <- if (engine == "RSpectra.shift.36") 36L else 48L
+    opts$ncv <- 4L * extra + 16L
+    fit <- RSpectra::eigs_sym(A, extra, which = "LM", sigma = solve_shift(z, engine),
+                              opts = opts)
+    j <- head(order_target(fit$values, z), k)
+    fit$values <- fit$values[j]
+    fit$vectors <- fit$vectors[, j, drop = FALSE]
+    return(fit)
+  }
   if (z$general) {
     # On the reversible walk the largest real values are also the
     # closest to a shift just above one. Include factorization time.
@@ -574,15 +596,26 @@ measure <- function(z, engine, seed, rep) {
 }
 
 read_case <- function(id, directory = load_inputs) {
-  file <- file.path(directory, paste0("draw-", sample_id, "-", id, ".rds"))
+  file <- file.path(directory, case_file(id))
   z <- readRDS(file)
   z$input_md5 <- unname(tools::md5sum(file))
   spec <- cases[[id]]
-  stopifnot(!is.na(z$input_md5), identical(z$id, id), z$n == spec$n,
-            identical(dim(z$A), c(spec$n, spec$n)), z$which == spec$which,
-            z$seed == 3718219L + 10000019L * sample_id + 71L * match(id, names(cases)),
+  index <- match(id, names(cases))
+  seed <- if (profile == "applications") 100L + index else
+    3718219L + 10000019L * sample_id + 71L * index
+  # is.finite() on implicit zeros would materialize a dense logical matrix.
+  entries <- if (inherits(z$A, "sparseMatrix")) z$A@x else z$A
+  stopifnot(!is.na(z$input_md5), identical(z$id, id), z$n > 0L,
+            profile == "applications" || z$n == spec$n,
+            identical(dim(z$A), c(z$n, z$n)), z$which == spec$which, z$seed == seed,
+            all(is.finite(entries)), all(is.finite(z$ref)), is.finite(z$normA), z$normA > 0,
             z$k == length(z$ref), z$k == spec$k || (z$general && z$k == spec$k + 1L))
   z
+}
+
+case_file <- function(id) {
+  if (profile == "applications") paste0("applications-", id, ".rds") else
+    paste0("draw-", sample_id, "-", id, ".rds")
 }
 
 run_suite <- function() {
@@ -590,7 +623,7 @@ run_suite <- function() {
     if (length(only) && !id %in% only) next
     # Form the inputs once across BLAS implementations. In particular,
     # rounding in crossprod() and QR can otherwise change the matrix.
-    input <- paste0("draw-", sample_id, "-", id, ".rds")
+    input <- case_file(id)
     if (nzchar(load_inputs)) {
       z <- read_case(id)
       cat("Loaded", input, z$input_md5, "\n")
@@ -630,6 +663,9 @@ run_suite <- function() {
     if ((id %in% c("path", "grid", "fem", "county_walk") || graph_case(id)) &&
         "RSpectra" %in% engines) {
       methods <- c(methods, "RSpectra.shift", "RSpectra.shift.wide")
+      if (extended && graph_case(id)) {
+        methods <- c(methods, "RSpectra.shift.224", "RSpectra.shift.36", "RSpectra.shift.48")
+      }
     }
     if (!length(methods)) next
     # Each method gets a warm-up on this exact input. Rotate order, use the

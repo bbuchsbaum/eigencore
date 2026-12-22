@@ -1,13 +1,14 @@
 #!/usr/bin/env Rscript
 # From the repository root, supply two installed 2.0 libraries, a frozen
-# focus directory, a new CSV, the sample number and an even repeat count.
+# input directory, a new CSV, a sample number or "applications", and an even repeat count.
 # Optional remaining arguments are case names. Only one worker solves at a time.
 setup_worker <- function(lib, script, sample_id, reps) {
   .libPaths(c(lib, .libPaths()))
   h <- new.env()
   h$commandArgs <- function(...) {
-    c("--profile=focus", "--engines=eigencore", "--sides=right",
-      paste0("--sample=", sample_id), paste0("--reps=", reps),
+    selection <- if (sample_id == "applications") "--profile=applications" else
+      c("--profile=focus", paste0("--sample=", sample_id))
+    c(selection, "--engines=eigencore", "--sides=right", paste0("--reps=", reps),
       paste0("--out=", tempfile()))
   }
   sys.source(script, envir = h)
@@ -33,7 +34,7 @@ main <- function(args) {
   stopifnot(length(args) >= 6L, !file.exists(args[4]))
   paths <- normalizePath(args[1:3], mustWork = TRUE)
   out <- args[4]
-  sample_id <- as.integer(args[5])
+  sample_id <- args[5]
   reps <- as.integer(args[6])
   stopifnot(paths[1] != paths[2], reps > 0L, reps %% 2L == 0L)
   script <- normalizePath("benchmarks/bench-eigen-2.0.R", mustWork = TRUE)

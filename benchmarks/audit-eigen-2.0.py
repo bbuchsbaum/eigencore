@@ -1,0 +1,152 @@
+"""Verify all panels from run-eigen-2.0.sh and export the per-problem results."""
+
+import argparse
+import csv
+import hashlib
+import runpy
+from functools import lru_cache
+from pathlib import Path
+
+
+summary = runpy.run_path(str(Path(__file__).with_name("summarize-eigen-2.0.py")))
+require = summary["require"]
+GENERAL = ("directed4", "directed6", "sparse_mod", "sparse_real", "dense_mod", "dense_real")
+DENSE = ("cov_small", "cov_mid", "cov_large", "indefinite", "lower", "decay")
+RANK = ("rank20", "rank24", "rank32", "rank40", "rank48", "rank60")
+FOCUS = GENERAL + DENSE + RANK
+APPS = ("county_walk", "KNexPCA", "KNex", "USCounties", "wrld_1deg")
+# Each entry fixes the saved sample, number of timed rounds and case order.
+PANELS = {
+    "main9": (9, 6, FOCUS),
+    "focus9": (9, 7, FOCUS),
+    "focus10": (10, 7, FOCUS),
+    "main10": (10, 6, FOCUS),
+    "both": (9, 5, GENERAL),
+    "applications": (0, 5, APPS),
+    "main-applications": (0, 6, APPS),
+    "walk-both": (0, 5, ("county_walk",)),
+    "higher": (6, 3, ("rank72", "rank84", "rank100")),
+    "stress": (0, 5, ("stress",)),
+    "openblas": (9, 3, FOCUS),
+    "reference": (9, 3, GENERAL[2:] + ("cov_small", "rank20", "rank32")),
+}
+
+
+@lru_cache(maxsize=None)
+def fingerprint(path):
+    # Match R's tools::md5sum on the bytes saved before either build ran.
+    digest = hashlib.md5()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def schedule(panel, case, extended):
+    if panel.startswith("main"):
+        return ["upstream", "eigencore"]
+    methods = ["eigencore", "RSpectra"]
+    general = case in GENERAL + ("county_walk", "stress")
+    if not general:
+        methods.append("PRIMME")
+    methods.append("RSpectra.wide")
+    if extended:
+        methods += ["RSpectra.narrow", "RSpectra.mid"]
+        if general:
+            methods += ["RSpectra.tight", "RSpectra.tight.wide"]
+    if case in ("USCounties", "wrld_1deg"):
+        methods += ["PRIMME.block", "PRIMME.block.shift"]
+    if case in ("USCounties", "wrld_1deg", "county_walk"):
+        methods += ["RSpectra.shift", "RSpectra.shift.wide"]
+        if case != "county_walk":
+            methods += ["RSpectra.shift.224", "RSpectra.shift.36", "RSpectra.shift.48"]
+    return methods
+
+
+def check_schedule(panel, rows, inputs, builds, versions, identities):
+    sample, reps, cases = PANELS[panel]
+    paired = panel.startswith("main")
+    extended = not paired and panel not in ("openblas", "reference", "stress")
+    sides = "both" if panel.endswith("both") else "right"
+    profile = "focus" if sample else "tuning" if panel == "stress" else "applications"
+    cursor = 0
+    for pos, case in enumerate(cases, 1):
+        methods = schedule(panel, case, extended)
+        if profile != "tuning":
+            prefix = f"draw-{sample}" if sample else "applications"
+            expected_hash = fingerprint(inputs / f"{prefix}-{case}.rds")
+        for rep in range(1, reps + 1):
+            offset = (rep + pos) % 2 if paired else rep % len(methods)
+            for i, name in enumerate(methods[offset:] + methods[:offset]):
+                label = f"{panel} {case} {name} round {rep}"
+                require(cursor < len(rows), f"Missing {label}")
+                r = rows[cursor]
+                cursor += 1
+                require((r["case"], r["engine"], int(r["rep"]), int(r["planned_reps"])) ==
+                        (case, name, rep, reps), f"Unexpected order or count at {label}")
+                require(r["profile"] == profile and int(r["sample_id"]) == sample and
+                        r["settings"] == ("extended" if extended else "standard") and
+                        r["sides_required"] == sides == r["sides_mode"], f"Wrong setup for {label}")
+                require(float(r["requested_tol"]) ==
+                        (1e-10 if name.startswith("RSpectra.tight") else 1e-8),
+                        f"Wrong tolerance for {label}")
+                package = name.split(".")[0]
+                require(versions.setdefault(package, r["version"]) == r["version"],
+                        f"Mixed package versions for {label}")
+                if paired:
+                    require(builds.setdefault(name, r["binary"]) == r["binary"] and
+                            (r["first"] == "TRUE") == (i == 0), f"Wrong build or order for {label}")
+                if profile != "tuning":
+                    require(r["input_md5"] == expected_hash, f"Wrong file for {label}")
+                problem = tuple(r[k] for k in ("matrix_seed", "n", "k", "target", "general",
+                                               "reference", "allowed_set_error"))
+                require(identities.setdefault((sample, case), problem) == problem,
+                        f"Problem changed across panels for {label}")
+    require(cursor == len(rows), f"Extra solves in {panel}")
+
+
+def verify_panel(panel, root, inputs, builds, versions, identities):
+    with (root / f"{panel}.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+        check_schedule(panel, rows, inputs, builds, versions, identities)
+        first = {r["case"]: r for r in rows}
+        for metric in ("elapsed_ms", "cpu_ms"):
+            stream.seek(0)
+            data, reps = summary["read_panel"](stream, metric, len(first))
+            recomputed = summary["compare"](data, reps)
+            table = root / f"{panel}-{metric}.csv"
+            with table.open(newline="") as saved:
+                actual = list(csv.DictReader(saved))
+            require(actual == [dict(metric=metric, **{k: "" if v is None else str(v)
+                                                     for k, v in x.items()}) for x in recomputed],
+                    f"Summary disagrees with trials in {table}")
+            if metric == "elapsed_ms":
+                for x in recomputed:
+                    r = first[x["case"]]
+                    if x["comparison"] == "best_PRIMME" and r["general"] == "TRUE":
+                        continue
+                    yield dict(panel=panel, n=r["n"], k=r["k"], target=r["target"], **x)
+    print(f"{panel}: {len(rows)} timed solves checked")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("results", type=Path)
+    parser.add_argument("inputs", type=Path)
+    parser.add_argument("--out", type=Path, help="New CSV summarizing all elapsed-time comparisons")
+    args = parser.parse_args()
+    builds, versions, identities = {}, {}, {}
+    rows = [row for panel in PANELS for row in verify_panel(
+        panel, args.results, args.inputs, builds, versions, identities)]
+    require(len(set(builds.values())) == 2, "Both builds use the same binary")
+    print("Packages", versions)
+    print("Paired binaries", builds)
+    if args.out:
+        with args.out.open("x", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    main()
