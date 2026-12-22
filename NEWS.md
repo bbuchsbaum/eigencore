@@ -50,17 +50,20 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   sums to compute the matrix 1-norm. On Apple silicon they also pad
   the Cholesky workspace to reduce cache contention between columns.
 * For at least six requested eigenpairs on eligible symmetric sparse
-  matrices, the Lanczos basis adapts as vectors converge. The additional
-  basis storage is capped at 32 MiB. The solver reuses matrix products
-  between checks, then reapplies the original matrix to the final vectors.
+  matrices, automatic Lanczos adapts the basis as vectors converge. It
+  respects the `eigencore.lanczos_sparse_row_nnz` threshold (64 by
+  default). Explicit `lanczos()` keeps a fixed limit. Additional basis
+  storage is capped at 32 MiB. The solver reuses matrix products between
+  checks, then reapplies the original matrix to the final vectors.
   Independent directions help recover missing copies of repeated roots.
 * On one thread, longer Arnoldi and adaptive Lanczos searches can group
   short sparse rows of equal length. The extra workspace is limited to
   16 MiB per native solve. Lanczos reports the allocation in
   `operator_bytes_allocated` and Arnoldi in `restart$native_workspace_bytes`.
 * Short scalar Lanczos and Golub-Kahan recurrences now subtract projections
-  in a fixed order. On Apple silicon, the alignment of the workspace could
-  previously change the last few digits between runs with the same seed.
+  in a fixed order, including in the reference Lanczos solver. On Apple
+  silicon, the alignment of the workspace could previously change the
+  last few digits between runs with the same seed.
 * Krylov–Schur keeps its final residual estimates when the restart budget
   ends on a scheduled basis expansion. Previously the unused expansion
   could overwrite the estimates with uninitialized workspace.

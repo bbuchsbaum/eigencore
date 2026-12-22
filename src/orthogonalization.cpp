@@ -8,6 +8,7 @@
 #include <R_ext/BLAS.h>
 #include <R_ext/Lapack.h>
 #include "eigencore_lapack_compat.h"
+#include "krylov_products.h"
 
 struct BasisWorkspace {
   int64_t rows;
@@ -482,6 +483,22 @@ extern "C" SEXP eigencore_diagonal_b_cholqr2(SEXP X_, SEXP diag_, SEXP unit_) {
   EIGENCORE_ENTRY_END
 }
 
+// The allocating and workspace paths implement the same two products.
+// For short single columns, use the same fixed-order update as the native
+// Lanczos recurrence so alignment of the output cannot change the basis.
+static void project_against_basis(int n, int p, int q_cols, int passes,
+                                  const double* Q, double* X, double* coeff) {
+  const char trans = 'T', notrans = 'N';
+  const double one = 1.0, zero = 0.0, minus_one = -1.0;
+  for (int pass = 0; pass < passes; ++pass) {
+    F77_CALL(dgemm)(&trans, &notrans, &q_cols, &p, &n, &one, Q, &n, X, &n,
+                    &zero, coeff, &q_cols FCONE FCONE);
+    if (p == 1 && krylov::subtract_short(n, q_cols, Q, coeff, X)) continue;
+    F77_CALL(dgemm)(&notrans, &notrans, &n, &p, &q_cols, &minus_one, Q, &n,
+                    coeff, &q_cols, &one, X, &n FCONE FCONE);
+  }
+}
+
 extern "C" SEXP eigencore_reorthogonalize_against(SEXP X_, SEXP Q_, SEXP passes_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isReal(X_) || !isReal(Q_) || !isInteger(passes_)) {
@@ -512,20 +529,7 @@ extern "C" SEXP eigencore_reorthogonalize_against(SEXP X_, SEXP Q_, SEXP passes_
   }
 
   SEXP coeff_ = PROTECT(allocMatrix(REALSXP, q_cols, p));
-  const char trans = 'T';
-  const char notrans = 'N';
-  const double one = 1.0;
-  const double zero = 0.0;
-  const double minus_one = -1.0;
-
-  for (int pass = 0; pass < passes; ++pass) {
-    F77_CALL(dgemm)(&trans, &notrans, &q_cols, &p, &n,
-                    &one, REAL(Q_), &n, REAL(out_), &n,
-                    &zero, REAL(coeff_), &q_cols FCONE FCONE);
-    F77_CALL(dgemm)(&notrans, &notrans, &n, &p, &q_cols,
-                    &minus_one, REAL(Q_), &n, REAL(coeff_), &q_cols,
-                    &one, REAL(out_), &n FCONE FCONE);
-  }
+  project_against_basis(n, p, q_cols, passes, REAL(Q_), REAL(out_), REAL(coeff_));
 
   UNPROTECT(2);
   return out_;
@@ -625,19 +629,7 @@ extern "C" SEXP eigencore_reorthogonalize_against_workspace(SEXP X_, SEXP Q_,
     return out_;
   }
 
-  const char trans = 'T';
-  const char notrans = 'N';
-  const double one = 1.0;
-  const double zero = 0.0;
-  const double minus_one = -1.0;
-  for (int pass = 0; pass < passes; ++pass) {
-    F77_CALL(dgemm)(&trans, &notrans, &q_cols, &p, &n,
-                    &one, REAL(Q_), &n, REAL(out_), &n,
-                    &zero, workspace->coeff, &q_cols FCONE FCONE);
-    F77_CALL(dgemm)(&notrans, &notrans, &n, &p, &q_cols,
-                    &minus_one, REAL(Q_), &n, workspace->coeff, &q_cols,
-                    &one, REAL(out_), &n FCONE FCONE);
-  }
+  project_against_basis(n, p, q_cols, passes, REAL(Q_), REAL(out_), workspace->coeff);
 
   UNPROTECT(1);
   return out_;
