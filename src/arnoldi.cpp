@@ -12,6 +12,7 @@
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
 #include "real_norm.h"
+#include "krylov_products.h"
 
 static Rcomplex complex_conj(Rcomplex z) {
   Rcomplex out;
@@ -56,12 +57,19 @@ static inline double arnoldi_norm2(int n, const double* x) {
   return F77_CALL(dnrm2)(&n, x, &inc);
 }
 
-// C40: the CGS2 products stay hand-blocked. Under OpenBLAS, dgemv tied them
-// single-threaded (orthogonalization stage 2.5-2.6 s vs 2.5-2.9 s at n = 20000)
-// and was slower and noisier with OpenBLAS threads (2.7-4.6 s vs 2.3-2.7 s),
-// since each product is a tall-skinny matrix-vector product (n x <= m).
+// Keep the blocked OpenBLAS path for tall, narrow panels. On Apple
+// platforms the shared kernels also dispatch for reference BLAS.
+static inline bool arnoldi_shared_products(int n) {
+#if defined(__APPLE__)
+  return n >= 128;
+#else
+  return krylov::use_local_vectors(n);
+#endif
+}
+
 static void arnoldi_gemv_t(int n, int cols, const double* __restrict__ V,
                            const double* __restrict__ w, double* __restrict__ out) {
+  if (arnoldi_shared_products(n)) return krylov::project(n, cols, V, w, out);
   int c = 0;
   for (; c + 4 <= cols; c += 4) {
     const double* __restrict__ v0 = V + static_cast<int64_t>(c) * n;
@@ -109,6 +117,7 @@ static void arnoldi_gemv_t(int n, int cols, const double* __restrict__ V,
 
 static void arnoldi_gemv_n_sub(int n, int cols, const double* __restrict__ V,
                                const double* __restrict__ h, double* __restrict__ w) {
+  if (arnoldi_shared_products(n)) return krylov::add(n, cols, -1.0, V, h, w);
   int c = 0;
   for (; c + 4 <= cols; c += 4) {
     const double* __restrict__ v0 = V + static_cast<int64_t>(c) * n;
@@ -381,17 +390,20 @@ static inline double arnoldi_target_key(const ArnoldiTarget& target, double re, 
 
 // order[0..count) = indices sorted from most to least wanted (stable).
 static void arnoldi_rank(const ArnoldiTarget& target, int count, const double* wr,
-                         const double* wi, int* order) {
+                         const double* wi, int* order, double* keys) {
   for (int i = 0; i < count; ++i) {
     order[i] = i;
+    // Nearest-set ranking searches all right eigenvalues. Do that once
+    // per Ritz value, even when insertion sort moves a long prefix.
+    keys[i] = arnoldi_target_key(target, wr[i], wi[i]);
   }
   // Insertion sort: count is the (small) Krylov dimension and this avoids
   // heap allocation inside .Call code that can longjmp.
   for (int i = 1; i < count; ++i) {
     const int idx = order[i];
-    const double key = arnoldi_target_key(target, wr[idx], wi[idx]);
+    const double key = keys[idx];
     int j = i - 1;
-    while (j >= 0 && arnoldi_target_key(target, wr[order[j]], wi[order[j]]) < key) {
+    while (j >= 0 && keys[order[j]] < key) {
       order[j + 1] = order[j];
       --j;
     }
@@ -509,13 +521,9 @@ static int arnoldi_count_converged(int check, const int* order, const double* wr
   return nconv;
 }
 
-// Adaptive subspace growth: restarts at one subspace size without the
-// wanted values converging before the subspace doubles (up to the caller's
-// limit). Well-separated spectra converge within a few restarts at the
-// ARPACK size and never grow; on a clustered wanted edge (random sparse
-// n = 20000, largest_magnitude k = 6) the fixed 20-column subspace needed
-// 400-1000 restarts (5000-17000 operator columns), the grown one 1500-3000.
-static const int kKrylovSchurGrowAfter = 25;
+// Double the subspace after twelve unsuccessful restarts at a given size.
+// The plan caps growth, including when the caller fixes the subspace.
+static const int kKrylovSchurGrowAfter = 12;
 
 struct ArnoldiKrylovSchurResult {
   int size;
@@ -747,34 +755,22 @@ static SEXP native_krylov_schur_impl(void* impl,
       error("LAPACK dgees failed for native Krylov-Schur Arnoldi with info=%d", info);
     }
 
-    // 3. Choose how many Ritz values to keep (ARPACK/Spectra heuristic) and
-    //    reorder them to the leading block.
-    //    The keep count uses the number of wanted values converged in THIS
-    //    projected matrix (as ARPACK dnaup2 and Spectra do), not the count
-    //    from the previous restart.
-    int nconv_now = 0;
-    {
-      const char trans = 'T';
-      const double one = 1.0;
-      const double zero = 0.0;
-      const int inc = 1;
-      F77_CALL(dgemv)(&trans, &m, &m, &one, Q, &m, b, &inc, &zero, bq, &inc FCONE);
-      info = arnoldi_schur_residuals(m, T, m, bq, Y, trevc_work, res);
-      if (info != 0) {
-        error("LAPACK dtrevc failed for native Krylov-Schur Arnoldi with info=%d", info);
-      }
-      restore_values(m);
-      arnoldi_rank(target, m, wr, wi, order);
-      nconv_now = arnoldi_count_converged(std::min(k, m), order, wr, wi, res, tol, tnorm);
-    }
-    int want = k + std::min(nconv_now, (m - k) / 2);
+    // 3. Carry a small guard band through the restart so that poorly
+    // separated directions just outside the current window can compete.
+    // Reserve at least half the free space for expansion before completing
+    // conjugate pairs. Only the retained block needs eigenvectors.
+    const int guard = std::min(m / 4, 16);
+    int want = k + std::min(guard, (m - k) / 2);
     if (k == 1 && m >= 6) {
       want = std::max(want, m / 2);
     } else if (k == 1 && m > 2) {
       want = std::max(want, 2);
     }
     want = std::min(want, max_keep);
-    arnoldi_rank(target, m, wr, wi, order);
+    // The adjoint solve ranks against right eigenvalues in input units.
+    // DTRSEN takes T and writes a fresh set of reordered eigenvalues.
+    if (target.code == ARNOLDI_TARGET_NEAREST_SET) restore_values(m);
+    arnoldi_rank(target, m, wr, wi, order, coeff);
     int chosen = arnoldi_select(m, wi, order, want, max_keep, select);
     if (chosen < 1) {
       chosen = arnoldi_select(m, wi, order, 1, m, select);
@@ -807,7 +803,7 @@ static SEXP native_krylov_schur_impl(void* impl,
     const double one = 1.0;
     const double zero = 0.0;
     const int inc = 1;
-    F77_CALL(dgemv)(&trans, &m, &m, &one, Q, &m, b, &inc, &zero, bq, &inc FCONE);
+    F77_CALL(dgemv)(&trans, &m, &p, &one, Q, &m, b, &inc, &zero, bq, &inc FCONE);
     info = arnoldi_schur_residuals(p, T, m, bq, Y, trevc_work, res);
     if (info != 0) {
       error("LAPACK dtrevc failed for native Krylov-Schur Arnoldi with info=%d", info);
@@ -820,7 +816,7 @@ static SEXP native_krylov_schur_impl(void* impl,
         for (int i = 0; i < p; ++i) col[i] = std::scalbn(col[i], -shift);
       }
     }
-    arnoldi_rank(target, p, wr, wi, order);
+    arnoldi_rank(target, p, wr, wi, order, coeff);
     const int nconv = arnoldi_count_converged(std::min(k, p), order, wr, wi, res,
                                               tol, tnorm);
     state.nconv = nconv;
@@ -830,16 +826,7 @@ static SEXP native_krylov_schur_impl(void* impl,
     auto restart_start = native_timer_now();
     // 5. Truncate to the leading p Schur vectors: V_p <- V_m Q_p, keep the
     //    residual vector, S_p <- [T_p; bq_p^T].
-    {
-      // C40: BLAS-3 dgemm beats the former hand-blocked combine under an
-      // optimized BLAS (OpenBLAS, 20000 x 20000 sparse LM k=6: restart stage
-      // 1.3-1.6 s -> 0.45-0.8 s; n = 5000: 0.26-0.35 s -> 0.03-0.07 s).
-      const char trans_N = 'N';
-      const double one = 1.0;
-      const double zero = 0.0;
-      F77_CALL(dgemm)(&trans_N, &trans_N, &n, &p, &m, &one, V, &n, Q, &m,
-                      &zero, Wbuf, &n FCONE FCONE);
-    }
+    krylov::combine(n, m, p, V, Q, Wbuf);
     std::memcpy(V, Wbuf, sizeof(double) * n_sz * static_cast<size_t>(p));
     std::memcpy(V + static_cast<int64_t>(p) * n, V + static_cast<int64_t>(m) * n,
                 sizeof(double) * n_sz);
@@ -1178,6 +1165,54 @@ static int arnoldi_subspace_limit(SEXP maxit_) {
   return INTEGER(maxit_)[1];
 }
 
+// After forty products, a row-contiguous layout can repay the cost of a
+// transpose. Bound the scratch copy to 16 MiB per Krylov-Schur call.
+// The probe and the primary search have separate bases and scratch space.
+struct ArnoldiDense {
+  int n;
+  const double* values;
+  int calls = 0;
+  bool transposed = false;
+};
+
+static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
+                               int64_t cols, const double* x, int64_t ldx,
+                               double alpha, double beta, double* y, int64_t ldy,
+                               EigencoreWorkspace*) {
+  auto* A = static_cast<ArnoldiDense*>(impl);
+  const int n = A->n;
+  if (cols != 1 || ldx < n || ldy < n) return -1;
+  const int64_t entries = static_cast<int64_t>(n) * n;
+  if (!A->transposed && n >= 384 && entries <= (16 * 1024 * 1024) / sizeof(double)
+      && ++A->calls == 41) {
+    double* rows = reinterpret_cast<double*>(R_alloc(entries, sizeof(double)));
+    const int tile = 32;
+    for (int i = 0; i < n; i += tile) {
+      const int end = std::min(n, i + tile);
+      for (int j = 0; j < n; ++j) {
+        for (int r = i; r < end; ++r) {
+          rows[j + r * n] = A->values[r + j * n];
+        }
+      }
+    }
+    A->values = rows;
+    A->transposed = true;
+  }
+  const char trans = A->transposed != (op == EIGENCORE_TRANSPOSE_ADJOINT) ? 'T' : 'N';
+  if (alpha == 1.0 && beta == 0.0 && krylov::use_local_vectors(n)) {
+    if (trans == 'T') {
+      krylov::project(n, n, A->values, x, y);
+    } else {
+      std::fill_n(y, n, 0.0);
+      krylov::add(n, n, 1.0, A->values, x, y);
+    }
+    return 0;
+  }
+  const int inc = 1;
+  F77_CALL(dgemv)(&trans, &n, &n, &alpha, A->values, &n, x, &inc, &beta, y, &inc FCONE);
+  return 0;
+}
+
 extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP A_, SEXP start_, SEXP k_,
                                             SEXP max_subspace_, SEXP target_,
                                             SEXP target_values_,
@@ -1195,29 +1230,118 @@ extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP A_, SEXP start_, SEXP k_,
   if (LENGTH(start_) != n) {
     error("start length must equal matrix dimension");
   }
-  DenseColumnMajorOperator impl = {n, n, REAL(A_)};
+  ArnoldiDense impl = {n, REAL(A_)};
   return native_krylov_schur_impl(
-    &impl, eigencore_dense_apply, n, REAL(start_), asInteger(k_),
+    &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
     asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
     asReal(tol_), asInteger(maxit_), nullptr, 0, arnoldi_subspace_limit(maxit_)
   );
   EIGENCORE_ENTRY_END
 }
 
-// Applies the adjoint of a CSC matrix: when the CSC storage holds B = A^T,
-// y = B^T x = A x is a row-gather (one dot product per output entry) rather
-// than the scatter y[row] += ... of the forward CSC product, which is
-// noticeably faster for a single vector.
-static int arnoldi_csc_adjoint_apply(void* impl, EigencoreTranspose op,
-                                     int64_t block_cols, const double* X,
-                                     int64_t ldx, double alpha, double beta,
-                                     double* Y, int64_t ldy,
-                                     EigencoreWorkspace* workspace) {
-  const EigencoreTranspose flipped = (op == EIGENCORE_TRANSPOSE_NONE)
-    ? EIGENCORE_TRANSPOSE_ADJOINT
-    : EIGENCORE_TRANSPOSE_NONE;
-  return eigencore_csc_apply(impl, flipped, block_cols, X, ldx, alpha, beta,
-                             Y, ldy, workspace);
+// The Krylov and deflated CSC kernels usually hold A^T. Group short
+// rows of A by length once per solve. Independent dot products
+// share one loop and use the original summation order within each row.
+struct ArnoldiRows {
+  CSCOperator* matrix;
+  bool transposed;
+  static constexpr int tail = 17;
+  int ends[tail + 1] = {};
+  int* order = nullptr;
+  int calls = 0;
+  double* values = nullptr;
+  int* indices = nullptr;
+  static constexpr int lanes = 16;
+
+  void group(int n) {
+    const int* p = matrix->col_ptr;
+    order = reinterpret_cast<int*>(R_alloc(n, sizeof(int)));
+    auto bucket = [&](int j) { return std::min(tail, p[j + 1] - p[j]); };
+    for (int j = 0; j < n; ++j) ++ends[bucket(j)];
+    int start = 0;
+    for (int& end : ends) {
+      const int count = end;
+      end = start;
+      start += count;
+    }
+    for (int j = 0; j < n; ++j) order[ends[bucket(j)]++] = j;
+    // Store each packet in the order in which we read it. Leave long
+    // rows and the incomplete last packet in their original locations.
+    int count = 0;
+    for (int len = 1; len < tail; ++len) {
+      count += ((ends[len] - ends[len - 1]) / lanes) * lanes * len;
+    }
+    if (count == 0) return;
+    values = reinterpret_cast<double*>(R_alloc(count, sizeof(double)));
+    indices = reinterpret_cast<int*>(R_alloc(count, sizeof(int)));
+    int k = 0;
+    for (int len = 1; len < tail; ++len) {
+      for (int i = ends[len - 1]; i <= ends[len] - lanes; i += lanes) {
+        for (int j = 0; j < len; ++j) {
+          for (int r = 0; r < lanes; ++r) {
+            const int pos = p[order[i + r]] + j;
+            values[k] = matrix->values[pos];
+            indices[k++] = matrix->row_idx[pos];
+          }
+        }
+      }
+    }
+  }
+
+  void product(const double* x, double* y) const {
+    const int* p = matrix->col_ptr;
+    const int* idx = matrix->row_idx;
+    const double* a = matrix->values;
+    int i = 0, k = 0;
+    for (int len = 0; len <= tail; ++len) {
+      const int end = ends[len];
+      if (len < tail) {
+        for (; i <= end - lanes; i += lanes) {
+          double sum[lanes] = {};
+          for (int j = 0; j < len; ++j, k += lanes) {
+            for (int r = 0; r < lanes; ++r) {
+              sum[r] += values[k + r] * x[indices[k + r]];
+            }
+          }
+          for (int r = 0; r < lanes; ++r) y[order[i + r]] = sum[r];
+        }
+      }
+      for (; i < end; ++i) {
+        const int row = order[i];
+        double sum = 0.0;
+        for (int j = p[row]; j < p[row + 1]; ++j) sum += a[j] * x[idx[j]];
+        y[row] = sum;
+      }
+    }
+  }
+};
+
+static int arnoldi_csc_apply(void* impl, EigencoreTranspose op,
+                              int64_t block_cols, const double* X,
+                              int64_t ldx, double alpha, double beta,
+                              double* Y, int64_t ldy, EigencoreWorkspace* workspace) {
+  auto* rows = static_cast<ArnoldiRows*>(impl);
+  CSCOperator* mat = rows->matrix;
+  const int n = static_cast<int>(mat->cols);
+  if (rows->transposed) {
+    op = (op == EIGENCORE_TRANSPOSE_NONE)
+      ? EIGENCORE_TRANSPOSE_ADJOINT : EIGENCORE_TRANSPOSE_NONE;
+  }
+  // Limit row indices and packed entries to 16 MiB. Short solves use
+  // the ordinary CSC product throughout.
+  const int nnz = mat->col_ptr[n];
+  const int64_t bytes = static_cast<int64_t>(n) * sizeof(int) +
+    static_cast<int64_t>(nnz) * (sizeof(double) + sizeof(int));
+  if (op == EIGENCORE_TRANSPOSE_ADJOINT && block_cols == 1 &&
+      alpha == 1.0 && beta == 0.0 && n >= 512 && bytes <= (16 << 20) &&
+      nnz <= 12LL * n && eigencore_thread_count() == 1) {
+    if (!rows->order && ++rows->calls == 16) rows->group(n);
+    if (rows->order) {
+      rows->product(X, Y);
+      return 0;
+    }
+  }
+  return eigencore_csc_apply(mat, op, block_cols, X, ldx, alpha, beta, Y, ldy, workspace);
 }
 
 // CSC Krylov-Schur. With transposed = TRUE the CSC slots hold the transpose
@@ -1245,8 +1369,9 @@ extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
   }
   const bool transposed = asLogical(transposed_) == TRUE;
   CSCOperator impl = {nrow, ncol, INTEGER(i_), INTEGER(p_), REAL(x_)};
+  ArnoldiRows rows{&impl, transposed};
   return native_krylov_schur_impl(
-    &impl, transposed ? arnoldi_csc_adjoint_apply : eigencore_csc_apply,
+    &rows, arnoldi_csc_apply,
     nrow, REAL(start_), asInteger(k_),
     asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
     asReal(tol_), asInteger(maxit_), nullptr, 0, arnoldi_subspace_limit(maxit_)
@@ -1314,9 +1439,9 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
         INTEGER(dimA)[0] != n || INTEGER(dimA)[1] != n) {
       error("A must be a square double matrix matching the start vector");
     }
-    DenseColumnMajorOperator impl = {n, n, REAL(A_)};
+    ArnoldiDense impl = {n, REAL(A_)};
     return native_krylov_schur_impl(
-      &impl, eigencore_dense_apply, n, REAL(start_), asInteger(k_),
+      &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
       asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
       REAL(D_), dcols);
   }
@@ -1335,8 +1460,9 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     }
     const bool transposed = asLogical(VECTOR_ELT(op_, 5)) == TRUE;
     CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
+    ArnoldiRows rows{&impl, transposed};
     return native_krylov_schur_impl(
-      &impl, transposed ? arnoldi_csc_adjoint_apply : eigencore_csc_apply,
+      &rows, arnoldi_csc_apply,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,
       asReal(tol_), asInteger(maxit_), REAL(D_), dcols);
   }

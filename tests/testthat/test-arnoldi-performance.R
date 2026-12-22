@@ -1,0 +1,70 @@
+test_that("long Arnoldi cycles preserve the factorization in both orientations", {
+  # Cover empty rows, all short row lengths, odd tails and a few long rows.
+  # The dense version runs long enough to switch storage during the cycle.
+  set.seed(1123)
+  n <- 539L
+  counts <- c(39L, 21L, 19L, (seq_len(n - 3L) - 1L) %% 17L)
+  A <- Matrix::sparseMatrix(
+    i = rep(seq_len(n), counts),
+    j = unlist(lapply(counts, function(d) sample.int(n, d))),
+    x = rnorm(sum(counts)), dims = c(n, n)
+  )
+  v <- rnorm(n)
+  for (M in list(A, as.matrix(A))) {
+    op <- eigencore:::as_operator(M)
+    for (transpose in c(FALSE, TRUE)) {
+      cycle <- eigencore:::native_krylov_schur(
+        if (transpose) adjoint(op) else op, v, k = 5L, m = 49L,
+        target = largest_magnitude(), tol = 1e-10, maxit = 2L
+      )
+      V <- cycle$V
+      X <- V[, seq_len(cycle$iterations), drop = FALSE]
+      AX <- if (transpose) Matrix::t(M) %*% X else M %*% X
+      expect_gte(cycle$matvecs, 49L)
+      expect_identical(cycle$max_subspace, 49L)
+      expect_equal(crossprod(V), diag(ncol(V)), tolerance = 1e-11)
+      expect_lt(max(abs(as.matrix(AX) - V %*% cycle$H)), 1e-11)
+    }
+  }
+})
+
+test_that("the complement search respects imaginary ties and explicit widths", {
+  controls <- eigencore:::nonsym_completeness_controls
+  old <- options(eigencore.nonsym_probe_subspace = NULL)
+  on.exit(options(old))
+  expect_equal(controls(600, 4, "largest_real")$subspace, 56L)
+  for (kind in c("largest_imaginary", "smallest_imaginary")) {
+    expect_equal(controls(600, 4, kind)$subspace, 80L)
+  }
+  expect_equal(controls(120, 4, "largest_magnitude")$subspace, 80L)
+  expect_equal(controls(20000, 6, "largest_magnitude")$subspace, 80L)
+  options(eigencore.nonsym_probe_subspace = 71L)
+  expect_equal(controls(600, 4, "largest_real")$subspace, 71L)
+})
+
+test_that("a dual basis must also pass the original adjoint residual check", {
+  X <- diag(4)[, 1:2]
+  X[1, 2] <- 1e-6
+  for (gap in c(1e-3, 1)) {
+    values <- c(2 + gap, 2)
+    A <- diag(c(values, -1, -3))
+    set.seed(9)
+    fit <- eigencore:::arnoldi_left_eigen_contract(
+      eigencore:::as_operator(A), values, X, largest_real(), tol = 1e-8
+    )
+    W <- fit$vectors
+    residual <- t(A) %*% W - sweep(W, 2L, values, "*")
+    expect_equal(fit$certificate$max_residual,
+                 max(sqrt(colSums(Mod(residual)^2))), tolerance = 1e-12)
+    expect_equal(fit$certification_adjoint_columns, 6L)
+    if (gap < 1) {
+      expect_true(fit$certificate$passed)
+      expect_equal(crossprod(W, X), diag(2), tolerance = 1e-12)
+    } else {
+      # Here enforcing duality would introduce a residual of 1e-6.
+      expect_false(fit$certificate$passed)
+      expect_lt(max(Mod(residual)), 1e-12)
+      expect_gt(fit$certificate$max_orthogonality_loss, 1e-7)
+    }
+  }
+})

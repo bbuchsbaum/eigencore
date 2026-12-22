@@ -218,36 +218,27 @@ The sections below give the details.
 * The oracle generator has a new `ring` nonsymmetric spectrum (half of the
   former `complex_pairs` cases).
 
-## Nonsymmetric Krylov-Schur restart (P28)
+## Nonsymmetric Krylov-Schur restarts
 
-* The native real Krylov-Schur kernel grows its subspace when convergence
-  stalls. It starts at the ARPACK size `max(2k + 1, 20)`. After 25 restarts
-  without the wanted values converging, it doubles the subspace, up to 4x
-  that size (and a 1 GiB basis budget). The kept Krylov-Schur
-  decomposition carries over unchanged. Well-separated spectra converge
-  before the first doubling and run as before. A requested `max_subspace`
-  stays fixed. On the clustered disk edge of a random sparse n = 20000
-  `largest_magnitude()` k = 6 problem, the fixed 20-column subspace needed
-  400-1000 restarts (5k-17k operator columns, heavy-tailed by start
-  vector). The grown subspace needs 1.5k-3k, and its converged set is more
-  often the true one, so the completeness probe repairs less often.
-* The restart keep count `k + min(nconv, (ncv - k) / 2)` now uses the
-  number of wanted values converged in the current projected matrix, as
-  ARPACK and Spectra do, instead of the count from the previous restart.
-* The nonsymmetric completeness probe's default Krylov-Schur subspace
-  (`eigencore.nonsym_probe_subspace`) is now 80 (was 60). The larger
-  subspace explores more per restart and needed fewer operator columns on
-  seven random sparse n = 20000 cases (14 s vs 23 s probe CPU in total).
-  The verdict logic, tolerances, wanted count and fresh random start are
-  unchanged.
-* Benchmark `nonsym_sparse_n20000_LM_k6`, 1 thread, same loaded machine:
-  12.1-12.9 s down to 4.6-5.1 s CPU, and 9710 down to 2822 operator
-  columns (main solve 1854, probe 968, no repair round). RSpectra took
-  3.1 s for 3947 columns and returned the wrong set. Random sparse
-  n = 20000 `largest_magnitude()` k = 20: 57-88 s down to 8.7 s, and
-  `largest_real()` k = 6: 15-25 s down to 8 s. These figures predate P27's
-  boundary-resolution pass, which brings the benchmark to 3990 columns and
-  about 7.7 s.
+* Native Arnoldi starts at `min(n, max(2k + 1, 20))` and doubles the
+  subspace after 12 unsuccessful restarts at a given size. The growth
+  limit remains four times the initial width, subject to a 1 GiB basis
+  budget. An explicitly requested subspace stays fixed.
+* Each restart retains nearby Schur directions alongside the requested
+  roots. Only the retained block needs eigenvectors. Conjugate pairs stay
+  together, including when ranking the adjoint solve by distance to the
+  right eigenvalues.
+* Long solves can reuse a transpose of a dense matrix or group short
+  sparse rows of equal length. Each scratch copy is limited to 16 MiB.
+* The independent search for missing roots starts with 56 columns for
+  real-part and largest-magnitude targets when `n - 2k > 160` and
+  `n <= 2048`. Other problems keep the 80-column default. The
+  `eigencore.nonsym_probe_subspace` option still takes precedence.
+  Crowded boundaries still require a wider independent check.
+* When individually accurate left eigenvectors fail the biorthogonality
+  check, eigencore can correct small overlaps within their span. It uses
+  the correction only if both biorthogonality and the left residuals
+  pass a new check against the original operator.
 
 ## Native-code assurance findings F4-F7
 

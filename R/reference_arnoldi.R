@@ -194,19 +194,41 @@ arnoldi_left_eigen_contract <- function(op, values, right_vectors, target,
   }
 
   left_vectors <- normalize_left_eigenvectors(matched$vectors, right_vectors)
+  cert_op <- arnoldi_certificate_operator(op)
   cert <- certify_left_eigen_operator(
-    arnoldi_certificate_operator(op),
+    cert_op,
     values,
     left_vectors,
     right_vectors = right_vectors,
     tol = tol
   )
   biorthogonality <- ritz_overlap(left_vectors, as.matrix(right_vectors))
+  checks <- 1L
+  # Off-diagonal overlaps can exceed the tolerance even when every
+  # residual is small. For G = W^T V near I, W G^-T is dual to V.
+  # Mixing distinct eigenvectors can spoil the left residuals, so keep
+  # the correction only when a fresh check against A^T passes.
+  if (isFALSE(cert$orthogonality_passed) && all(cert$converged) &&
+      is.finite(cert$max_orthogonality_loss) &&
+      k * cert$max_orthogonality_loss < 0.25) {
+    dual <- left_vectors %*% t(base::solve(biorthogonality))
+    if (all(is.finite(dual))) {
+      checks <- checks + 1L
+      updated <- certify_left_eigen_operator(
+        cert_op, values, dual, right_vectors = right_vectors, tol = tol
+      )
+      if (isTRUE(updated$passed)) {
+        left_vectors <- dual
+        cert <- updated
+        biorthogonality <- ritz_overlap(dual, as.matrix(right_vectors))
+      }
+    }
+  }
   left_certification_columns <- as.integer(
-    (left_iter$certification_operator_columns %||% k) + k
+    (left_iter$certification_operator_columns %||% k) + checks * k
   )
   left_certification_block_calls <- as.integer(
-    (left_iter$certification_operator_block_calls %||% 1L) + 1L
+    (left_iter$certification_operator_block_calls %||% 1L) + checks
   )
   list(
     supported = TRUE,

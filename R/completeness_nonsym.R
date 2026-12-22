@@ -63,7 +63,16 @@
 # general-pencil route probes B^-1 A, the operator its Arnoldi run used.
 
 #' @keywords internal
-nonsym_completeness_controls <- function() {
+nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL) {
+  # Keep the full search on small complements. A k-vector solution spans
+  # at most 2k real directions. At moderate n, a narrower first probe
+  # reduces the cost of the projected Schur form. A crowded boundary
+  # still triggers wider independent searches.
+  # Imaginary-part targets can leave a tie among all real eigenvalues.
+  # They need the wider space even when the requested pairs are isolated.
+  narrow <- n - 2 * k > 160L && n <= 2048L &&
+    !is.null(kind) && kind %in% c("largest_real", "smallest_real", "largest_magnitude")
+  width <- if (narrow) 56L else 80L
   as_count <- function(value, default, lo) {
     value <- suppressWarnings(as.integer(value %||% default))
     if (length(value) != 1L || is.na(value) || value < lo) default else value
@@ -72,7 +81,7 @@ nonsym_completeness_controls <- function() {
     # Wanted Ritz values of the complement probe and its Krylov-Schur
     # subspace; complements no larger than `exhaust` are spanned completely.
     wanted = as_count(getOption("eigencore.nonsym_probe_wanted"), 6L, 1L),
-    subspace = as_count(getOption("eigencore.nonsym_probe_subspace"), 80L, 3L),
+    subspace = as_count(getOption("eigencore.nonsym_probe_subspace"), width, 3L),
     exhaust = as_count(getOption("eigencore.nonsym_probe_exhaust"), 64L, 0L),
     restarts = as_count(getOption("eigencore.nonsym_probe_restarts"), 1000L, 1L),
     # Screening tolerance of the first (clean-verdict) probe pass.
@@ -444,10 +453,13 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
 #' @keywords internal
 nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                       certify_fn, norm_scale = NULL,
-                                      controls = nonsym_completeness_controls()) {
+                                      controls = NULL) {
   kind <- nonsym_completeness_target_kind(target)
   started <- proc.time()[["elapsed"]]
   k <- length(values)
+  if (is.null(controls)) {
+    controls <- nonsym_completeness_controls(op$dim[[1L]], k, kind)
+  }
   record <- list(
     method = "deflated_krylov_schur_probe",
     wanted = controls$wanted,
