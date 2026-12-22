@@ -123,13 +123,23 @@ batch crashes or hangs (900 s), every case in it is re-run alone with a
 **(d) Determinism** (in `test-oracle-determinism.R`):
 
 * Every non-shim sweep case, solved twice with the same seed, gives identical
-  values, vectors and `passed`.
+  values, vectors and `passed` on a fixed, reproducible BLAS configuration.
+  A separate matrix-free test holds the matrix fixed and compares both
+  singular vector bases over 16 further calls.
 * Results agree to 1e-12 (relative) between 1 and 4 threads, on 2500×2500
   sparse symmetric problems (largest, smallest, block Lanczos), on a sparse
   nonsymmetric problem, and on sparse, centred and crossprod/scale_cols SVD and
   eigen problems.
 * `seed =` leaves `.Random.seed` unchanged across nine routes, including
   LOBPCG, randomized, Golub–Kahan, Arnoldi and sparse Lanczos.
+
+For oneMKL, start the test process with `MKL_CBWR=AUTO MKL_NUM_THREADS=1`
+when running files directly. The [oneMKL reproducibility modes](https://www.intel.com/content/www/us/en/docs/onemkl/developer-reference-c/2026-0/named-constants-for-cnr-control.html)
+control the order of reductions. With default dispatch, even
+`qr.Q(qr(A))` in base R varied between calls on the same input during
+the x86-64 Linux checks. `tests/testthat.R` requests `AUTO` at startup
+when `MKL_CBWR` is unset or empty. Loading eigencore leaves the setting
+alone. The tests still compare values and vectors exactly.
 
 A self-test feeds `oracle_check()` doctored results (a wrong set with a
 completeness claim, a bad pair, a wrong order, a short result, an
