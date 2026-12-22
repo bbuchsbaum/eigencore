@@ -11,6 +11,7 @@
 ^[.][.]Rcheck$
 ^[.]omc$
 ^[.]mote$
+^[.]dashboard$
 ^[.]claude$
 ^[.]albersdown[.]bak$
 ^[.]rcmdcheck_result[.]rds$
