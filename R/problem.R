@@ -491,7 +491,7 @@ plan_solver.eigencore_eigen_problem <- function(
   }
   if (identical(chosen, native_refined_arnoldi_label()) &&
       sparse_general_candidate(problem, k, method, execution)) {
-    pairs <- sparse_triangular(problem, k, 0L)
+    pairs <- plan_sparse_triangular(problem, k, execution, ...)
     if (!is.null(pairs)) {
       fallback <- chosen
       chosen <- sparse_triangular_label()

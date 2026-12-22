@@ -253,6 +253,9 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
     }
   }
   if (sides == 0) return ScalarInteger(pairs);
+  // A scalar still reports recognition if substitution fails. This lets
+  // an immediate solve use its planned Arnoldi fallback without another
+  // pass over the matrix. Nil means no eligible block structure.
   std::vector<int> position(n);
   for (int t = 0; t < n; ++t) position[order[t]] = t;
   SEXP out = PROTECT(allocVector(VECSXP, 4));
@@ -269,7 +272,7 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
         const Complex value(std::scalbn(re[j], -shift), std::scalbn(im[j], -shift));
         if (!std::isfinite(std::abs(value))) {
           UNPROTECT(1);
-          return R_NilValue;
+          return ScalarInteger(pairs);
         }
         write_entry(COMPLEX(VECTOR_ELT(out, 1))[r], value);
       }
@@ -281,7 +284,7 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
         const int first = side == 1 ? n - 1 - std::max(a, b) : std::min(a, b);
         if (!substitute(A, first, lambda, side == 1, v)) {
           UNPROTECT(1);
-          return R_NilValue;
+          return ScalarInteger(pairs);
         }
       }
     }

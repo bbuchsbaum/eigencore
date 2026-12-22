@@ -16,6 +16,23 @@ sparse_triangular <- function(problem, k, sides) {
         as.integer(sides), PACKAGE = "eigencore")
 }
 
+# An immediate solve can substitute while recognizing the blocks. The
+# buffer belongs only to this call. A saved or separately requested plan
+# stores the block count and its ordinary Arnoldi fallback as before.
+#' @keywords internal
+plan_sparse_triangular <- function(problem, k, execution, ..., .substitution = NULL) {
+  if (!is.environment(.substitution)) return(sparse_triangular(problem, k, 0L))
+  start <- work_clock()
+  both <- isTRUE(execution$vectors) && !identical(execution$left_vectors, "none")
+  blocks <- sparse_triangular(problem, k, if (both) 2L else 1L)
+  if (is.null(blocks)) return(NULL)
+  .substitution$seconds <- work_clock() - start
+  .substitution$blocks <- blocks
+  # The first entry is the block count even if substitution failed and
+  # the kernel returned only that count. Execution then uses Arnoldi.
+  blocks[[1L]]
+}
+
 # Freeze recognition in the plan. Explicit Arnoldi budgets, nonstandard
 # problems and requests for a particular verification policy keep their route.
 #' @keywords internal
@@ -47,7 +64,7 @@ solve_sparse_triangular <- function(plan, blocks = NULL) {
   if (is.null(blocks)) {
     blocks <- sparse_triangular(a, k, if (both) 2L else 1L)
   }
-  if (is.null(blocks) || !identical(blocks[[1L]], plan$controls$two_by_two_blocks)) {
+  if (!is.list(blocks) || !identical(blocks[[1L]], plan$controls$two_by_two_blocks)) {
     return(NULL)
   }
   values <- blocks[[2L]]

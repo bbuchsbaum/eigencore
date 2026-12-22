@@ -189,6 +189,56 @@ test_that("sparse symmetry compares implicit and stored zeros at the relative to
   }
 })
 
+test_that("one-shot substitution does one pass and leaves a replayable plan", {
+  problem <- eigen_problem(triangular_fixture(), target = largest_magnitude())
+  kernel <- eigencore:::sparse_triangular
+  calls <- integer()
+  testthat::local_mocked_bindings(
+    sparse_triangular = function(problem, k, sides) {
+      calls <<- c(calls, sides)
+      kernel(problem, k, sides)
+    }, .package = "eigencore"
+  )
+  for (left in c("none", "compute")) {
+    sides <- if (left == "none") 1L else 2L
+    calls <- integer()
+    fit <- solve(problem, k = 4L, left_vectors = left)
+    expect_identical(calls, sides)
+    expect_true(fit$certificate$passed)
+    expected <- plan_solver(problem, 4L, left_vectors = left)
+    expect_identical(calls, c(sides, 0L))
+    expect_identical(fit$plan, expected)
+    saved <- unserialize(serialize(fit$plan, NULL))
+    replay <- solve(saved)
+    expect_identical(calls, c(sides, 0L, sides))
+    expect_identical(replay$plan, saved)
+    expect_identical(replay$values, fit$values)
+    expect_identical(replay$vectors, fit$vectors)
+    expect_identical(replay$left_vectors, fit$left_vectors)
+    expect_identical(replay$work$operator_columns, fit$work$operator_columns)
+    expect_identical(replay$state_transition, fit$state_transition)
+  }
+})
+
+test_that("a recognised matrix still uses Arnoldi if one-shot substitution fails", {
+  problem <- eigen_problem(triangular_fixture(), target = largest_magnitude())
+  p <- plan_solver(problem, 4L, left_vectors = "none", allow_dense_fallback = "never")
+  calls <- integer()
+  testthat::local_mocked_bindings(
+    sparse_triangular = function(problem, k, sides) {
+      calls <<- c(calls, sides)
+      p$controls$two_by_two_blocks
+    }, .package = "eigencore"
+  )
+  set.seed(142)
+  fit <- solve(problem, k = 4L, left_vectors = "none", allow_dense_fallback = "never")
+  expect_identical(calls, 1L)
+  expect_identical(fit$plan, p)
+  expect_identical(fit$actual_method, p$fallback)
+  expect_true(fit$fallback_used && fit$certificate$passed)
+  expect_lt(max(abs(sort(Mod(fit$values)) - c(sqrt(20), sqrt(20), 6, 7))), 1e-8)
+})
+
 test_that("an unsuccessful substitution uses the frozen Arnoldi fallback", {
   A <- triangular_fixture()
   p <- plan_solver(eigen_problem(A, target = largest_magnitude()), 4L,

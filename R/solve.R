@@ -201,6 +201,9 @@ solve.eigencore_eigen_problem <- function(a, b, k = NULL, method = auto(), tol =
                                           ...) {
   allow_dense_fallback <- match.arg(allow_dense_fallback)
   left_vectors <- match.arg(left_vectors)
+  prepared <- if (identical(a$A$metadata$storage, "dgCMatrix")) {
+    new.env(hash = FALSE, parent = emptyenv())
+  }
   plan <- plan_solver(
     a,
     k = k,
@@ -211,9 +214,13 @@ solve.eigencore_eigen_problem <- function(a, b, k = NULL, method = auto(), tol =
     certify = certify,
     allow_dense_fallback = allow_dense_fallback,
     initial_subspace = initial_subspace,
-    left_vectors = left_vectors
+    left_vectors = left_vectors,
+    .substitution = prepared
   )
-  solve(plan)
+  if (is.null(prepared$blocks)) return(solve(plan))
+  started <- work_clock()
+  validate_eigencore_plan(plan)
+  execute_validated_plan(plan, NULL, "auto", "none", started, prepared)
 }
 
 #' Solve a planned SVD problem.
@@ -287,7 +294,6 @@ solve.eigencore_plan <- function(
     retain_state = c("none", "basis", "same_operator"),
     replan = FALSE, ...) {
   total_started <- work_clock()
-  setup_started <- total_started
   reuse <- match.arg(reuse)
   retain_state <- match.arg(retain_state)
   dots <- list(...)
@@ -310,15 +316,25 @@ solve.eigencore_plan <- function(
     a <- replan_eigencore_plan(a)
     validate_eigencore_plan(a)
   }
+  execute_validated_plan(a, restart_state, reuse, retain_state, total_started)
+}
+
+#' @keywords internal
+execute_validated_plan <- function(a, restart_state, reuse, retain_state,
+                                   total_started, prepared = NULL) {
   restart_preparation <- prepare_restart_state_for_plan(
     restart_state, a, reuse = reuse
   )
-  setup_seconds <- work_clock() - setup_started
+  # One-shot sparse substitution does work while planning. Include it
+  # in the solve time without storing the vectors on a reusable plan.
+  prior_seconds <- prepared$seconds %||% 0
+  setup_seconds <- work_clock() - total_started
   context <- new_work_context(a)
   execution_started <- work_clock()
   result <- with_work_context(context, with_execution_policy(a$planner_policy, {
     if (identical(a$problem_type, "eigen")) {
-      execute_eigen_plan(a, restart_preparation = restart_preparation)
+      execute_eigen_plan(a, restart_preparation = restart_preparation,
+                         triangular = prepared$blocks)
     } else {
       execute_svd_plan(a)
     }
@@ -335,8 +351,8 @@ solve.eigencore_plan <- function(
     result,
     context,
     setup_seconds = setup_seconds,
-    execution_seconds = finished - execution_started,
-    total_seconds = finished - total_started
+    execution_seconds = finished - execution_started + prior_seconds,
+    total_seconds = finished - total_started + prior_seconds
   )
   result$state_transition <- finalize_restart_transition(
     result, restart_preparation
@@ -442,7 +458,7 @@ replan_eigencore_plan <- function(plan) {
 }
 
 #' @keywords internal
-execute_eigen_plan <- function(plan, restart_preparation = NULL) {
+execute_eigen_plan <- function(plan, restart_preparation = NULL, triangular = NULL) {
   # Target completeness (C50): residual certificates prove each returned pair
   # but not that the returned set is the requested one. Eligible Krylov results
   # are probed on the deflated complement after dispatch; the probe needs the
@@ -469,7 +485,7 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
   started <- if (!identical(a$A$structure$kind, "general")) completeness_clock()
   result <- execute_eigen_plan_dispatch(
     plan, restart_preparation = restart_preparation,
-    vectors = vectors_requested || need_vectors
+    vectors = vectors_requested || need_vectors, triangular = triangular
   )
   solve_seconds <- if (is.null(started)) NA_real_ else completeness_seconds_since(started)
   seed <- result$transform$inertia_seed %||% NULL
@@ -502,7 +518,8 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
 
 #' @keywords internal
 execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
-                                        vectors = plan$execution$vectors) {
+                                        vectors = plan$execution$vectors,
+                                        triangular = NULL) {
   a <- plan$problem
   execution <- plan$execution
   k <- plan$requested
@@ -576,7 +593,7 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
   }
   if (plan_dispatches_arnoldi(plan)) {
     if (identical(plan$method, sparse_triangular_label())) {
-      direct <- solve_sparse_triangular(plan)
+      direct <- solve_sparse_triangular(plan, triangular)
       if (!is.null(direct)) return(direct)
     }
     if (identical(plan$method, reversible_walk_label())) {

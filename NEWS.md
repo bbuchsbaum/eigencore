@@ -96,9 +96,10 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * Automatic solves can now recognise a common row and column permutation
   with one-by-one and two-by-two diagonal blocks. The block spectrum
   supplies an exact target check. Substitution computes just the requested
-  eigenvectors and checks them on the original sparse matrix. Larger
-  cycles, nearly repeated selected roots and unsuccessful substitutions
-  retain the native Arnoldi route.
+  eigenvectors and checks them on the original sparse matrix. An immediate
+  solve finds the blocks once. A saved plan recomputes the vectors on
+  each solve. Larger cycles, nearly repeated selected roots and
+  unsuccessful substitutions retain the native Arnoldi route.
 * When separately computed sparse interval slices lose orthogonality,
   eigencore can now re-diagonalise the selected span. It accepts a repair
   only at full rank, rechecks the pairs and verifies the independent count.
