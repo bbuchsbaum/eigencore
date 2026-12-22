@@ -880,7 +880,8 @@ solve_eigen_native_dense_general <- function(a, k, tol, vectors, certify,
 }
 
 #' @keywords internal
-solve_eigen_native_tridiagonal_hermitian <- function(a, k, tol, vectors, certify, plan) {
+solve_eigen_native_tridiagonal_hermitian <- function(a, k, tol, vectors, certify, plan,
+                                                     attempted_shift = NULL) {
   A <- a$A$metadata$matrix %||% source_or_null(a$A)
   parts <- shift_invert_tridiagonal_parts(A, shift = 0)
   if (is.null(parts)) {
@@ -907,13 +908,27 @@ solve_eigen_native_tridiagonal_hermitian <- function(a, k, tol, vectors, certify
     implemented = TRUE,
     selected = length(vals)
   )
+  # The certificate used these columns even for a values-only request.
+  iter <- list(iterations = 1L, matvecs = 0L, vectors = vecs_for_cert)
+  if (!is.null(attempted_shift)) {
+    # The frozen plan still describes the attempted factorization. Keep its
+    # cost and record the selected-index solve as the actual method.
+    restart$attempted_shift <- attempted_shift[c("sigma", "iterations", "matvecs", "nconv")]
+    iter$iterations <- attempted_shift$iterations + 1L
+    iter$matvecs <- attempted_shift$matvecs
+    first <- length(attempted_shift$values)
+    iter$certification_operator_columns <- first + length(vals)
+    iter$certification_operator_block_calls <- as.integer(first > 0L) + 1L
+    cert <- certificate_with_completeness(cert, "exact")
+  }
+  iter$restart <- restart
   make_eigen_result(
     values = vals,
     vectors = if (vectors) vecs_for_cert else NULL,
     certificate = cert,
-    iter = list(iterations = 1L, matvecs = 0L, restart = restart),
+    iter = iter,
     requested = k,
-    method_label = plan$method,
+    method_label = native_tridiagonal_hermitian_label(),
     target_label_value = target_label(a$target),
     plan = plan,
     warnings = character(),

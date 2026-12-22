@@ -462,6 +462,14 @@ plan_solver.eigencore_eigen_problem <- function(
   }
   controls <- resolve_iteration_limit_controls(controls, problem, chosen, maxit,
                                              method = method)
+  # An exterior shift can still be too far from a clustered edge for a
+  # single sweep. Freeze the retry here, only for unbounded automatic solves.
+  if (isTRUE(auto_shift$tridiagonal_edge_implicit) && isTRUE(certify) &&
+      is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method_requested_max_subspace(method, problem))) {
+    controls$retry_tridiagonal_edge <- TRUE
+    fallback <- native_tridiagonal_hermitian_label()
+  }
   if (identical(chosen, native_refined_arnoldi_label())) {
     pairs <- sparse_triangular_candidate(problem, k, method, execution)
     if (!is.null(pairs)) {

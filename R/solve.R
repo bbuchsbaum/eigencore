@@ -426,6 +426,11 @@ replan_eigencore_plan <- function(plan) {
     allow_dense_fallback = execution$allow_dense_fallback
   )
   if (identical(plan$problem_type, "eigen")) {
+    if (isTRUE(plan$controls$retry_tridiagonal_edge)) {
+      # The first plan supplied this shift. Do not turn it into a user
+      # request when recomputing the automatic route.
+      args$problem$transform <- NULL
+    }
     args$k <- plan$requested
     args$maxit <- execution$maxit
     args$initial_subspace <- execution$initial_subspace
@@ -472,6 +477,16 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
   }
   result <- apply_target_completeness(result, plan, a, k, mode, vectors_requested,
                                       solve_seconds = solve_seconds, seed = seed)
+  if (isTRUE(plan$controls$retry_tridiagonal_edge) &&
+      (length(result$values) != k || !isTRUE(result$certificate$passed) ||
+       (mode != "none" && !isTRUE(result$certificate$target_passed)))) {
+    # Select the requested indices of the original tridiagonal. This uses
+    # the two diagonals and n x k vectors, even with dense fallback disabled.
+    return(solve_eigen_native_tridiagonal_hermitian(
+      a, k, plan$execution$tol, vectors_requested, TRUE, plan,
+      attempted_shift = result
+    ))
+  }
   if (!is.null(result$transform)) {
     result$transform["completeness_solve"] <- NULL
   }

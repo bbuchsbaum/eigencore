@@ -52,6 +52,11 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Sparse eigenproblems
 
+* If an automatic tridiagonal shift-invert solve cannot certify the
+  requested largest or smallest eigenpairs, eigencore selects them by
+  index from the two diagonals. The original plan and the work of the
+  first attempt remain available. Explicit shifts and iteration or
+  subspace limits keep their original behaviour.
 * With a compatible Matrix installation, sparse eigenvalue counts and
   shift-invert solves release the temporary factor when a pivot is zero.
   Later shifts can still reuse the last successful factor. If symbolic
