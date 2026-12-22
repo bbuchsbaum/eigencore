@@ -11,6 +11,8 @@ repomix-output.txt
 .RData
 .Ruserdata
 .rcmdcheck_result.rds
+# Release archives and frozen matrices stay outside the installed package.
+/benchmarks/results/
 inst/benchmarks/results/*
 # Only the dated suite snapshots belong in Git. Keep local release evidence out.
 !inst/benchmarks/results/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*-*/
