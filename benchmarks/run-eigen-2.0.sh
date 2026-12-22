@@ -49,10 +49,14 @@ if [ "$#" -eq 0 ]; then
 fi
 for panel in "$@"; do
     case "$panel" in
-        main9|main10) paired "$panel" 18 "${panel#main}" ;;
+        main9|main10|main14|main15) paired "$panel" 18 "${panel#main}" ;;
+        main-transition) paired "$panel" 12 18 ;;
         main-applications) paired "$panel" 5 applications ;;
-        focus9|focus10)
+        focus9|focus10|focus14|focus15)
             measure "$panel" 18 "$driver" --profile=focus --sample="${panel#focus}" \
+                --load-inputs="$inputs" --settings=extended --reps=7 ;;
+        transition)
+            measure "$panel" 12 "$driver" --profile=focus --sample=18 \
                 --load-inputs="$inputs" --settings=extended --reps=7 ;;
         both)
             measure "$panel" 6 "$driver" --profile=focus --sample=9 --sides=both \

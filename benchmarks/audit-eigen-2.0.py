@@ -16,12 +16,19 @@ RANK = ("rank20", "rank24", "rank32", "rank40", "rank48", "rank60")
 FOCUS = GENERAL + DENSE + RANK
 APPS = ("county_walk", "KNexPCA", "KNex", "USCounties", "wrld_1deg")
 BIG_GENERAL = ("sparse8192", "sparse16384", "sparse32768")
+TRANSITION = tuple(f"rank{k}{target}" for target in ("LA", "SA", "LM") for k in (6, 8, 10, 12))
 # Each entry fixes the saved sample, number of timed rounds and case order.
 PANELS = {
     "main9": (9, 6, FOCUS),
     "focus9": (9, 7, FOCUS),
     "focus10": (10, 7, FOCUS),
     "main10": (10, 6, FOCUS),
+    "main14": (14, 6, FOCUS),
+    "focus14": (14, 7, FOCUS),
+    "focus15": (15, 7, FOCUS),
+    "main15": (15, 6, FOCUS),
+    "main-transition": (18, 6, TRANSITION),
+    "transition": (18, 7, TRANSITION),
     "both": (9, 5, GENERAL),
     "applications": (0, 5, APPS),
     "main-applications": (0, 6, APPS),
@@ -142,9 +149,14 @@ def main():
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--out", type=Path, help="New CSV summarizing all elapsed-time comparisons")
     parser.add_argument("--large", action="store_true", help="Require the supplementary size study")
+    parser.add_argument("--confirmation", action="store_true",
+                        help="Use fresh draws 14 and 15 and require the rank 6-12 study")
     args = parser.parse_args()
     builds, versions, identities = {}, {}, {}
-    panels = [p for p in PANELS if p not in ("large", "window") or args.large]
+    panels = [p for p, (sample, _, _) in PANELS.items()
+              if (sample != 11 or args.large)
+              and (sample not in (14, 15, 18) or args.confirmation)
+              and (p not in ("main9", "focus9", "main10", "focus10") or not args.confirmation)]
     rows = [row for panel in panels for row in verify_panel(
         panel, args.results, args.inputs, builds, versions, identities)]
     require(len(set(builds.values())) == 2, "Both builds use the same binary")

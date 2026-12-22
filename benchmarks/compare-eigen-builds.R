@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# From the repository root, supply two installed 2.0 libraries, a frozen
+# From the repository root, supply two distinct native 2.0 builds, a frozen
 # input directory, a new CSV, a sample number or "applications", and an even repeat count.
 # Optional remaining arguments are case names. Only one worker solves at a time.
 setup_worker <- function(lib, script, sample_id, reps) {
@@ -47,6 +47,10 @@ main <- function(args) {
   print(meta)
   shared <- c("R", "blas", "Matrix", "cases")
   stopifnot(identical(meta[[1]][shared], meta[[2]][shared]))
+  binaries <- vapply(meta, function(x) x$binary, character(1))
+  if (anyNA(binaries) || anyDuplicated(binaries)) {
+    stop("Expected two distinct native binaries. Reinstall both packages with --preclean.")
+  }
   ids <- meta[[1]]$cases
   if (length(args) > 6L) {
     requested <- args[-(1:6)]

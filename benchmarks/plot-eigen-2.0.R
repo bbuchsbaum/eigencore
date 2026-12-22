@@ -22,8 +22,10 @@ panel <- function(id) {
   stopifnot(all(d$n[7:9] == c(823, 1939, 3271)))
   d$speedup
 }
-a <- panel("focus9")
-b <- panel("focus10")
+draws <- if ("focus14" %in% x$panel) c(14L, 15L) else c(9L, 10L)
+stopifnot(setequal(grep("^focus", x$panel, value = TRUE), paste0("focus", draws)))
+a <- panel(paste0("focus", draws[1L]))
+b <- panel(paste0("focus", draws[2L]))
 limits <- range(c(-2, 1, floor(log2(c(a, b))), ceiling(log2(c(a, b)))))
 
 png(args[2L], width = 1936, height = 1800, res = 168, type = "cairo", bg = "white")
@@ -49,8 +51,8 @@ write_at(px(ticks), 121, format(ticks, trim = TRUE, drop0trailing = TRUE), gray,
          align = 0.5)
 points(806, 107, pch = 16, col = first, cex = 0.98)
 points(885, 107, pch = 23, col = second, bg = "white", cex = 0.97, lwd = 1.9)
-write_at(842, 107, "Draw 9", first, 0.85, TRUE, 0.5)
-write_at(923, 107, "Draw 10", second, 0.85, TRUE, 0.5)
+write_at(842, 107, paste("Draw", draws[1L]), first, 0.85, TRUE, 0.5)
+write_at(923, 107, paste("Draw", draws[2L]), second, 0.85, TRUE, 0.5)
 titles <- c("Nonsymmetric", "One dense symmetric eigenvector", "Higher-rank sparse symmetric")
 for (section in 1:3) {
   top <- 148 + (section - 1) * 229
