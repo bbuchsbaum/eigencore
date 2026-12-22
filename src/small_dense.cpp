@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 #include "eigencore_common.h"
 #include <R.h>
@@ -2446,43 +2447,55 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP A_, SEXP X_, SEXP sign_,
     return pack();
   }
   const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(n);
-  std::vector<double> H(nn, 0.0);
+  // DPOTRF and DSYRK read only the initialized lower triangle. For a
+  // single vector, form its rank-one update as the triangle is copied.
+  std::unique_ptr<double[]> H(new double[nn]);
+  const double* x = (k == 1 && gamma > 0.0) ? REAL(X_) : nullptr;
   const double* A = REAL(A_);
   for (int j = 0; j < n; ++j) {
     const size_t col = static_cast<size_t>(j) * static_cast<size_t>(n);
-    for (int i = j; i < n; ++i) {
-      H[col + static_cast<size_t>(i)] = sign * A[col + static_cast<size_t>(i)];
+    if (x) {
+      const double weight = gamma * x[j];
+      for (int i = j; i < n; ++i) H[col + i] = sign * A[col + i] + weight * x[i];
+    } else {
+      for (int i = j; i < n; ++i) H[col + i] = sign * A[col + i];
     }
   }
   const char uplo = 'L';
-  if (k > 0 && gamma > 0.0) {
+  if (k > 1 && gamma > 0.0) {
     const char trans = 'N';
     const double one = 1.0;
     F77_CALL(dsyrk)(&uplo, &trans, &n, &k, &gamma, REAL(X_), &n, &one,
-                    H.data(), &n FCONE FCONE);
+                    H.get(), &n FCONE FCONE);
   }
   for (int i = 0; i < n; ++i) {
     const size_t ii = static_cast<size_t>(i) * (static_cast<size_t>(n) + 1);
     H[ii] -= s;
   }
   int info = 0;
-  F77_CALL(dpotrf)(&uplo, &n, H.data(), &n, &info FCONE);
+  F77_CALL(dpotrf)(&uplo, &n, H.get(), &n, &info FCONE);
   if (info < 0) {
     error("LAPACK dpotrf failed with info=%d", info);
   }
   out[0] = static_cast<double>(info);
   if (info == 0) {
-    double frob2 = 0.0;
+    double squares[8] = {};
     double min_diag = R_PosInf;
     for (int j = 0; j < n; ++j) {
       const size_t col = static_cast<size_t>(j) * static_cast<size_t>(n);
       const double d = H[col + static_cast<size_t>(j)];
       if (d * d < min_diag) min_diag = d * d;
-      for (int i = j; i < n; ++i) {
-        const double v = H[col + static_cast<size_t>(i)];
-        frob2 += v * v;
+      int i = j;
+      for (; i <= n - 8; i += 8) {
+        for (int r = 0; r < 8; ++r) {
+          const double v = H[col + i + r];
+          squares[r] += v * v;
+        }
       }
+      for (; i < n; ++i) squares[0] += H[col + i] * H[col + i];
     }
+    double frob2 = 0.0;
+    for (double value : squares) frob2 += value;
     if (!R_FINITE(frob2)) {
       out[0] = static_cast<double>(n + 1);
     }

@@ -1,3 +1,29 @@
+test_that("deflated Cholesky reports the trace and smallest squared pivot", {
+  factor_stats <- function(A, X, sign, shift, gamma) {
+    .Call("eigencore_dense_deflated_cholesky", A, X, sign, shift, gamma,
+          PACKAGE = "eigencore")
+  }
+  set.seed(489L)
+  for (n in c(1L, 7L, 8L, 9L, 17L, 65L)) {
+    A <- crossprod(matrix(rnorm(n * n), n)) / n
+    for (k in c(0L, 1L, 3L)) {
+      X <- matrix(rnorm(n * k), n, k)
+      H <- A + diag(2, n)
+      if (k > 0L) H <- H + 0.25 * tcrossprod(X)
+      stats <- factor_stats(-A, X, -1, -2, 0.25)
+      expect_equal(stats[[1L]], 0)
+      expect_equal(stats[[2L]], sum(diag(H)), tolerance = 1e-12)
+      expect_equal(stats[[3L]], min(diag(chol(H))^2), tolerance = 1e-12)
+    }
+  }
+
+  # The only negative direction lies in the deflated space.
+  A <- diag(c(-1, rep(2, 16L)))
+  X <- diag(17)[, 1, drop = FALSE]
+  expect_gt(factor_stats(A, X, 1, 0, 0.5)[[1L]], 0)
+  expect_equal(factor_stats(A, X, 1, 0, 2), c(0, 33, 1), tolerance = 1e-12)
+})
+
 test_that("a dense magnitude certificate checks both tails, including an empty one", {
   old <- options(eigencore.completeness_cholesky_min_n = 10)
   on.exit(options(old), add = TRUE)
