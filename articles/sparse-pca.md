@@ -81,8 +81,8 @@ fit
 #>   method: native certified implicit Gram SVD (thick-restart Lanczos) 
 #>   target: largest 
 #>   max residual: 2.463127e-11 
-#>   max backward error: 5.230634e-11 
-#>   max orthogonality loss: 1.362799e-14 
+#>   max backward error: 5.230632e-11 
+#>   max orthogonality loss: 1.366095e-14 
 #>   norm bound: two_norm_lower_bound 
 #>   scale estimated: FALSE 
 #>   certificate: passed
@@ -109,7 +109,7 @@ pass:
 fit$certificate$passed
 #> [1] TRUE
 fit$certificate$max_backward_error
-#> [1] 5.230634e-11
+#> [1] 5.230632e-11
 fit$certificate$norm_bound_type
 #> [1] "two_norm_lower_bound"
 fit$certificate$scale_is_estimate
@@ -136,7 +136,7 @@ dense matrix directly. Check it:
 ``` r
 
 max(abs(sort(fit$d, decreasing = TRUE) - sort(all_sv[1:5], decreasing = TRUE)))
-#> [1] 4.440892e-16
+#> [1] 3.330669e-16
 ```
 
 The two agree to machine precision. `dense_centered` above was built

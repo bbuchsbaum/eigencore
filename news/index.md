@@ -2,24 +2,23 @@
 
 ## eigencore 2.0.0
 
-eigencore 2.0.0 makes `certificate$passed` mean “the returned set is the
-requested one and every pair is accurate”, adds eigenvalue counting,
-interval targets and first-class complex Hermitian problems, and closes
-most of the single-thread speed gap to RSpectra. Every route was swept
-by a differential oracle (15000 cases at the extended level: no
-certified wrong answers) and by ASan/UBSan and valgrind.
+eigencore 2.0.0 checks both the accuracy of the returned pairs and
+whether the solver found the requested part of the spectrum. The
+certificate distinguishes an exact count from a numerical probe. This
+release also adds eigenvalue counting, interval targets and complex
+Hermitian solvers.
 
 ### Breaking changes
 
 - **Strict `certificate$passed`.** `passed` is now `TRUE` only when the
-  residuals are certified *and* the returned set was verified to be the
-  requested one (`certificate$target_completeness` is `"exact"`,
-  `"inertia_verified"`, `"probed"` or `"repaired"`). Previously a result
-  with certified residuals passed even if it had missed a wanted
-  eigenvalue. The two halves are reported separately as
-  `residual_passed` and `target_passed`.
-  `options(eigencore.require_completeness = FALSE)` restores the old
-  meaning.
+  residuals are certified *and* the target check passed
+  (`certificate$target_completeness` is `"exact"`, `"inertia_verified"`,
+  `"probed"` or `"repaired"`). Previously a result with certified
+  residuals passed even if it had missed a wanted eigenvalue. The two
+  halves are reported separately as `residual_passed` and
+  `target_passed`. `options(eigencore.require_completeness = FALSE)`
+  restores the old meaning. A successful probe supplies numerical
+  evidence and can still miss an eigenvalue on a crowded boundary.
 - **Two-norm backward errors.** Backward errors use the standard
   normwise 2-norm definition instead of Frobenius scaling, so they are
   larger than in 1.x and some borderline results now fail (see
@@ -44,22 +43,118 @@ certified wrong answers) and by ASan/UBSan and valgrind.
 - Complex Hermitian problems on every iterative route (dense, sparse via
   [`complex_operator()`](https://bbuchsbaum.github.io/eigencore/reference/complex_operator.md),
   matrix-free, pencils), with verified completeness.
-- Speed: centred sparse PCA now runs at RSpectra’s speed (it was 4.5x
-  slower); nonsymmetric solves need 2.4-8x fewer operator applications;
-  dense completeness checks use one Cholesky factorisation; sparse
-  shift-invert, dense symmetric and supernodal LDL’ solves have less
-  overhead. Remaining gaps to RSpectra (1.7-2.7x on sparse symmetric,
-  SVD, shift-invert and nonsymmetric cases at one thread) are mostly the
-  certification and completeness work RSpectra does not do.
-- Multithreading degrades gracefully on busy machines (an OpenMP team
-  governor and per-region work thresholds) instead of slowing down
-  10-80x.
-- Reproducible benchmark suite (`inst/benchmarks/run-suite.R`) with
-  stored results behind the README table and the benchmarks article.
+- Faster leading dense eigenvectors, higher-rank sparse eigenproblems
+  and nonsymmetric solves. Explicit subspace limits remain in force.
+- The OpenMP team size adapts to the workload. The benchmark suite
+  (`inst/benchmarks/run-suite.R`) records timings and checks the
+  answers.
 
-The sections below give the details.
+### Leading eigenvectors and higher ranks
+
+- On exactly symmetric dense matrices of order at least 512, automatic
+  single-vector searches can expand to 96 columns and check early for
+  convergence. A separated leading value can be verified from the spread
+  of the spectrum. Magnitude targets check both ends of the spectrum. On
+  Apple silicon, longer scalar searches can reuse up to 24 MiB of packed
+  matrix panels. The result reports this storage in
+  `operator_bytes_allocated`. Dense inertia checks use blocked column
+  sums to compute the matrix 1-norm. On Apple silicon they also pad the
+  Cholesky workspace to reduce cache contention between columns.
+- For at least six requested eigenpairs on eligible symmetric sparse
+  matrices, automatic Lanczos adapts the basis as vectors converge. It
+  respects the `eigencore.lanczos_sparse_row_nnz` threshold (64 by
+  default). Explicit
+  [`lanczos()`](https://bbuchsbaum.github.io/eigencore/reference/lanczos.md)
+  keeps a fixed limit. Additional basis storage is capped at 32 MiB. The
+  solver reuses matrix products between checks, then reapplies the
+  original matrix to the final vectors. Independent directions help
+  recover missing copies of repeated roots.
+- On one thread, longer Arnoldi and adaptive Lanczos searches can group
+  short sparse rows of equal length. The extra workspace is limited to
+  16 MiB per native solve. Lanczos reports the allocation in
+  `operator_bytes_allocated` and Arnoldi in
+  `restart$native_workspace_bytes`.
+- Short scalar Lanczos and Golub-Kahan recurrences now subtract
+  projections in a fixed order, including in the reference Lanczos
+  solver. On Apple silicon, the alignment of the workspace could
+  previously change the last few digits between runs with the same seed.
+- Krylov–Schur keeps its final residual estimates when the restart
+  budget ends on a scheduled basis expansion. Previously the unused
+  expansion could overwrite the estimates with uninitialized workspace.
+  Dense Arnoldi solves also report the storage used by a transposed copy
+  of the matrix in `restart$native_workspace_bytes`.
+
+### Sparse eigenproblems
+
+- For eigenvalues nearest zero on sparse matrices of order at most 128,
+  an automatic Lanczos search can use the full basis. This also works
+  when zero is a repeated eigenvalue. If a small sparse generalized
+  problem fails certification, the automatic solver can try a zero
+  shift. It keeps the first result when the factorization fails or the
+  new eigenpairs fail verification. Explicit work limits disable the
+  retry.
+- Disconnected graphs can supply several independent eigenvectors at the
+  same spectral edge. The automatic solver checks a scaled row bound,
+  then verifies the selected vectors and the requested spectrum.
+- For a connected reversible walk, eigencore checks detailed balance and
+  uses a symmetric matrix to find the eigenvalues with largest real
+  part. It checks the right and requested left vectors on the original
+  matrix. The stationary pair needs no factorization. Larger requests
+  use this route only when the factor fits a conservative storage bound.
+- If an automatic tridiagonal shift-invert solve cannot certify the
+  requested largest or smallest eigenpairs, eigencore selects them by
+  index from the two diagonals. The original plan and the work of the
+  first attempt remain available. Explicit shifts and iteration or
+  subspace limits keep their original behaviour.
+- With a compatible Matrix installation, sparse eigenvalue counts and
+  shift-invert solves release the temporary factor when a pivot is zero.
+  Later shifts can still reuse the last successful factor. If symbolic
+  analysis is unavailable, cost estimates use the factor’s column counts
+  when possible and a full triangular bound otherwise.
+- Automatic solves can now recognise a common row and column permutation
+  with one-by-one and two-by-two diagonal blocks. The block spectrum
+  supplies an exact target check. Substitution computes just the
+  requested eigenvectors and checks them on the original sparse matrix.
+  An immediate solve finds the blocks once. A saved plan recomputes the
+  vectors on each solve. Larger cycles, nearly repeated selected roots
+  and unsuccessful substitutions retain the native Arnoldi route.
+- When separately computed sparse interval slices lose orthogonality,
+  eigencore can now re-diagonalise the selected span. It accepts a
+  repair only at full rank, rechecks the pairs and verifies the
+  independent count. Each slice uses the final certificate’s two-norm
+  error test to decide when to stop, including for generalized problems.
+
+### Numerical accuracy at extreme scales
+
+- The real Lanczos and Arnoldi kernels now keep their recurrences and
+  projected Schur forms in range when the input changes units.
+  Eigenvalues, residuals and residual histories stay in the input units.
+  Verification still uses spectral-norm bounds and checks the requested
+  set.
+- Sparse symmetry checks now use a relative maximum-entry tolerance.
+  Nonsymmetric completeness checks reuse the general Schur form and the
+  residuals of its eigenvectors. Both changes prevent an unintended
+  symmetric solve. Refined Arnoldi extraction also reuses the Schur
+  roots.
+- The certificate now handles norms whose squares underflow or overflow.
+  An overflowing sum in the error denominator could previously report
+  zero backward error for an inaccurate eigenpair.
+- When at least half of a sparse column consists of implicit zeros,
+  eigencore now centers it using the raw moments. Subtracting the first
+  stored entry from every implicit zero could lose precision or give a
+  non-finite centered sum of squares even when the result fit in range.
 
 ### Completeness repair accuracy
+
+- [`both_ends()`](https://bbuchsbaum.github.io/eigencore/reference/both_ends.md)
+  now chooses distinct eigenvectors when a repeated value spans both
+  ends of the selection. This prevents a short result from dense LAPACK
+  or a spurious rank error from LOBPCG.
+
+- When a short Golub-Kahan solve misses repeated singular values,
+  eigencore scales the Gram operator and solves for missing directions
+  more accurately. It checks both singular-vector equations in the
+  original units.
 
 - The Hermitian completeness repair solves its deflated complement in
   the probe’s transformed space (squared shift or shift-invert) to 1/100
@@ -236,41 +331,27 @@ The sections below give the details.
 - The oracle generator has a new `ring` nonsymmetric spectrum (half of
   the former `complex_pairs` cases).
 
-### Nonsymmetric Krylov-Schur restart (P28)
+### Nonsymmetric Krylov-Schur restarts
 
-- The native real Krylov-Schur kernel grows its subspace when
-  convergence stalls. It starts at the ARPACK size `max(2k + 1, 20)`.
-  After 25 restarts without the wanted values converging, it doubles the
-  subspace, up to 4x that size (and a 1 GiB basis budget). The kept
-  Krylov-Schur decomposition carries over unchanged. Well-separated
-  spectra converge before the first doubling and run as before. A
-  requested `max_subspace` stays fixed. On the clustered disk edge of a
-  random sparse n = 20000
-  [`largest_magnitude()`](https://bbuchsbaum.github.io/eigencore/reference/largest_magnitude.md)
-  k = 6 problem, the fixed 20-column subspace needed 400-1000 restarts
-  (5k-17k operator columns, heavy-tailed by start vector). The grown
-  subspace needs 1.5k-3k, and its converged set is more often the true
-  one, so the completeness probe repairs less often.
-- The restart keep count `k + min(nconv, (ncv - k) / 2)` now uses the
-  number of wanted values converged in the current projected matrix, as
-  ARPACK and Spectra do, instead of the count from the previous restart.
-- The nonsymmetric completeness probe’s default Krylov-Schur subspace
-  (`eigencore.nonsym_probe_subspace`) is now 80 (was 60). The larger
-  subspace explores more per restart and needed fewer operator columns
-  on seven random sparse n = 20000 cases (14 s vs 23 s probe CPU in
-  total). The verdict logic, tolerances, wanted count and fresh random
-  start are unchanged.
-- Benchmark `nonsym_sparse_n20000_LM_k6`, 1 thread, same loaded machine:
-  12.1-12.9 s down to 4.6-5.1 s CPU, and 9710 down to 2822 operator
-  columns (main solve 1854, probe 968, no repair round). RSpectra took
-  3.1 s for 3947 columns and returned the wrong set. Random sparse n =
-  20000
-  [`largest_magnitude()`](https://bbuchsbaum.github.io/eigencore/reference/largest_magnitude.md)
-  k = 20: 57-88 s down to 8.7 s, and
-  [`largest_real()`](https://bbuchsbaum.github.io/eigencore/reference/largest_real.md)
-  k = 6: 15-25 s down to 8 s. These figures predate P27’s
-  boundary-resolution pass, which brings the benchmark to 3990 columns
-  and about 7.7 s.
+- Native Arnoldi starts at `min(n, max(2k + 1, 20))` and doubles the
+  subspace after 12 unsuccessful restarts at a given size. The growth
+  limit remains four times the initial width, subject to a 1 GiB basis
+  budget. An explicitly requested subspace stays fixed.
+- Each restart retains nearby Schur directions alongside the requested
+  roots. Only the retained block needs eigenvectors. Conjugate pairs
+  stay together, including when ranking the adjoint solve by distance to
+  the right eigenvalues.
+- Long solves can reuse a transpose of a dense matrix or group short
+  sparse rows of equal length. Each scratch copy is limited to 16 MiB.
+- The independent search for missing roots starts with 56 columns for
+  real-part and largest-magnitude targets when `n - 2k > 160` and
+  `n <= 2048`. Other problems keep the 80-column default. The
+  `eigencore.nonsym_probe_subspace` option still takes precedence.
+  Crowded boundaries still require a wider independent check.
+- When individually accurate left eigenvectors fail the biorthogonality
+  check, eigencore can correct small overlaps within their span. It uses
+  the correction only if both biorthogonality and the left residuals
+  pass a new check against the original operator.
 
 ### Native-code assurance findings F4-F7
 

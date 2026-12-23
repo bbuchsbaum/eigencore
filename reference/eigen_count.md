@@ -84,8 +84,10 @@ Factorisations by storage:
   trace);
 
 - sparse (`dsCMatrix`, symmetric `dgCMatrix`, other sparse classes):
-  CHOLMOD simplicial \\LDL^T\\ with an AMD fill-reducing ordering via
-  [`Matrix::Cholesky()`](https://rdrr.io/pkg/Matrix/man/Cholesky-methods.html).
+  CHOLMOD simplicial \\LDL^T\\ with a fill-reducing ordering via the
+  Matrix C interface, falling back to
+  [`Matrix::Cholesky()`](https://rdrr.io/pkg/Matrix/man/Cholesky-methods.html)
+  when the installed Matrix ABI differs from the build.
 
 **Reliability.** The computed inertia is exact for a nearby matrix
 `A - sigma B + E`. `eigen_count()` bounds `||E||` by

@@ -6,13 +6,10 @@ big sparse data, spectral embeddings, LSA, and low-rank approximation.
 It also certifies real symmetric positive-semidefinite (PSD) geometry,
 including singular forms whose null spaces must remain explicit.
 
-eigencore focuses on three things:
-
-1.  **Every result is checked.** Each call returns residuals, a
-    backward-error bound, orthogonality loss, and a single
-    `passed`/`failed` flag. The backward error uses the standard 2-norm
-    definition with a denominator that never exceeds `||A||_2`, so a
-    certificate can only over-state the error.
+1.  **Accuracy and target checks.** A small residual can belong to the
+    wrong eigenvalue. By default, `certificate$passed` requires both the
+    residual and target checks to pass. Check `target_completeness` to
+    distinguish a count from a numerical probe.
 2.  **Centering and scaling without densifying.** Explicitly centering a
     sparse matrix for PCA can require a dense copy. eigencore solves the
     centered (or scaled, or composed) problem as an operator, without
@@ -300,16 +297,13 @@ grey.](reference/figures/README-spectrum-1.png)
 
 ## Benchmarks
 
-The table is drawn from stored results of the benchmark suite
-(`inst/benchmarks/results/`, profile `standard`), not timed when this
-README is built. Times are medians over repeated calls; eigencore’s
-include building its certificate, the other packages do no
-certification. Every method’s output is checked independently by the
-suite (2-norm backward error, error against a trusted reference, and
-whether the wanted eigenvalues were actually returned); † marks a result
-that missed part of the wanted set. RSpectra and irlba are
-single-threaded here; “n/a” means the method does not apply or the dense
-problem was too large.
+This table reports the archived standard run at commit `9d7130c3`. It
+predates the latest eigensolver changes. Times are medians over repeated
+calls and include eigencore’s certification. The suite checks every
+method’s 2-norm backward error and compares the returned values with a
+reference. A dagger (†) marks a missed part of the requested spectrum.
+RSpectra and irlba ran on one thread. “n/a” means the method did not
+apply or the dense problem was too large.
 
 | Problem | eigencore (1 thr) | eigencore (4 thr) | RSpectra | irlba | base R | eigencore / RSpectra | certified |
 |----|---:|---:|---:|---:|---:|---:|:--:|
@@ -392,15 +386,18 @@ fails.
 
 ## Status
 
-eigencore 1.3.0 is the current release. Its additive API includes
-certified real-double PSD factors, image-space reduction, strict
-singular solves, metric block primitives, dense Gram factors, and
-non-densifying structural sparse Gram and graph-Laplacian paths. The
-generalized-eigen `B`/`metric=` surface remains SPD-only; singular forms
-use explicit image reduction. The exported API is frozen by snapshot
-tests, and breaking changes follow semantic versioning. Unsupported
-solver or PSD capability families remain visibly unavailable rather than
-silently falling back.
+This branch targets **eigencore 2.0.0**. The [CRAN
+release](https://cran.r-project.org/package=eigencore) was 1.0.4 on 22
+December 2026. When upgrading from 1.x, rebuild saved plans, restart
+states and PSD factors. The identity format has changed. Certificates
+now use a 2-norm backward error and check whether the solver found the
+requested values. See
+[NEWS](https://bbuchsbaum.github.io/eigencore/NEWS.md) for the migration
+details.
+
+Generalized eigenproblems require a positive-definite metric. For a
+singular positive-semidefinite form, explicitly reduce the problem to
+its image.
 
 ## License
 
