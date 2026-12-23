@@ -1,0 +1,97 @@
+# Each dense four-by-four diagonal block has the two supplied roots and
+# their conjugates. A real orthogonal change of basis hides the 2x2 blocks.
+filter_blocks <- function(z) {
+  U <- qr.Q(qr(matrix(rnorm(16), 4L)))
+  block <- function(z) matrix(c(Re(z), Im(z), -Im(z), Re(z)), 2L)
+  blocks <- lapply(seq.int(1L, length(z), 2L), function(i) {
+    M <- matrix(0, 4L, 4L)
+    M[1:2, 1:2] <- block(z[i])
+    M[3:4, 3:4] <- block(z[i + 1L])
+    U %*% M %*% t(U)
+  })
+  methods::as(Matrix::bdiag(blocks), "generalMatrix")
+}
+
+test_that("the sparse trial respects requests for ordinary Arnoldi", {
+  set.seed(927)
+  A <- Matrix::rsparsematrix(525L, 525L, 6 / 525)
+  P <- eigen_problem(A, target = largest_real())
+  trial <- function(...) {
+    plan_solver(P, k = 4L, left_vectors = "none", ...)$controls$polynomial_trial
+  }
+  expect_identical(trial()$polynomial, "taylor")
+  expect_null(trial(method = auto(max_subspace = 28L)))
+  expect_null(trial(maxit = 1L))
+  expect_null(trial(certify = FALSE))
+  expect_null(trial(vectors = FALSE))
+  expect_null(plan_solver(P, k = 4L, left_vectors = "compute")$controls$polynomial_trial)
+  old <- options(eigencore.nonsym_probe_subspace = 61L)
+  on.exit(options(old))
+  expect_null(trial())
+})
+
+test_that("projection on A distinguishes roots that have the same seventh power", {
+  set.seed(842)
+  z <- 2 * exp(2i * pi * (1:3) / 7)
+  A <- filter_blocks(c(z, 1.91 + .1i, runif(252, -.9, .9) + .11i))
+  fit <- eig_partial(A, 6L, largest_magnitude(), seed = 88L, left_vectors = "none",
+                     allow_dense_fallback = "never")
+  expect_true(fit$certificate$passed)
+  ref <- c(z, Conj(z))
+  dist <- Mod(outer(ref, fit$values, "-"))
+  expect_true(all(rowSums(dist < 1e-7) == 1L))
+  expect_true(all(colSums(dist < 1e-7) == 1L))
+  tr <- fit$restart$polynomial_trial
+  expect_identical(tr$polynomial, "power")
+  expect_equal(tr$attempt$matvecs, tr$degree * tr$filtered_products + tr$projection_columns)
+  expect_equal(work(fit)$operator_columns, fit$matvecs)
+  expect_lt(work(fit)$operator_block_calls, fit$matvecs)
+})
+
+test_that("the unfiltered probe rejects Taylor ordering dominated by imaginary roots", {
+  set.seed(841)
+  z <- c(1.7 + .3i, 1.5 + .1i, seq(3.65, 2.60, length.out = 21) * 1i,
+         runif(233, -.99, 1) + .03i)
+  A <- filter_blocks(z)
+  for (s in c(2^-190, 2^190)) {
+    state <- .Random.seed
+    fit <- eig_partial(A * s, 4L, largest_real(), seed = 88L, left_vectors = "none",
+                       allow_dense_fallback = "never")
+    expect_identical(.Random.seed, state)
+    tr <- fit$restart$polynomial_trial
+    expect_identical(tr$polynomial, "taylor")
+    expect_false(tr$accepted)
+    expect_true(fit$certificate$passed)
+    expect_equal(Re(fit$values) / s, rep(c(1.7, 1.5), each = 2), tolerance = 1e-7)
+    expect_equal(abs(Im(fit$values)) / s, rep(c(.3, .1), each = 2), tolerance = 1e-7)
+    expect_equal(fit$matvecs, tr$matvecs + sum(fit$restart$attempt_history$matvecs) +
+                   fit$certificate$completeness$operator_columns)
+    expect_equal(work(fit)$operator_columns, fit$matvecs)
+    expect_equal(work(fit)$certification_operator_columns,
+                 4L * (1L + nrow(fit$restart$attempt_history)))
+  }
+})
+
+test_that("a successful filtered search certifies the original matrix", {
+  set.seed(843)
+  z <- c(2 + .7i, 1.98 + .2i, 1.97 + .06i, runif(253, -1, 1) + .71i)
+  A <- filter_blocks(z)
+  for (sign in c(1, -1)) {
+    target <- if (sign == 1) largest_real() else smallest_real()
+    fit <- eig_partial(sign * A, 4L, target, seed = 88L, left_vectors = "none",
+                       allow_dense_fallback = "never")
+    trial <- fit$restart$polynomial_trial
+    expect_true(trial$accepted)
+    expect_identical(fit$certificate$target_completeness, "probed")
+    expect_true(fit$certificate$passed)
+    expect_gt(trial$probe_columns, 0L)
+    expect_equal(fit$matvecs, trial$attempt$matvecs + trial$probe_columns)
+    expect_equal(sign * Re(fit$values), rep(c(2, 1.98), each = 2), tolerance = 1e-8)
+    X <- fit$vectors
+    AX <- as.matrix(A %*% Re(X)) + 1i * as.matrix(A %*% Im(X))
+    residuals <- sqrt(colSums(Mod(sign * AX - sweep(X, 2, fit$values, "*"))^2))
+    expect_lt(max(residuals), 1e-8)
+    expect_lt(max(abs(fit$certificate$residuals - residuals)), 1e-12)
+    expect_lt(max(abs(fit$restart$refined_residual_estimates - residuals)), 1e-12)
+  }
+})

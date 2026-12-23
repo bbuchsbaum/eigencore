@@ -1054,11 +1054,11 @@ extern "C" SEXP eigencore_arnoldi_refined_ritz(SEXP V_, SEXP H_,
   const int m = asInteger(iterations_);
   const int k = LENGTH(values_);
   if (n < 1 || m < 1 || k < 1 ||
-      v_cols < m || h_rows < m + 1 || h_cols < m) {
+      v_cols < m || h_rows <= m || h_cols < m) {
     error("invalid native Arnoldi refined extraction dimensions");
   }
   if (!eigencore_int_indexable(static_cast<int64_t>(n) * k) ||
-      !eigencore_int_indexable(static_cast<int64_t>(m + 1) * m)) {
+      !eigencore_int_indexable(static_cast<int64_t>(h_rows) * m)) {
     error("native Arnoldi refined extraction dimensions exceed LP64 BLAS/R integer range");
   }
 
@@ -1069,7 +1069,9 @@ extern "C" SEXP eigencore_arnoldi_refined_ritz(SEXP V_, SEXP H_,
   const double* V = REAL(V_);
   const double* H = REAL(H_);
   const Rcomplex* values = COMPLEX(values_);
-  const int rows = m + 1;
+  // Ordinary Arnoldi has one residual row. An independently projected
+  // subspace can have a triangular residual block instead.
+  const int rows = h_rows;
 
   // All workspace sizes depend only on the loop-invariant m and rows, so
   // allocate once and run the zgesvd workspace query once, outside the loop.
@@ -1384,6 +1386,67 @@ extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
     nrow, REAL(start_), asInteger(k_),
     asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
     asReal(tol_), asInteger(maxit_), nullptr, 0, arnoldi_subspace_limit(maxit_)
+  );
+  EIGENCORE_ENTRY_END
+}
+
+// A bounded search for a trial space on very sparse matrices. The
+// polynomial is applied one product at a time, never assembled. Its
+// roots and residuals are discarded before extraction on the original A.
+struct SparseArnoldiFilter {
+  krylov::ShortRows rows;
+  int degree;
+  bool taylor;
+  double* scratch;
+};
+
+static int arnoldi_filtered_apply(void* impl, EigencoreTranspose op, int64_t cols,
+                                  const double* x, int64_t ldx, double alpha,
+                                  double beta, double* y, int64_t ldy,
+                                  EigencoreWorkspace* workspace) {
+  auto* filter = static_cast<SparseArnoldiFilter*>(impl);
+  const int n = static_cast<int>(filter->rows.matrix->cols);
+  if (op != EIGENCORE_TRANSPOSE_NONE || cols != 1 || ldx < n || ldy < n ||
+      alpha != 1.0 || beta != 0.0) return -1;
+  const double* prev = x;
+  for (int j = filter->degree; j > 0; --j) {
+    double* next = (j % 2) ? y : filter->scratch;
+    int rc = krylov::apply_csc(&filter->rows, op, 1, prev, n, 1.0, 0.0,
+                               next, n, workspace);
+    if (rc) return rc;
+    // Horner evaluation of sum_{j=0}^d M^j / j!, where M is the
+    // signed, scaled matrix. For a magnitude search use M^d directly.
+    if (filter->taylor) {
+      const double weight = 1.0 / j;
+      for (int i = 0; i < n; ++i) next[i] = x[i] + weight * next[i];
+    }
+    prev = next;
+  }
+  return 0;
+}
+
+extern "C" SEXP eigencore_arnoldi_ks_filter(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
+                                              SEXP start_, SEXP k_, SEXP m_,
+                                              SEXP degree_, SEXP taylor_,
+                                              SEXP tol_, SEXP maxit_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isInteger(i_) || !isInteger(p_) || !isReal(x_) || !isInteger(dim_) ||
+      LENGTH(dim_) != 2 || !isReal(start_)) {
+    error("invalid sparse Arnoldi filter inputs");
+  }
+  eigencore_validate_csc_structure(i_, p_, x_, dim_, "sparse Arnoldi filter");
+  const int n = INTEGER(dim_)[0];
+  const int degree = asInteger(degree_);
+  if (n < 1 || n != INTEGER(dim_)[1] || LENGTH(start_) != n ||
+      degree < 2 || degree > 16 || asLogical(taylor_) == NA_LOGICAL) {
+    error("invalid sparse Arnoldi filter dimensions or degree");
+  }
+  CSCOperator matrix = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
+  SparseArnoldiFilter filter = {{&matrix, true}, degree, asLogical(taylor_) == TRUE,
+    reinterpret_cast<double*>(R_alloc(n, sizeof(double)))};
+  return native_krylov_schur_impl(
+    &filter, arnoldi_filtered_apply, n, REAL(start_), asInteger(k_), asInteger(m_),
+    {ARNOLDI_TARGET_LARGEST_MAGNITUDE, nullptr, 0}, asReal(tol_), asInteger(maxit_)
   );
   EIGENCORE_ENTRY_END
 }

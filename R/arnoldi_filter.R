@@ -1,0 +1,111 @@
+# A polynomial can increase separation at an exterior edge, trading cheap
+# sparse products for fewer orthogonalizations and Schur solves. Use it
+# only as a bounded trial for an unconstrained, right-only automatic solve.
+# sparse_general_candidate() has already excluded explicit controls.
+sparse_arnoldi_filter <- function(problem, k, execution) {
+  op <- problem$A
+  n <- op$dim[[1L]]
+  A <- op$metadata$matrix
+  kind <- problem$target$kind
+  if (!identical(execution$left_vectors, "none") || !isTRUE(execution$vectors) ||
+      n < 512L || n > 4096L || k < 3L || k > 12L || !inherits(A, "dgCMatrix") ||
+      !kind %in% c("largest_magnitude", "largest_real", "smallest_real") ||
+      length(A@x) < 3 * n || length(A@x) > 12 * n) return(NULL)
+  if (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
+      !is.null(getOption("eigencore.completeness_max_rounds"))) return(NULL)
+  rms <- op$metadata$frobenius_norm / sqrt(n)
+  if (length(rms) != 1L || !is.finite(rms) || rms < 1e-100 || rms > 1e100 ||
+      !isTRUE(max(op$metadata$column_sum_squares) <= (4 * rms)^2)) return(NULL)
+  # An odd power distinguishes opposite real roots. The real-part
+  # heuristic approximates exp(+/- t A). Neither gives a verdict on
+  # multiplicity, aliases, or ordering in the original spectrum.
+  taylor <- kind != "largest_magnitude"
+  list(polynomial = if (taylor) "taylor" else "power",
+       degree = if (taylor) 12L else 7L, width = 32L, cycles = 8L,
+       scale = switch(kind, largest_real = 6, smallest_real = -6, 1) / rms)
+}
+
+# For the trial basis X, decompose A X = X T + Q R. Minimizing
+# ||[T - lambda I; R] y|| gives the refined vector X y for the original
+# matrix. The extracted residual is always measured anew on A.
+sparse_arnoldi_trial_space <- function(op, start, k, filter, tol) {
+  At <- native_arnoldi_kernel_transpose(native_arnoldi_kernel(op))
+  cycle <- .Call(
+    eigencore_arnoldi_ks_filter, At@i, At@p, At@x * filter$scale, At@Dim,
+    start, k, filter$width, filter$degree, filter$polynomial == "taylor",
+    max(100 * .Machine$double.eps, tol / 10), filter$cycles
+  )
+  m <- cycle$iterations
+  X <- cycle$V[, seq_len(m), drop = FALSE]
+  AX <- nonsym_apply(op, X)
+  T <- crossprod(X, AX)
+  decomp <- qr(AX - X %*% T, tol = 0)
+  R <- qr.R(decomp)[, order(decomp$pivot), drop = FALSE]
+  cycle$H <- rbind(T, R)
+  cycle$V <- X
+  cycle$schur_values <- NULL
+  cycle$residual_estimates <- NULL
+  cycle$matvecs <- cycle$matvecs * filter$degree + m
+  cycle$native_workspace_bytes <- cycle$native_workspace_bytes + 8 * nrow(X)
+  cycle
+}
+
+# A filtered solve is accepted only with the ordinary residual certificate
+# and a clean, independent, unfiltered complement search. If either test
+# fails, restart the original algorithm from the same random vector.
+sparse_arnoldi_search <- function(plan, op, k, target, tol, ordinary) {
+  filter <- plan$controls$polynomial_trial
+  start <- stats::rnorm(op$dim[[1L]])
+  start <- start / sqrt(sum(start^2))
+  trial <- native_arnoldi_general(
+    op, k, target, tol, maxit = filter$width, max_restarts = 0L,
+    extraction = "refined_ritz", krylov_schur_maxit = filter$cycles,
+    start = start, filter = filter
+  )
+  history <- trial$restart$attempt_history
+  if (isTRUE(history$krylov_schur_converged) && isTRUE(trial$certificate$passed)) {
+    trial <- nonsym_completeness_after_arnoldi(op, trial, k, target, tol, TRUE, plan)
+  }
+  status <- trial$certificate$target_completeness %||% "not_checked"
+  accepted <- isTRUE(trial$certificate$passed) && identical(status, "probed")
+  probe <- trial$certificate$completeness
+  record <- c(filter, list(
+    accepted = accepted, target_completeness = status,
+    filtered_products = (history$matvecs - history$retained_subspace) %/% filter$degree,
+    projection_columns = history$retained_subspace,
+    probe_columns = probe$operator_columns %||% 0L,
+    probe_block_calls = probe$operator_block_calls %||% 0L,
+    matvecs = trial$matvecs, iterations = trial$iterations,
+    attempt = history
+  ))
+  if (accepted) {
+    iter <- trial
+    attempts <- 1L
+  } else {
+    iter <- ordinary(start)
+    attempts <- 1L + nrow(iter$restart$attempt_history)
+    iter$matvecs <- iter$matvecs + trial$matvecs
+    iter$iterations <- iter$iterations + trial$iterations
+    iter$restart$stage_seconds <- iter$restart$stage_seconds + trial$restart$stage_seconds
+    iter$restart$krylov_schur_stage_seconds <- iter$restart$krylov_schur_stage_seconds +
+      trial$restart$krylov_schur_stage_seconds
+    for (name in c("native_workspace_bytes", "krylov_schur_restarts",
+                   "reorthogonalization_passes")) {
+      iter$restart[[name]] <- iter$restart[[name]] + trial$restart[[name]]
+    }
+  }
+  # Legacy matvecs are column counts and exclude final certification.
+  # A projection or a complement basis check uses one block call.
+  saved <- record$projection_columns - 1L +
+    (record$probe_columns - record$probe_block_calls)
+  if (!accepted) {
+    extra <- iter$certificate$completeness
+    saved <- saved + (extra$operator_columns %||% 0L) - (extra$operator_block_calls %||% 0L)
+  }
+  iter$certification_operator_columns <- attempts * k
+  iter$certification_operator_block_calls <- attempts
+  iter$operator_columns <- iter$matvecs + attempts * k
+  iter$operator_block_calls <- iter$matvecs - saved + attempts
+  iter$restart$polynomial_trial <- record
+  iter
+}

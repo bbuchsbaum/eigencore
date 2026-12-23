@@ -618,7 +618,8 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
                                    krylov_schur_maxit = native_krylov_schur_default_maxit(),
                                    target_values = NULL,
                                    krylov_schur_tol = tol,
-                                   subspace_limit = NULL) {
+                                   subspace_limit = NULL,
+                                   start = NULL, filter = NULL) {
   op <- as_operator(op)
   extraction <- match.arg(extraction, c("projected_ritz", "refined_ritz"))
   if (op$dim[[1L]] != op$dim[[2L]]) {
@@ -656,8 +657,10 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
   }
   krylov_schur_maxit <- as.integer(krylov_schur_maxit)
 
-  start <- stats::rnorm(n)
-  start <- start / sqrt(sum(start^2))
+  if (is.null(start)) {
+    start <- stats::rnorm(n)
+    start <- start / sqrt(sum(start^2))
+  }
   best <- NULL
   best_score <- NULL
   selected_attempt <- NA_integer_
@@ -675,15 +678,20 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
 
   for (attempt in seq_len(max_restarts + 1L)) {
     cycle_start <- work_clock()
-    cycle <- native_krylov_schur(
-      op, start, k = k, m = m, target = target, tol = krylov_schur_tol,
-      maxit = krylov_schur_maxit, target_values = target_values,
-      subspace_limit = if (length(subspace_limit)) max(subspace_limit, m) else NULL
-    )
+    cycle <- if (is.null(filter)) {
+      native_krylov_schur(
+        op, start, k = k, m = m, target = target, tol = krylov_schur_tol,
+        maxit = krylov_schur_maxit, target_values = target_values,
+        subspace_limit = if (length(subspace_limit)) max(subspace_limit, m) else NULL
+      )
+    } else {
+      sparse_arnoldi_trial_space(op, start, k, filter, tol)
+    }
     cycle_seconds <- work_clock() - cycle_start
     total_cycle_seconds <- total_cycle_seconds + cycle_seconds
     total_matvecs <- total_matvecs + cycle$matvecs
-    total_iterations <- total_iterations + cycle$krylov_schur_restarts + 1L
+    cycles <- min(krylov_schur_maxit, cycle$krylov_schur_restarts + 1L)
+    total_iterations <- total_iterations + cycles
     total_ks_restarts <- total_ks_restarts + cycle$krylov_schur_restarts
     if (length(cycle$stage_seconds)) {
       ks_stage_seconds <- ks_stage_seconds +
@@ -705,7 +713,7 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
       max_subspace = m,
       final_subspace = cycle$max_subspace %||% m,
       subspace_growths = cycle$subspace_growths %||% 0L,
-      iterations = cycle$krylov_schur_restarts + 1L,
+      iterations = cycles,
       matvecs = cycle$matvecs,
       krylov_schur_restarts = cycle$krylov_schur_restarts,
       krylov_schur_nconv = cycle$nconv,

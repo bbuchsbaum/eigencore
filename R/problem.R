@@ -521,6 +521,12 @@ plan_solver.eigencore_eigen_problem <- function(
         chosen <- reversible_walk_label()
         controls$walk <- walk
         reasons <- c(reasons, "a connected stochastic matrix satisfies detailed balance")
+      } else {
+        trial <- sparse_arnoldi_filter(problem, k, execution)
+        if (!is.null(trial)) {
+          controls$polynomial_trial <- trial
+          reasons <- c(reasons, "try a filtered basis before ordinary Arnoldi, with extraction and a separate complement search on the original matrix")
+        }
       }
     }
   }
