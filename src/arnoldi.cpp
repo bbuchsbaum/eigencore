@@ -593,6 +593,35 @@ struct ArnoldiKrylovSchurResult {
   double restart_seconds;
 };
 
+// A polynomial search retains a basis X, but its projected matrix is
+// unrelated to the residuals we need. Form A X = X T + Q R with the
+// original sparse matrix. The restart buffer holds the product and then
+// its QR factorization. Only [T; R] is needed for refined extraction.
+static void arnoldi_project_original(CSCOperator* At, int n, int p,
+                                     const double* X, double* AX, double* H,
+                                     double* tau, double* work, int lwork) {
+  if (eigencore_csc_apply(At, EIGENCORE_TRANSPOSE_ADJOINT, p, X, n,
+                          1., 0., AX, n, nullptr)) {
+    error("sparse Arnoldi projection on the original matrix failed");
+  }
+  const char tr = 'T', nt = 'N';
+  const int ld = 2 * p;
+  const double one = 1., zero = 0., minus = -1.;
+  F77_CALL(dgemm)(&tr, &nt, &p, &p, &n, &one, X, &n, AX, &n, &zero,
+                   H, &ld FCONE FCONE);
+  F77_CALL(dgemm)(&nt, &nt, &n, &p, &p, &minus, X, &n, H, &ld, &one,
+                   AX, &n FCONE FCONE);
+  // DGEQRF needs at least p work entries. The Schur buffer has >= 3*m.
+  int info = 0;
+  F77_CALL(dgeqrf)(&n, &p, AX, &n, tau, work, &lwork, &info);
+  if (info != 0) error("sparse Arnoldi projection QR failed with info=%d", info);
+  for (int j = 0; j < p; ++j) {
+    double* r = H + static_cast<size_t>(j) * ld + p;
+    std::copy_n(AX + static_cast<size_t>(j) * n, j + 1, r);
+    std::fill(r + j + 1, r + p, 0.);
+  }
+}
+
 static SEXP native_krylov_schur_impl(void* impl,
                                      EigencoreApplyFn apply,
                                      int64_t n64,
@@ -604,7 +633,8 @@ static SEXP native_krylov_schur_impl(void* impl,
                                      int max_iterations,
                                      const double* D = nullptr,
                                      int dcols = 0,
-                                     int subspace_limit = 0) {
+                                     int subspace_limit = 0,
+                                     CSCOperator* original_t = nullptr) {
   if (n64 < 1 || max_subspace < 1 || k < 1) {
     error("native Krylov-Schur Arnoldi requires positive dimensions");
   }
@@ -973,13 +1003,16 @@ static SEXP native_krylov_schur_impl(void* impl,
   }
   state.size = p;
 
-  SEXP V_ = PROTECT(allocMatrix(REALSXP, n, p + 1));
-  SEXP H_ = PROTECT(allocMatrix(REALSXP, p + 1, p));
-  std::memcpy(REAL(V_), V, sizeof(double) * n_sz * static_cast<size_t>(p + 1));
-  double* H = REAL(H_);
-  for (int col = 0; col < p; ++col) {
-    for (int row = 0; row <= p; ++row) {
-      H[row + static_cast<int64_t>(col) * (p + 1)] = S[row + static_cast<int64_t>(col) * lds];
+  const int cols = original_t ? p : p + 1;
+  SEXP V_ = PROTECT(allocMatrix(REALSXP, n, cols));
+  SEXP H_ = PROTECT(allocMatrix(REALSXP, original_t ? 2 * p : p + 1, p));
+  std::copy_n(V, n_sz * cols, REAL(V_));
+  if (original_t) {
+    arnoldi_project_original(original_t, n, p, V, Wbuf, REAL(H_), tmp, gees_work, lwork);
+  } else {
+    for (int col = 0; col < p; ++col) {
+      std::copy_n(S + static_cast<size_t>(col) * lds, p + 1,
+                  REAL(H_) + static_cast<size_t>(col) * (p + 1));
     }
   }
   SEXP res_ = PROTECT(allocVector(REALSXP, p));
@@ -1430,7 +1463,7 @@ static int arnoldi_filtered_apply(void* impl, EigencoreTranspose op, int64_t col
 }
 
 extern "C" SEXP eigencore_arnoldi_ks_filter(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
-                                              SEXP start_, SEXP k_, SEXP m_,
+                                              SEXP scale_, SEXP start_, SEXP k_, SEXP m_,
                                               SEXP degree_, SEXP taylor_,
                                               SEXP tol_, SEXP maxit_) {
   EIGENCORE_ENTRY_BEGIN
@@ -1441,16 +1474,23 @@ extern "C" SEXP eigencore_arnoldi_ks_filter(SEXP i_, SEXP p_, SEXP x_, SEXP dim_
   eigencore_validate_csc_structure(i_, p_, x_, dim_, "sparse Arnoldi filter");
   const int n = INTEGER(dim_)[0];
   const int degree = asInteger(degree_);
+  const double scale = asReal(scale_);
   if (n < 1 || n != INTEGER(dim_)[1] || LENGTH(start_) != n ||
-      degree < 2 || degree > 16 || asLogical(taylor_) == NA_LOGICAL) {
+      degree < 2 || degree > 16 || asLogical(taylor_) == NA_LOGICAL ||
+      !std::isfinite(scale) || scale == 0.) {
     error("invalid sparse Arnoldi filter dimensions or degree");
   }
-  CSCOperator matrix = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
+  CSCOperator original = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
+  const int nnz = original.col_ptr[n];
+  double* scaled = reinterpret_cast<double*>(R_alloc(nnz, sizeof(double)));
+  for (int i = 0; i < nnz; ++i) scaled[i] = scale * original.values[i];
+  CSCOperator matrix = {n, n, original.row_idx, original.col_ptr, scaled};
   SparseArnoldiFilter filter = {{&matrix, true}, degree, asLogical(taylor_) == TRUE,
     reinterpret_cast<double*>(R_alloc(n, sizeof(double)))};
   return native_krylov_schur_impl(
     &filter, arnoldi_filtered_apply, n, REAL(start_), asInteger(k_), asInteger(m_),
-    {ARNOLDI_TARGET_LARGEST_MAGNITUDE, nullptr, 0}, asReal(tol_), asInteger(maxit_)
+    {ARNOLDI_TARGET_LARGEST_MAGNITUDE, nullptr, 0}, asReal(tol_), asInteger(maxit_),
+    nullptr, 0, 0, &original
   );
   EIGENCORE_ENTRY_END
 }

@@ -282,7 +282,7 @@ nonsym_apply <- function(op, X) {
     }
     out <- Re(out)
   }
-  storage.mode(out) <- "double"
+  if (!is.double(out)) storage.mode(out) <- "double"
   out
 }
 

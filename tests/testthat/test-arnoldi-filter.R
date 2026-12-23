@@ -35,6 +35,35 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
   expect_null(trial())
 })
 
+test_that("the retained trial space preserves residuals on the unscaled operator", {
+  set.seed(377L)
+  A <- Matrix::rsparsematrix(571L, 571L, 5 / 571L)
+  for (goal in list(largest_magnitude(), smallest_real())) {
+    problem <- eigen_problem(A, target = goal)
+    plan <- plan_solver(problem, k = 4L, left_vectors = "none")
+    filter <- plan$controls$polynomial_trial
+    expect_false(is.null(filter))
+    start <- rnorm(nrow(A))
+    cycle <- eigencore:::sparse_arnoldi_trial_space(
+      problem$A, start / sqrt(sum(start^2)), 4L, filter, 1e-8
+    )
+    m <- cycle$iterations
+    X <- cycle$V
+    H <- cycle$H
+    expect_equal(dim(X), c(nrow(A), m))
+    expect_equal(dim(H), c(2L * m, m))
+    expect_equal(crossprod(X), diag(m), tolerance = 1e-11)
+    AX <- as.matrix(A %*% X)
+    expect_equal(H[seq_len(m), ], crossprod(X, AX), tolerance = 1e-12)
+    # The trailing rows stand for the residual outside span(X).
+    y <- rnorm(m) + 1i * rnorm(m)
+    theta <- -1.3 + 2.4i
+    r <- AX %*% y - theta * (X %*% y)
+    small <- H %*% y - theta * c(y, numeric(m))
+    expect_equal(sum(Mod(small)^2), sum(Mod(r)^2), tolerance = 1e-11)
+  }
+})
+
 test_that("projection on A distinguishes roots that have the same seventh power", {
   set.seed(842)
   z <- 2 * exp(2i * pi * (1:3) / 7)

@@ -34,22 +34,15 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
 sparse_arnoldi_trial_space <- function(op, start, k, filter, tol) {
   At <- native_arnoldi_kernel_transpose(native_arnoldi_kernel(op))
   cycle <- .Call(
-    eigencore_arnoldi_ks_filter, At@i, At@p, At@x * filter$scale, At@Dim,
+    eigencore_arnoldi_ks_filter, At@i, At@p, At@x, At@Dim, filter$scale,
     start, k, filter$width, filter$degree, filter$polynomial == "taylor",
     max(100 * .Machine$double.eps, tol / 10), filter$cycles
   )
   m <- cycle$iterations
-  X <- cycle$V[, seq_len(m), drop = FALSE]
-  AX <- nonsym_apply(op, X)
-  T <- crossprod(X, AX)
-  decomp <- qr(AX - X %*% T, tol = 0)
-  R <- qr.R(decomp)[, order(decomp$pivot), drop = FALSE]
-  cycle$H <- rbind(T, R)
-  cycle$V <- X
   cycle$schur_values <- NULL
   cycle$residual_estimates <- NULL
   cycle$matvecs <- cycle$matvecs * filter$degree + m
-  cycle$native_workspace_bytes <- cycle$native_workspace_bytes + 8 * nrow(X)
+  cycle$native_workspace_bytes <- cycle$native_workspace_bytes + 8 * (nrow(cycle$V) + length(At@x))
   cycle
 }
 

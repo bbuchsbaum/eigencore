@@ -533,7 +533,9 @@ plan_solver.eigencore_eigen_problem <- function(
         trial <- sparse_arnoldi_filter(problem, k, execution)
         if (!is.null(trial)) {
           controls$polynomial_trial <- trial
-          if (problem$A$dim[1L] <= 2048L) controls$complement_screen <- 36L
+          if (problem$A$dim[1L] <= 2048L) {
+            controls$complement_screen <- if (trial$polynomial == "taylor") 40L else 36L
+          }
           reasons <- c(reasons, "try a filtered basis before ordinary Arnoldi, with extraction and a separate complement search on the original matrix")
         }
       }
