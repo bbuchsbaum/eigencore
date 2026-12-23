@@ -495,8 +495,13 @@ plan_solver.eigencore_eigen_problem <- function(
     if (!is.null(pairs)) {
       fallback <- chosen
       chosen <- sparse_triangular_label()
-      controls$two_by_two_blocks <- pairs
-      reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
+      controls$two_by_two_blocks <- pairs[[1L]]
+      if (length(pairs) == 2L) {
+        controls$closed_block_size <- pairs[[2L]]
+        reasons <- c(reasons, "closed diagonal blocks dominate the spectral radius bound on the complement")
+      } else {
+        reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
+      }
     } else {
       walk <- reversible_walk_controls(problem, k, tol)
       if (!is.null(walk)) {

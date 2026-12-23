@@ -189,6 +189,83 @@ test_that("sparse symmetry compares implicit and stored zeros at the relative to
   }
 })
 
+test_that("closed right blocks can exclude a cyclic complement by its squared norm", {
+  # The cycle has one large edge. Its one-norm exceeds every wanted
+  # modulus, but each path of length two contains a small edge.
+  n <- 541L
+  A <- Matrix::sparseMatrix(
+    i = c(1, 2, 1, 2, 3, 5:n, 4, 1), j = c(1, 1, 2, 2, 3, 4:n, n),
+    x = c(4, 2, -2, 4, -5, 12, rep(0.05, n - 4L), 0.1)
+  )
+  set.seed(814)
+  perm <- sample.int(n)
+  M <- A[perm, perm]
+  for (case in list(list(largest_magnitude(), c(-5, 4 + 2i, 4 - 2i)),
+                    list(largest_real(), c(4 + 2i, 4 - 2i)),
+                    list(smallest_real(), -5), list(smallest_imaginary(), 4 - 2i))) {
+    k <- length(case[[2L]])
+    fit <- eig_partial(M, k, case[[1L]], left_vectors = "none")
+    proof <- fit$certificate$completeness
+    expect_identical(proof$method, "closed_block_bound")
+    expect_identical(proof$closed_block_size, 3L)
+    expect_identical(fit$certificate$target_completeness, "exact")
+    expect_true(fit$certificate$passed)
+    expect_lt(proof$complement_bound, 1)
+    expect_gte(proof$complement_bound, sqrt(12 * 0.05))
+    expect_equal(sort(fit$values), sort(case[[2L]]))
+    expect_true(all(fit$vectors[perm > 3L, ] == 0))
+    expect_equal(fit$work$certification_operator_columns, k)
+    expect_identical(fit$work$operator_columns, 0L)
+    replay <- solve(unserialize(serialize(fit$plan, NULL)))
+    expect_identical(replay$values, fit$values)
+    expect_identical(replay$vectors, fit$vectors)
+  }
+  P <- eigen_problem(A, target = largest_magnitude())
+  expect_match(plan_solver(P, 3L, left_vectors = "compute")$method, "Arnoldi")
+  expect_match(plan_solver(P, 3L, left_vectors = "none", maxit = 7L)$method, "Arnoldi")
+  # A cycle near the selection boundary defeats either bound. Changing
+  # the support of a candidate block must also force reconsideration.
+  A[cbind(c(5:n, 4L), 4:n)] <- sqrt(20) * (1 - 1e-12)
+  expect_match(plan_solver(eigen_problem(A, target = largest_magnitude()), 3L,
+                           left_vectors = "none")$method, "Arnoldi")
+  B <- M
+  B[which(perm == 5L), which(perm == 1L)] <- 0.125
+  expect_null(eigencore:::sparse_closed_blocks(
+    eigen_problem(B, target = largest_magnitude()), 3L, 1L
+  ))
+})
+
+test_that("sparse residuals include every reached row and every submitted column", {
+  n <- 1051L
+  A <- Matrix::sparseMatrix(i = c(4L, 8L, 20L, 21L, 4L, 8L, 20L, 21L, 99L),
+                             j = c(rep(4L, 4), rep(8L, 4), 99L),
+                             x = c(1, 2, 3, -4, 2, 1, -3, 4, 7), dims = c(n, n))
+  V <- matrix(0i, n, 4)
+  V[c(4, 8), 1] <- c(1+1i, 1+1i)
+  V[, 2] <- Conj(V[, 1])
+  V[99, 2] <- 1e-4i
+  V[1, 3] <- 2i
+  lambda <- c(3+1i, 3-1i, 0, 1)
+  op <- as_operator(A)
+  norms <- eigencore:::general_ritz_norms(op, lambda, V)
+  AV <- as.matrix(A) %*% V
+  expect_equal(norms$residuals, sqrt(colSums(Mod(AV - sweep(V, 2, lambda, "*"))^2)))
+  expect_equal(norms$vectors, sqrt(colSums(Mod(V)^2)))
+  expect_equal(norms$applied, sqrt(colSums(Mod(AV)^2)))
+  expect_equal(eigencore:::ritz_overlap(V, V, TRUE), Conj(t(V)) %*% V)
+  expect_equal(eigencore:::ritz_overlap(V, V[, 2:3], FALSE), t(V) %*% V[, 2:3])
+})
+
+test_that("CSC moment screening distinguishes non-finite entries from overflow", {
+  M <- Matrix::sparseMatrix(i = 1:3, j = c(1, 1, 2), x = c(1, 2, 3), dims = c(3, 3))
+  for (x in c(NA_real_, NaN, -Inf, Inf)) {
+    M@x[2] <- x
+    expect_error(as_operator(M), "NA, NaN, or Inf")
+  }
+  M@x[2] <- 2^700
+  expect_equal(as_operator(M)$metadata$frobenius_norm, 2^700)
+})
+
 test_that("one-shot substitution does one pass and leaves a replayable plan", {
   problem <- eigen_problem(triangular_fixture(), target = largest_magnitude())
   kernel <- eigencore:::sparse_triangular

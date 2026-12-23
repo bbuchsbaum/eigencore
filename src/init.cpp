@@ -90,6 +90,7 @@ extern "C" SEXP eigencore_ritz_overlap(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_ritz_norms(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_is_symmetric(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_triangular(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_closed_blocks(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_edge_components(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_reversible(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_dense_cycle(SEXP, SEXP, SEXP);
@@ -246,6 +247,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_csc_ritz_norms", (DL_FUNC) &eigencore_csc_ritz_norms, 7},
   {"eigencore_csc_is_symmetric", (DL_FUNC) &eigencore_csc_is_symmetric, 5},
   {"eigencore_csc_triangular", (DL_FUNC) &eigencore_csc_triangular, 6},
+  {"eigencore_csc_closed_blocks", (DL_FUNC) &eigencore_csc_closed_blocks, 6},
   {"eigencore_csc_edge_components", (DL_FUNC) &eigencore_csc_edge_components, 4},
   {"eigencore_csc_reversible", (DL_FUNC) &eigencore_csc_reversible, 4},
   {"eigencore_arnoldi_dense_cycle", (DL_FUNC) &eigencore_arnoldi_dense_cycle, 3},

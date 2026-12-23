@@ -16,21 +16,35 @@ sparse_triangular <- function(problem, k, sides) {
         as.integer(sides), PACKAGE = "eigencore")
 }
 
+# A closed set of 1x1 and 2x2 blocks can dominate a general complement.
+# Only the right eigenvectors need no solve on the complement.
+#' @keywords internal
+sparse_closed_blocks <- function(problem, k, sides) {
+  A <- problem$A$metadata$matrix
+  if (!inherits(A, "dgCMatrix")) return(NULL)
+  .Call("eigencore_csc_closed_blocks", A@i, A@p, A@x, as.integer(k),
+        arnoldi_target_code(problem$target), as.integer(sides), PACKAGE = "eigencore")
+}
+
 # An immediate solve can substitute while recognizing the blocks. The
 # buffer belongs only to this call. A saved or separately requested plan
 # stores the block count and its ordinary Arnoldi fallback as before.
 #' @keywords internal
 plan_sparse_triangular <- function(problem, k, execution, ..., .substitution = NULL) {
-  if (!is.environment(.substitution)) return(sparse_triangular(problem, k, 0L))
+  immediate <- is.environment(.substitution)
   start <- work_clock()
   both <- isTRUE(execution$vectors) && !identical(execution$left_vectors, "none")
-  blocks <- sparse_triangular(problem, k, if (both) 2L else 1L)
-  if (is.null(blocks)) return(NULL)
+  sides <- if (!immediate) 0L else if (both) 2L else 1L
+  blocks <- if (!both && problem$A$dim[1L] >= 512L) {
+    sparse_closed_blocks(problem, k, sides)
+  }
+  if (is.null(blocks)) blocks <- sparse_triangular(problem, k, sides)
+  if (is.null(blocks) || !immediate) return(blocks)
   .substitution$seconds <- work_clock() - start
   .substitution$blocks <- blocks
-  # The first entry is the block count even if substitution failed and
-  # the kernel returned only that count. Execution then uses Arnoldi.
-  blocks[[1L]]
+  # If substitution failed the kernel returns only the recognition
+  # counts. Execution then uses the frozen Arnoldi fallback.
+  if (is.list(blocks)) blocks[[1L]] else blocks
 }
 
 # Freeze recognition in the plan. Explicit Arnoldi budgets, nonstandard
@@ -61,10 +75,14 @@ solve_sparse_triangular <- function(plan, blocks = NULL) {
   tol <- plan$execution$tol
   vectors <- isTRUE(plan$execution$vectors)
   both <- vectors && !identical(plan$execution$left_vectors, "none")
+  closed <- plan$controls$closed_block_size
+  if (both && !is.null(closed)) return(NULL)
   if (is.null(blocks)) {
-    blocks <- sparse_triangular(a, k, if (both) 2L else 1L)
+    blocks <- if (!is.null(closed)) sparse_closed_blocks(a, k, 1L) else
+      sparse_triangular(a, k, if (both) 2L else 1L)
   }
-  if (!is.list(blocks) || !identical(blocks[[1L]], plan$controls$two_by_two_blocks)) {
+  pairs <- plan$controls$two_by_two_blocks
+  if (!is.list(blocks) || !identical(blocks[[1L]], c(pairs, closed))) {
     return(NULL)
   }
   values <- blocks[[2L]]
@@ -84,10 +102,16 @@ solve_sparse_triangular <- function(plan, blocks = NULL) {
     if (!isTRUE(left_cert$passed)) return(NULL)
     cross <- ritz_overlap(left, right)
   }
-  cert <- certificate_with_completeness(cert, "exact", list(
+  proof <- list(
     method = "block_triangular_spectrum", spectrum_size = a$A$dim[1L],
-    two_by_two_blocks = blocks[[1L]], operator_columns = 0L, operator_block_calls = 0L
-  ))
+    two_by_two_blocks = pairs, operator_columns = 0L, operator_block_calls = 0L
+  )
+  if (!is.null(closed)) {
+    proof$method <- "closed_block_bound"
+    proof$closed_block_size <- closed
+    proof$complement_bound <- blocks[[5L]]
+  }
+  cert <- certificate_with_completeness(cert, "exact", proof)
   # One logical block of k vectors on each requested side.
   columns <- as.integer(k)
   iter <- list(

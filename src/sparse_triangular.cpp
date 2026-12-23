@@ -1,6 +1,6 @@
 // Direct partial eigensolves on real CSC matrices that are block triangular
-// after a simultaneous row/column permutation. Only 1x1 and 2x2 diagonal
-// blocks are eligible. Nil indicates that iteration should handle the input.
+// after a simultaneous row/column permutation. Solve 1x1 and 2x2 blocks.
+// For right vectors an unsolved complement can be excluded by a norm bound.
 #include <algorithm>
 #include <cfloat>
 #include <climits>
@@ -22,6 +22,74 @@ struct Triangular {
   int *order, *mate;
   double *diag, *off;
 };
+
+// A closed column has no off-diagonal entry or one reciprocal neighbour
+// that has no other outgoing arc. Put all such blocks last: the matrix
+// then has the form [B 0; C D]. Right eigenvectors of D extend by zeros.
+// There is no corresponding shortcut for the left side.
+bool closed_columns(Triangular& A, std::vector<int>& roots,
+                    std::vector<double>& mass, double& largest, int& width) {
+  const int n = A.n;
+  for (int j = 0; j < n; ++j) {
+    if ((j & 4095) == 0) eigencore_check_interrupt();
+    const int start = A.ptr[j], end = A.ptr[j + 1];
+    if (end < start || end > A.ptr[n]) error("invalid triangular CSC pointers");
+    int prev = -1;
+    double sum = 0.0;
+    for (int p = start; p < end; ++p) {
+      const int i = A.row[p];
+      if (i <= prev || i >= n) error("invalid triangular CSC row index");
+      prev = i;
+      sum += std::abs(A.x[p]);
+    }
+    if (!std::isfinite(sum)) return false;
+    mass[j] = sum;
+    largest = std::max(largest, sum);
+    width = std::max(width, end - start);
+    A.mate[j] = -2;
+    if (end - start > 2) continue;
+    A.mate[j] = -1;
+    for (int p = start; p < end; ++p) {
+      if (A.row[p] == j) A.diag[j] = A.x[p];
+      else if (A.x[p] != 0) {
+        A.mate[j] = A.mate[j] == -1 ? A.row[p] : -2;
+        A.off[j] = A.x[p];
+      }
+    }
+  }
+  for (int j = 0; j < n; ++j) {
+    const int h = A.mate[j];
+    if (h == -1 || (h >= 0 && A.mate[h] == j)) {
+      roots.push_back(j);
+      mass[j] = 0.0;
+    }
+  }
+  return true;
+}
+
+// For j in B, mass[j] bounds its column sum, including C. If that
+// bound is inconclusive, rho(B)^2 <= || |B|^2 ||_1 gives a second try.
+// Zero weights on D remove C from the outer sum. Pad both positive sums
+// for roundoff and require the same separation as for explicit roots.
+double complement_bound(const Triangular& A, const std::vector<double>& mass,
+                        int width, double cutoff) {
+  const double pad = 1.0 + 8.0 * (width + 1.0) * DBL_EPSILON;
+  const double first = *std::max_element(mass.begin(), mass.end()) * pad;
+  if (first < cutoff) return first;
+  double second = 0;
+  for (int j = 0; j < A.n; ++j) {
+    if (mass[j] == 0.0) continue;
+    double sum = 0;
+    for (int p = A.ptr[j]; p < A.ptr[j + 1]; ++p) {
+      sum += std::abs(A.x[p]) * mass[A.row[p]];
+    }
+    second = std::max(second, sum);
+    if (second >= cutoff * cutoff) return first;
+  }
+  // An individual product may underflow even with an ordinary maximum
+  // column mass. The absolute floor covers those lost contributions.
+  return std::sqrt(second + (width + 1.0) * DBL_MIN) * pad;
+}
 
 // An off-diagonal entry A(i,j) is an arc j -> i. Peel a vertex with
 // no predecessors or a pair whose only predecessors are each other.
@@ -163,11 +231,8 @@ bool substitute(const Triangular& A, int first, Complex lambda, bool left,
   }
   return true;
 }
-} // namespace
-
-extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
-                                          SEXP k_, SEXP target_, SEXP sides_) {
-  EIGENCORE_ENTRY_BEGIN
+SEXP triangular_solve(SEXP i_, SEXP p_, SEXP x_, SEXP k_, SEXP target_,
+                      SEXP sides_, bool closed) {
   if (!isInteger(i_) || !isInteger(p_) || !isReal(x_) ||
       !isInteger(k_) || !isInteger(target_) || !isInteger(sides_) ||
       XLENGTH(k_) != 1 || XLENGTH(target_) != 1 || XLENGTH(sides_) != 1 ||
@@ -177,15 +242,26 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
   const int n = LENGTH(p_) - 1, k = asInteger(k_);
   const int target = asInteger(target_), sides = asInteger(sides_);
   if (INTEGER(p_)[0] != 0 || INTEGER(p_)[n] != XLENGTH(i_) ||
-      k < 1 || k > n || target < 0 || target > 4 || sides < 0 || sides > 2) {
+      k < 1 || k > n || target < 0 || target > 4 || sides < 0 ||
+      sides > (closed ? 1 : 2)) {
     error("invalid triangular CSC dimensions or controls");
   }
-  std::vector<int> order(n), mate(n);
-  std::vector<double> diag(n);
+  std::vector<int> order(n), mate(n), selected;
+  std::vector<double> diag(n), off(n), mass;
   Triangular A{n, INTEGER(i_), INTEGER(p_), REAL(x_), order.data(), mate.data(),
-               diag.data(), nullptr};
+               diag.data(), off.data()};
   double largest = 0.0;
-  if (!triangular_order(A, largest) || largest == 0.0) return R_NilValue;
+  int width = 0;
+  if (closed) {
+    mass.resize(n);
+    if (!closed_columns(A, selected, mass, largest, width) ||
+        selected.size() < static_cast<size_t>(k) ||
+        largest < 1e-70 || largest > 1e70) return R_NilValue;
+  } else {
+    if (!triangular_order(A, largest) || largest == 0.0) return R_NilValue;
+    selected.resize(n);
+    for (int j = 0; j < n; ++j) selected[j] = j;
+  }
 
   // Substitution uses 2x2 determinants. Normalize extreme entries by an
   // exact power of two and reject any loss in a mixed-scale matrix.
@@ -201,21 +277,21 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
     A.x = scaled.data();
     for (double& value : diag) value = std::scalbn(value, shift);
   }
-  std::vector<double> off(n);
-  A.off = off.data();
-  for (int j = 0; j < n; ++j) {
-    if (A.mate[j] < 0) continue;
-    for (int p = A.ptr[j]; p < A.ptr[j + 1]; ++p) {
-      if (A.row[p] == A.mate[j]) {
-        A.off[j] = A.x[p];
-        break;
+  if (!closed) {
+    for (int j = 0; j < n; ++j) {
+      if (A.mate[j] < 0) continue;
+      for (int p = A.ptr[j]; p < A.ptr[j + 1]; ++p) {
+        if (A.row[p] == A.mate[j]) {
+          A.off[j] = A.x[p];
+          break;
+        }
       }
     }
   }
 
   std::vector<double> re(n), im(n), key(n);
   int pairs = 0;
-  for (int j = 0; j < n; ++j) {
+  for (int j : selected) {
     const int h = A.mate[j];
     if (h < 0) {
       re[j] = A.diag[j]; im[j] = 0;
@@ -234,32 +310,47 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
     default: key[j] = -im[j]; break;
     }
   }
-  std::vector<int> selected(n);
-  for (int j = 0; j < n; ++j) selected[j] = j;
   std::partial_sort(selected.begin(), selected.begin() + k, selected.end(), [&](int j, int h) {
     if (key[j] != key[h]) return key[j] > key[h];
     if (std::abs(re[j]) != std::abs(re[h])) return std::abs(re[j]) > std::abs(re[h]);
     return j < h;
   });
+  double bound = 0;
+  if (closed) {
+    const double cutoff = key[selected[k - 1]] - std::sqrt(DBL_EPSILON) * largest;
+    if (cutoff < 1e-70) return R_NilValue;
+    bound = complement_bound(A, mass, width, cutoff);
+    if (!(bound < cutoff)) return R_NilValue;
+  }
   // A repeated or nearly coincident root can require a whole invariant
   // subspace. Let the iterative solver handle such requests.
   for (int r = 0; r < k; ++r) {
     eigencore_check_interrupt();
     const int j = selected[r];
     const double gap = std::sqrt(DBL_EPSILON) * std::hypot(re[j], im[j]);
-    for (int h = 0; h < n; ++h) {
+    for (int h : selected) {
       if (j != h && std::abs(re[j] - re[h]) + std::abs(im[j] - im[h]) <= gap)
         return R_NilValue;
     }
   }
-  if (sides == 0) return ScalarInteger(pairs);
-  // A scalar still reports recognition if substitution fails. This lets
+  SEXP proof = PROTECT(allocVector(INTSXP, closed ? 2 : 1));
+  INTEGER(proof)[0] = pairs;
+  if (closed) INTEGER(proof)[1] = static_cast<int>(selected.size());
+  if (sides == 0) {
+    UNPROTECT(1);
+    return proof;
+  }
+  // The counts still report recognition if substitution fails. This lets
   // an immediate solve use its planned Arnoldi fallback without another
   // pass over the matrix. Nil means no eligible block structure.
-  std::vector<int> position(n);
-  for (int t = 0; t < n; ++t) position[order[t]] = t;
-  SEXP out = PROTECT(allocVector(VECSXP, 4));
-  SET_VECTOR_ELT(out, 0, ScalarInteger(pairs));
+  std::vector<int> position;
+  if (!closed) {
+    position.resize(n);
+    for (int t = 0; t < n; ++t) position[order[t]] = t;
+  }
+  SEXP out = PROTECT(allocVector(VECSXP, closed ? 5 : 4));
+  SET_VECTOR_ELT(out, 0, proof);
+  if (closed) SET_VECTOR_ELT(out, 4, ScalarReal(bound));
   SET_VECTOR_ELT(out, 1, allocVector(CPLXSXP, k));
   for (int side = 0; side < sides; ++side) {
     SET_VECTOR_ELT(out, side + 2, allocMatrix(CPLXSXP, n, k));
@@ -271,8 +362,8 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
       if (side == 0) {
         const Complex value(std::scalbn(re[j], -shift), std::scalbn(im[j], -shift));
         if (!std::isfinite(std::abs(value))) {
-          UNPROTECT(1);
-          return ScalarInteger(pairs);
+          UNPROTECT(2);
+          return proof;
         }
         write_entry(COMPLEX(VECTOR_ELT(out, 1))[r], value);
       }
@@ -280,16 +371,38 @@ extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
       if (r && A.mate[j] == selected[r - 1] && im[j] != 0.0) {
         for (int i = 0; i < n; ++i) write_entry(v[i], std::conj(read_entry(v[i - n])));
       } else {
-        const int a = position[j], b = A.mate[j] < 0 ? a : position[A.mate[j]];
-        const int first = side == 1 ? n - 1 - std::max(a, b) : std::min(a, b);
+        int first;
+        if (closed) {
+          // Only this block can contribute to its right eigenvector.
+          first = A.mate[j] < 0 ? n - 1 : n - 2;
+          order[first] = j;
+          if (A.mate[j] >= 0) order[first + 1] = A.mate[j];
+        } else {
+          const int a = position[j], b = A.mate[j] < 0 ? a : position[A.mate[j]];
+          first = side == 1 ? n - 1 - std::max(a, b) : std::min(a, b);
+        }
         if (!substitute(A, first, lambda, side == 1, v)) {
-          UNPROTECT(1);
-          return ScalarInteger(pairs);
+          UNPROTECT(2);
+          return proof;
         }
       }
     }
   }
-  UNPROTECT(1);
+  UNPROTECT(2);
   return out;
+}
+} // namespace
+
+extern "C" SEXP eigencore_csc_triangular(SEXP i_, SEXP p_, SEXP x_,
+                                         SEXP k_, SEXP target_, SEXP sides_) {
+  EIGENCORE_ENTRY_BEGIN
+  return triangular_solve(i_, p_, x_, k_, target_, sides_, false);
+  EIGENCORE_ENTRY_END
+}
+
+extern "C" SEXP eigencore_csc_closed_blocks(SEXP i_, SEXP p_, SEXP x_,
+                                            SEXP k_, SEXP target_, SEXP sides_) {
+  EIGENCORE_ENTRY_BEGIN
+  return triangular_solve(i_, p_, x_, k_, target_, sides_, true);
   EIGENCORE_ENTRY_END
 }
