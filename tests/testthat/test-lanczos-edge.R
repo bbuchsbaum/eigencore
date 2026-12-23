@@ -140,6 +140,26 @@ test_that("packed edge products respect scale, panel tails and the memory budget
   }
 })
 
+test_that("medium dense magnitude solves bound both tails at either sign and scale", {
+  skip_on_cran()
+  set.seed(715L)
+  f <- edge_fixture(c(1, -.998, .99, -.97, runif(1069, -.94, .94)))
+  for (s in c(-2^150, 2^-150)) {
+    fit <- eig_partial(s * f$A, 1L, largest_magnitude(), seed = 851L,
+                       allow_dense_fallback = "never")
+    proof <- fit$certificate$completeness
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "inertia_verified")
+    expect_true(proof$reused_cholesky)
+    expect_equal(proof$factorizations, 2L)
+    expect_lt(proof$cholesky_delta, proof$margin)
+    expect_equal(fit$values / s, 1, tolerance = 2e-12)
+    expect_gt(abs(sum(f$first * fit$vectors)), 1 - 1e-9)
+    r <- f$A %*% fit$vectors - (fit$values / s) * fit$vectors
+    expect_lt(sqrt(sum(r^2)), 2e-8)
+  }
+})
+
 test_that("the dense two-column probe matches an independent operator including the tail", {
   skip_on_cran()
   n <- 2051L

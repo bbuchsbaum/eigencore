@@ -6,6 +6,8 @@
 // formation, diagonal positivity diagnostic and Frobenius error bound.
 namespace deflated_cholesky {
 
+using Potrf = decltype(&F77_CALL(dpotrf));
+
 inline int stride(int n) {
   int ld = n;
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -21,7 +23,8 @@ inline int stride(int n) {
 }
 
 inline void factor(int n, const double* A, int k, const double* X, double sign,
-                   double s, double gamma, double* H, int ld, double* out) {
+                   double s, double gamma, double* H, int ld, double* out,
+                   Potrf potrf = &F77_CALL(dpotrf)) {
   const double* x = (k == 1 && gamma > 0.0) ? X : nullptr;
   for (int j = 0; j < n; ++j) {
     const size_t col = static_cast<size_t>(j) * static_cast<size_t>(ld);
@@ -45,7 +48,7 @@ inline void factor(int n, const double* A, int k, const double* X, double sign,
     H[ii] -= s;
   }
   int info = 0;
-  F77_CALL(dpotrf)(&uplo, &n, H, &ld, &info FCONE);
+  potrf(&uplo, &n, H, &ld, &info FCONE);
   if (info < 0) {
     error("LAPACK dpotrf failed with info=%d", info);
   }
