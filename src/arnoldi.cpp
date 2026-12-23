@@ -14,6 +14,7 @@
 #include "real_norm.h"
 #include "krylov_products.h"
 #include "krylov_sparse.h"
+#include "arnoldi_schur.h"
 
 static Rcomplex complex_conj(Rcomplex z) {
   Rcomplex out;
@@ -641,9 +642,21 @@ static SEXP native_krylov_schur_impl(void* impl,
   int lds = m + 1;
   const size_t n_sz = static_cast<size_t>(n);
 
+  // Project against [D, V] in a single DGKS pass when the deflated
+  // subspace is small. Keep the separate kernels for very wide panels.
+  const bool joint = dcols > 0 && dcols <= 32 && n >= 384 &&
+    eigencore_int_indexable(n64 * (static_cast<int64_t>(m_limit) + 1 + dcols));
+  const int extra = joint ? dcols : 0;
   // All workspace through R_alloc so an R error (including one raised by a
   // matrix-free callback) cannot leak it.
-  double* V = reinterpret_cast<double*>(R_alloc(n_sz * (static_cast<size_t>(m) + 1), sizeof(double)));
+  auto allocate_basis = [&](int size) {
+    const size_t width = static_cast<size_t>(size) + 1 + extra;
+    double* base = reinterpret_cast<double*>(R_alloc(n_sz * width, sizeof(double)));
+    if (joint) std::copy_n(D, n_sz * dcols, base);
+    return base + n_sz * extra;
+  };
+  double* V = allocate_basis(m);
+  double* projected = nullptr;
   double* S = reinterpret_cast<double*>(R_alloc(static_cast<size_t>(lds) * m, sizeof(double)));
   double* Wbuf = reinterpret_cast<double*>(R_alloc(n_sz * m, sizeof(double)));
   double* w = reinterpret_cast<double*>(R_alloc(n_sz, sizeof(double)));
@@ -679,7 +692,10 @@ static SEXP native_krylov_schur_impl(void* impl,
     Q = reinterpret_cast<double*>(R_alloc(sz * sz, sizeof(double)));
     Y = reinterpret_cast<double*>(R_alloc(sz * sz, sizeof(double)));
     coeff = reinterpret_cast<double*>(R_alloc(sz + 1, sizeof(double)));
-    tmp = reinterpret_cast<double*>(R_alloc(sz + 1, sizeof(double)));
+    tmp = reinterpret_cast<double*>(R_alloc(sz + 1 + extra, sizeof(double)));
+    if (joint) {
+      projected = reinterpret_cast<double*>(R_alloc(sz + 1 + extra, sizeof(double)));
+    }
     wr = reinterpret_cast<double*>(R_alloc(sz, sizeof(double)));
     wi = reinterpret_cast<double*>(R_alloc(sz, sizeof(double)));
     b = reinterpret_cast<double*>(R_alloc(sz, sizeof(double)));
@@ -734,13 +750,21 @@ static SEXP native_krylov_schur_impl(void* impl,
       state.apply_seconds += native_timer_elapsed(stage_start);
       stage_start = native_timer_now();
       ++state.matvecs;
-      arnoldi_deflate(n, dcols, D, w, dcoeff);
+      if (!joint) arnoldi_deflate(n, dcols, D, w, dcoeff);
       const double wnorm = arnoldi_norm2(n, w);
-      scale = std::max(scale, wnorm);
       double* scol = S + static_cast<int64_t>(j) * lds;
       double beta = 0.0;
       state.reorthogonalization_passes +=
-        arnoldi_cgs2(n, j + 1, V, w, scol, tmp, wnorm, &beta);
+        arnoldi_cgs2(n, j + 1 + extra, V - n_sz * extra, w,
+                     joint ? projected : scol, tmp, wnorm, &beta);
+      if (joint) {
+        std::copy_n(projected + extra, j + 1, scol);
+        // The breakdown scale is ||(I-DD') A v||. Exclude the
+        // coefficients along D even when they dominate ||A v||.
+        scale = std::max(scale, std::hypot(arnoldi_norm2(j + 1, scol), beta));
+      } else {
+        scale = std::max(scale, wnorm);
+      }
       if (!std::isfinite(beta)) {
         error("native Krylov-Schur Arnoldi produced a non-finite residual norm");
       }
@@ -802,10 +826,21 @@ static SEXP native_krylov_schur_impl(void* impl,
         }
       }
     };
-    F77_CALL(dgees)(&jobvs, &sort, nullptr, &m, T, &m, &sdim, wr, wi, Q, &m,
-                    gees_work, &lwork, bwork, &info FCONE FCONE);
-    if (info != 0) {
-      error("LAPACK dgees failed for native Krylov-Schur Arnoldi with info=%d", info);
+    bool schur_ok = false;
+    if (m <= 96 && l < m && n >= 256 &&
+        (shift || (tnorm >= 1e-60 && tnorm <= 1e60))) {
+      // Y is not needed for residuals until after reordering.
+      std::copy_n(T, m * m, Y);
+      schur_ok = arnoldi_schur::arrow_reduce(m, l, T, Q, tmp, coeff) &&
+                 arnoldi_schur::schur(m, T, Q, wr, wi);
+      if (!schur_ok) std::copy_n(Y, m * m, T);
+    }
+    if (!schur_ok) {
+      F77_CALL(dgees)(&jobvs, &sort, nullptr, &m, T, &m, &sdim, wr, wi, Q, &m,
+                      gees_work, &lwork, bwork, &info FCONE FCONE);
+      if (info != 0) {
+        error("LAPACK dgees failed for native Krylov-Schur Arnoldi with info=%d", info);
+      }
     }
 
     // 3. Carry a small guard band through the restart so that poorly
@@ -912,8 +947,7 @@ static SEXP native_krylov_schur_impl(void* impl,
         restarts_at_size >= kKrylovSchurGrowAfter) {
       const int m_new = std::min(m_limit, 2 * m);
       const int lds_new = m_new + 1;
-      double* V_new = reinterpret_cast<double*>(
-        R_alloc(n_sz * (static_cast<size_t>(m_new) + 1), sizeof(double)));
+      double* V_new = allocate_basis(m_new);
       std::memset(V_new, 0, sizeof(double) * n_sz * (static_cast<size_t>(m_new) + 1));
       std::memcpy(V_new, V, sizeof(double) * n_sz * static_cast<size_t>(p + 1));
       double* S_new = reinterpret_cast<double*>(

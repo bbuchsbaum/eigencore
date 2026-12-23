@@ -47,6 +47,29 @@ test_that("native Arnoldi counts each unsuccessful short attempt once", {
   }
 })
 
+test_that("restarted complement solves preserve the projected matrix equation", {
+  set.seed(8324)
+  n <- 387L
+  D <- qr.Q(qr(matrix(rnorm(7L * n), n)))
+  # A component outside the complement must disappear from the projection.
+  A <- matrix(rnorm(n^2), n) / sqrt(n) + D %*% matrix(rnorm(7L * n), 7L)
+  start <- rnorm(n)
+  for (m in c(17L, 56L, 96L, 97L)) {
+    scale <- switch(as.character(m), "17" = 2^-550, "56" = 2^550, 1)
+    cycle <- .Call(
+      "eigencore_arnoldi_ks_deflated", list("dense", A * scale), start,
+      4L, m, 2L, 1e-12, 4L, D, PACKAGE = "eigencore"
+    )
+    V <- cycle$V
+    AX <- A %*% V[, seq_len(cycle$iterations), drop = FALSE]
+    PX <- AX - D %*% crossprod(D, AX)
+    expect_gt(cycle$krylov_schur_restarts, 0L)
+    expect_lt(max(abs(crossprod(D, V))), 1e-11)
+    expect_equal(crossprod(V), diag(ncol(V)), tolerance = 1e-11)
+    expect_lt(max(abs(PX - V %*% (cycle$H / scale))), 1e-11)
+  }
+})
+
 test_that("long Arnoldi cycles preserve the factorization in both orientations", {
   old <- options(eigencore.threads = 1L)
   on.exit(options(old))
