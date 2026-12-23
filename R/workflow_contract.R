@@ -30,7 +30,7 @@ eigencore_session_id <- local({
 # are rejected with a "re-plan" / "re-factor" message when it differs.
 #' @keywords internal
 stable_raw_hash <- function(x) {
-  .Call("eigencore_identity_hash", x, PACKAGE = "eigencore")
+  .Call(eigencore_identity_hash, x)
 }
 
 #' @keywords internal
@@ -72,17 +72,16 @@ deep_copy_record <- function(x) {
 
 #' @keywords internal
 record_has_reference_semantics <- function(x) {
+  if (is.null(x) || (is.atomic(x) && is.null(attributes(x)))) return(FALSE)
   if (is.environment(x) || is.function(x) ||
       typeof(x) %in% c("externalptr", "weakref", "promise", "S4", "symbol",
                        "language", "bytecode")) {
     return(TRUE)
   }
   attrs <- attributes(x)
-  if (length(attrs) && any(vapply(
-    attrs[setdiff(names(attrs), c("names", "dim", "dimnames", "class", "row.names"))],
-    record_has_reference_semantics, logical(1L)
-  ))) {
-    return(TRUE)
+  for (name in names(attrs)) {
+    if (!name %in% c("names", "dim", "dimnames", "class", "row.names") &&
+        record_has_reference_semantics(attrs[[name]])) return(TRUE)
   }
   if (is.list(x)) {
     for (element in x) {
@@ -162,8 +161,7 @@ builtin_operator_identity_payload <- function(op) {
   structural_metadata <- metadata
   structural_metadata$source <- NULL
   structural_metadata$matrix <- NULL
-  structural_metadata[intersect(names(structural_metadata),
-                                derived_identity_metadata_keys())] <- NULL
+  structural_metadata[names(structural_metadata) %in% derived_identity_metadata_keys()] <- NULL
   list(
     dim = as.integer(op$dim),
     dtype = op$dtype,
@@ -391,9 +389,12 @@ operator_identity <- function(x) {
 normalize_scalar_option <- function(name, default, mode = c("numeric", "integer", "logical"),
                                     min = -Inf, max = Inf, allow_infinite = TRUE,
                                     invalid = c("default", "error")) {
+  # The snapshot supplies typed defaults. Only user overrides need the
+  # range checks and conversions. Still read the option on every plan.
+  value <- getOption(name)
+  if (is.null(value)) return(default)
   mode <- match.arg(mode)
   invalid <- match.arg(invalid)
-  value <- getOption(name, default)
   valid <- length(value) == 1L && !is.na(value)
   if (mode == "logical") {
     valid <- valid && is.logical(value)
@@ -489,11 +490,11 @@ planner_policy_snapshot <- function() {
     "eigencore.dense_fallback_mb" = dense_mb,
     "eigencore.max_dense_fallback_bytes" = as.numeric(legacy_bytes),
     "eigencore.gram_svd_max_dimension" = normalize_scalar_option(
-      "eigencore.gram_svd_max_dimension", 512, "integer", min = 1,
+      "eigencore.gram_svd_max_dimension", 512L, "integer", min = 1,
       invalid = "error"
     ),
     "eigencore.gram_svd_max_dimension_wide" = normalize_scalar_option(
-      "eigencore.gram_svd_max_dimension_wide", 1024, "integer", min = 1,
+      "eigencore.gram_svd_max_dimension_wide", 1024L, "integer", min = 1,
       invalid = "error"
     ),
     "eigencore.gram_svd_memory_mb" = normalize_scalar_option(
@@ -699,9 +700,10 @@ validate_eigencore_plan <- function(plan) {
       "This plan is not an executable eigencore 1.2 schema. Replan from the original problem."
     )
   }
-  missing <- setdiff(required_plan_fields(), names(plan))
-  if (length(missing)) {
-    plan_error("missing_field", missing[[1L]], "present", NULL)
+  required <- required_plan_fields()
+  present <- required %in% names(plan)
+  if (!all(present)) {
+    plan_error("missing_field", required[!present][[1L]], "present", NULL)
   }
   if (is.list(plan$serialization) &&
       !identical(plan$serialization$hash_format, identity_hash_format())) {
@@ -780,17 +782,15 @@ validate_eigencore_plan <- function(plan) {
       "The embedded operator no longer matches the identity frozen in this plan. Replan from the current problem."
     )
   }
-  nonportable <- Filter(function(x) !isTRUE(x$portable), current_identity)
-  if (length(nonportable) && any(vapply(
-    nonportable,
-    function(x) !identical(x$session_id, eigencore_session_id()),
-    logical(1L)
-  ))) {
-    plan_error(
-      "session_incompatible", "operator_identity", eigencore_session_id(),
-      vapply(nonportable, `[[`, character(1L), "session_id"),
-      "This plan contains an opaque callback operator from another R session. Replan with the restored operator or supply explicit portable identity provenance."
-    )
+  for (id in current_identity) {
+    if (!isTRUE(id$portable) && !identical(id$session_id, eigencore_session_id())) {
+      nonportable <- Filter(function(x) !isTRUE(x$portable), current_identity)
+      plan_error(
+        "session_incompatible", "operator_identity", eigencore_session_id(),
+        vapply(nonportable, `[[`, character(1L), "session_id"),
+        "This plan contains an opaque callback operator from another R session. Replan with the restored operator or supply explicit portable identity provenance."
+      )
+    }
   }
   execution <- plan$execution
   if (!is.list(execution) || !is.numeric(execution$tol) ||

@@ -7,7 +7,7 @@
 # depend on actual CPU use keep the separate completeness_clock().
 #' @keywords internal
 work_clock <- function() {
-  .Call("eigencore_work_clock", PACKAGE = "eigencore")
+  .Call(eigencore_work_clock)
 }
 
 #' @keywords internal
@@ -176,6 +176,10 @@ work_record_preconditioner_call <- function(X) {
 
 #' @keywords internal
 whole_count_or_na <- function(x) {
+  if (is.integer(x) && length(x) == 1L && is.null(attributes(x))) {
+    if (!is.na(x) && x < 0L) return(NA_integer_)
+    return(x)
+  }
   if (is.null(x) || length(x) != 1L || is.na(x) || !is.finite(x) || x < 0) {
     return(NA_integer_)
   }
@@ -195,9 +199,10 @@ first_work_value <- function(...) {
 
 #' @keywords internal
 new_typed_work_record <- function(values) {
-  missing <- setdiff(work_record_fields(), names(values))
-  for (field in missing) {
-    values[[field]] <- NA
+  fields <- work_record_fields()
+  if (!identical(names(values), fields)) {
+    for (field in setdiff(fields, names(values))) values[[field]] <- NA
+    values <- values[fields]
   }
   values$schema_version <- 1L
   count_fields <- c(work_counter_fields(), "iterations", "restarts",
@@ -217,9 +222,7 @@ new_typed_work_record <- function(values) {
       as.numeric(value)
     }
   }
-  required_counters <- work_counter_fields()
-  values$complete <- all(!vapply(values[required_counters], is.na, logical(1L)))
-  values <- values[work_record_fields()]
+  values$complete <- !anyNA(values[work_counter_fields()], recursive = TRUE)
   structure(values, class = "eigencore_work")
 }
 

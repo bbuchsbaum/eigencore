@@ -42,10 +42,11 @@ linear_operator <- function(dim, apply, apply_adjoint = NULL, dtype = "double",
                             structure = general(), name = NULL,
                             metadata = list(), operator_id = NULL,
                             revision = NULL, portable = FALSE) {
-  stopifnot(is.numeric(dim), length(dim) == 2L)
-  stopifnot(is.function(apply))
-  if (!is.null(apply_adjoint)) {
-    stopifnot(is.function(apply_adjoint))
+  if (!is.numeric(dim) || length(dim) != 2L) {
+    stop("dim must contain two numeric dimensions.", call. = FALSE)
+  }
+  if (!is.function(apply) || (!is.null(apply_adjoint) && !is.function(apply_adjoint))) {
+    stop("apply and any supplied apply_adjoint must be functions.", call. = FALSE)
   }
   if (!is.list(metadata)) {
     stop("metadata must be a list.", call. = FALSE)
@@ -211,14 +212,16 @@ as_operator.default <- function(x, ...) {
       return(as_operator.matrix(converted))
     }
   }
+  if (inherits(x, "dgCMatrix") && !inherits(x, "symmetricMatrix")) {
+    # Every stored entry contributes to the raw column sums of squares.
+    # Check the original entries only if that calculation is non-finite.
+    return(csc_matrix_as_operator(x))
+  }
   stop_if_nonfinite_input(x)
   if (inherits(x, "ddiMatrix")) {
     return(diagonal_matrix_as_operator(x))
   }
   if (inherits(x, "dsCMatrix")) {
-    return(csc_matrix_as_operator(x))
-  }
-  if (inherits(x, "dgCMatrix")) {
     return(csc_matrix_as_operator(x))
   }
   if (inherits(x, "Matrix")) {
@@ -291,7 +294,7 @@ stop_if_complex_matrix_input <- function(x) {
   } else if (inherits(x, "Matrix")) {
     inherits(x, "zMatrix") ||
       inherits(x, "complexMatrix") ||
-      ("x" %in% methods::slotNames(x) && is.complex(methods::slot(x, "x")))
+      (methods::.hasSlot(x, "x") && is.complex(x@x))
   } else {
     FALSE
   }
@@ -607,6 +610,11 @@ csc_matrix_as_operator <- function(x, input_storage = class(x)[[1L]]) {
     as.numeric(Matrix::norm(x, type = "F"))
   } else {
     sqrt(sum(moments$sum_squares))
+  }
+  if (!is.finite(frobenius_norm)) {
+    # A finite entry can also overflow when squared. Distinguish that
+    # case before falling back to scaled accumulation below.
+    stop_if_nonfinite_input(x)
   }
   x <- csc_native_matrix(x)
   if (!is.finite(frobenius_norm) || frobenius_norm < 1e-145) {

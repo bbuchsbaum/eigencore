@@ -27,7 +27,9 @@
 
 #' @keywords internal
 cert_norm_bound <- function(value, exact = FALSE, source = "none") {
-  value <- suppressWarnings(as.numeric(value))
+  if (!is.double(value) || !is.null(attributes(value))) {
+    value <- suppressWarnings(as.numeric(value))
+  }
   if (length(value) != 1L || !is.finite(value) || value < 0) {
     value <- 0
     exact <- FALSE
@@ -370,10 +372,11 @@ resolve_certificate_norms <- function(sides, backward_fn, tol) {
     do.call(cert_norm_max, c(list(structural), side$free %||% list()))
   })
   norms_of <- function(infos) vapply(infos, function(i) i$value, numeric(1))
-  current <- backward_fn(norms_of(infos))
+  norms <- norms_of(infos)
+  current <- backward_fn(norms)
   failing <- !is.finite(current$backward) | current$backward > tol
-  refinable <- !vapply(infos, function(i) isTRUE(i$exact), logical(1))
-  if (any(failing) && any(refinable) && length(tol) == 1L && is.finite(tol)) {
+  refinable <- if (any(failing)) !vapply(infos, function(i) isTRUE(i$exact), logical(1))
+  if (any(refinable) && length(tol) == 1L && is.finite(tol)) {
     uppers <- mapply(function(side, info) {
       if (isTRUE(info$exact)) info$value else two_norm_upper_bound(side$target)
     }, sides, infos)
@@ -389,7 +392,8 @@ resolve_certificate_norms <- function(sides, backward_fn, tol) {
         infos[[nm]] <- cert_norm_max(infos[[nm]],
                                      two_norm_krylov_bound(sides[[nm]]$target))
       }
-      current <- backward_fn(norms_of(infos))
+      norms <- norms_of(infos)
+      current <- backward_fn(norms)
     }
   }
   types <- vapply(names(infos), function(nm) {
@@ -405,7 +409,7 @@ resolve_certificate_norms <- function(sides, backward_fn, tol) {
   sources <- vapply(infos, function(i) i$source, character(1))
   frob <- frobenius_if_known(sides$A$target)
   list(
-    norms = norms_of(infos),
+    norms = norms,
     backward = current$backward,
     scale = current$scale,
     norm_bound_type = paste(types, collapse = "+"),
