@@ -50,9 +50,7 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * If the active BLAS supplies single-precision products, the scalar
   search can use up to 24 MiB of packed panels. The solver recomputes the
   Rayleigh quotient and residual on the original matrix in double
-  precision. On Apple silicon, a dense edge solve of order 1025 to 2047
-  can use Accelerate's Cholesky routine when its matching BLAS and LAPACK
-  are already active. See `restart$edge_trial` for the work and outcome of the
+  precision. See `restart$edge_trial` for the work and outcome of the
   trial. A rejected trial retains the ordinary Lanczos fallback.
   Explicit solver and work limits retain their original behavior.
 * For at least six requested eigenpairs on eligible symmetric sparse

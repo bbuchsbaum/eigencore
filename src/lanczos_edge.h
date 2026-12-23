@@ -10,35 +10,6 @@
 // the ordinary certificate and target completeness checks in R.
 namespace lanczos_edge {
 
-// On Apple silicon the medium-size Cholesky in vecLib has a faster
-// kernel. Use it only if both R and this package are already calling
-// vecLib BLAS and its matching LP64 LAPACK is visible in the same
-// framework. Never open a library or change the process BLAS.
-inline deflated_cholesky::Potrf edge_potrf(int n) {
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(EIGENCORE_REFERENCE_BLAS)
-  if (sizeof(La_INT) == 4 && n > 1024 && n < 2048) {
-    static const auto routine = []() -> deflated_cholesky::Potrf {
-      Dl_info blas{}, lapack{};
-      void* gemv = dlsym(RTLD_DEFAULT, "dgemv_");
-      void* potrf = dlsym(RTLD_DEFAULT, "dpotrf_");
-      if (!gemv || !potrf || gemv != reinterpret_cast<void*>(&F77_CALL(dgemv)) ||
-          !dladdr(gemv, &blas) || !dladdr(potrf, &lapack) ||
-          !blas.dli_fname || !lapack.dli_fname) return &F77_CALL(dpotrf);
-      const char* file = std::strrchr(blas.dli_fname, '/');
-      if (!file || !std::strstr(blas.dli_fname, "/Accelerate.framework/") ||
-          std::strcmp(file, "/libBLAS.dylib") != 0) return &F77_CALL(dpotrf);
-      const size_t prefix = file - blas.dli_fname;
-      if (std::strncmp(blas.dli_fname, lapack.dli_fname, prefix) != 0 ||
-          std::strcmp(lapack.dli_fname + prefix, "/libLAPACK.dylib") != 0)
-        return &F77_CALL(dpotrf);
-      return reinterpret_cast<deflated_cholesky::Potrf>(potrf);
-    }();
-    return routine;
-  }
-#endif
-  return &F77_CALL(dpotrf);
-}
-
 struct Projection {
   std::vector<double> z, diag, off, values, vectors, work;
   std::vector<int> iwork;
@@ -186,8 +157,7 @@ struct Search {
       double out[3] = {};
       ++factors;
       deflated_cholesky::factor(n, op.dense.values, deflate ? 1 : 0, x.data(),
-                                direction, shift, deflate ? bump : 0, H.get(), ld, out,
-                                edge_potrf(n));
+                                direction, shift, deflate ? bump : 0, H.get(), ld, out);
       frob2 = std::max(frob2, out[1]);
       return out[0] == 0 && out[2] > 0;
     };
