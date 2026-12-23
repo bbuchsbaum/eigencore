@@ -73,15 +73,21 @@ class BuildComparison(unittest.TestCase):
 
 class ThreeBuildComparison(unittest.TestCase):
     def test_same_schedule_on_unseen_matrices(self):
-        self.assertFalse(set(audit["LEADING"]) & set(audit["ORIGINAL"]))
-        self.assertEqual(len(audit["LEADING"]), 6)
-        for new, old in zip(audit["LEADING"], audit["REPLAY"]):
-            sample, reps, cases = audit["PANELS"][new]
-            self.assertIn(sample, (21, 22))
-            self.assertEqual((reps, cases), audit["PANELS"][old][1:])
-            if new.startswith("prior"):
-                self.assertEqual(audit["schedule"](new, "directed4", False),
-                                 ["upstream", "eigencore"])
+        used = set(audit["ORIGINAL"]) | set(audit["REPLAY"])
+        for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24))):
+            panels = audit[group]
+            self.assertFalse(used & set(panels))
+            used.update(panels)
+            self.assertEqual(len(panels), 6)
+            for new, old in zip(panels, audit["REPLAY"]):
+                sample, reps, cases = audit["PANELS"][new]
+                self.assertEqual(sample, draws[int(old.endswith("15"))])
+                self.assertEqual((reps, cases), audit["PANELS"][old][1:])
+                paired = new.startswith(("main", "prior"))
+                methods = [audit["schedule"](new, case, not paired) for case in cases]
+                self.assertEqual(reps * sum(map(len, methods)), 216 if paired else 798)
+                if paired:
+                    self.assertEqual(methods[0], ["upstream", "eigencore"])
 
     def test_reselect_after_omitting_a_round_without_readmitting_failures(self):
         def rounds(*times):

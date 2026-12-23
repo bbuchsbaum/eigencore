@@ -22,7 +22,13 @@ panel <- function(id) {
   stopifnot(all(d$n[7:9] == c(823, 1939, 3271)))
   d$speedup
 }
-draws <- if ("focus21" %in% x$panel) 21:22 else if ("focus14" %in% x$panel) 14:15 else 9:10
+draws <- if ("focus23" %in% x$panel) {
+  23:24
+} else if ("focus21" %in% x$panel) {
+  21:22
+} else if ("focus14" %in% x$panel) {
+  14:15
+} else 9:10
 stopifnot(setequal(grep("^focus", x$panel, value = TRUE), paste0("focus", draws)))
 a <- panel(paste0("focus", draws[1L]))
 b <- panel(paste0("focus", draws[2L]))

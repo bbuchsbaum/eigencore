@@ -47,9 +47,10 @@ def comparison_panels(draws):
             for sample in draws for prefix, reps in (("main", 6), ("prior", 6), ("focus", 7))}
 
 
+VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
-PANELS = {**ORIGINAL, **REPLAY, **LEADING}
+PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION}
 
 
 @lru_cache(maxsize=None)
@@ -183,17 +184,19 @@ def main():
     parser.add_argument("--confirmation", action="store_true",
                         help="Use fresh draws 14 and 15 and require the rank 6-12 study")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--validation", action="store_true",
+                       help="Check the three builds and competitors on new draws 23 and 24")
     group.add_argument("--leading", action="store_true",
-                       help="Check the three builds and competitors on fresh draws 21 and 22")
+                       help="Check the three builds and competitors on earlier draws 21 and 22")
     group.add_argument("--replay", action="store_true",
                        help="Check the same comparison on development draws 14 and 15")
     args = parser.parse_args()
     builds, versions, identities = {}, {}, {}
-    three_builds = args.leading or args.replay
+    three_builds = args.validation or args.leading or args.replay
     if three_builds:
         if args.large or args.confirmation:
-            parser.error("Use --leading or --replay independently of the integration study")
-        panels = LEADING if args.leading else REPLAY
+            parser.error("Use --validation, --leading or --replay independently of the integration study")
+        panels = VALIDATION if args.validation else LEADING if args.leading else REPLAY
     else:
         panels = [p for p in ORIGINAL
                   if (PANELS[p][0] != 11 or args.large)
