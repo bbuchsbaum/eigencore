@@ -40,15 +40,19 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Leading eigenvectors and higher ranks
 
-* On exactly symmetric dense matrices of order at least 512, automatic
-  single-vector searches can expand to 96 columns and check early for
-  convergence. A separated leading value can be verified from the spread
-  of the spectrum. Magnitude targets check both ends of the spectrum.
-  On Apple silicon, longer scalar searches can reuse up to 24 MiB of
-  packed matrix panels. The result reports this storage in
-  `operator_bytes_allocated`. Dense inertia checks use blocked column
-  sums to compute the matrix 1-norm. On Apple silicon they also pad
-  the Cholesky workspace to reduce cache contention between columns.
+* For one extremal eigenvector of an exactly symmetric dense matrix,
+  the automatic solver can try a scalar Lanczos search with up to 192
+  columns. When the cost permits, one Cholesky factor both improves the
+  vector and bounds the second eigenvalue. Magnitude targets check both
+  ends of the spectrum. A well-separated root may need only a bound
+  from the spread of the spectrum. Closely spaced roots get a tighter
+  residual test when the solver must rely on a probe.
+* If the active BLAS supplies single-precision products, the scalar
+  search can use up to 24 MiB of packed panels. The solver recomputes the
+  Rayleigh quotient and residual on the original matrix in double
+  precision. See `restart$edge_trial` for the work and outcome of the
+  trial. A rejected trial retains the ordinary Lanczos fallback.
+  Explicit solver and work limits retain their original behavior.
 * For at least six requested eigenpairs on eligible symmetric sparse
   matrices, automatic Lanczos adapts the basis as vectors converge. It
   respects the `eigencore.lanczos_sparse_row_nnz` threshold (64 by
@@ -101,13 +105,34 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
   supplies an exact target check. Substitution computes just the requested
   eigenvectors and checks them on the original sparse matrix. An immediate
   solve finds the blocks once. A saved plan recomputes the vectors on
-  each solve. Larger cycles, nearly repeated selected roots and
-  unsuccessful substitutions retain the native Arnoldi route.
+  each solve. For right vectors alone, a column-sum bound can exclude
+  the rest of the matrix even when it contains larger cycles. If the
+  bound fails, the solver checks the full block ordering. Inconclusive
+  orderings and unsafe substitutions retain the native Arnoldi route.
+* Automatic right-vector solves on some sparse nonsymmetric matrices
+  can try a polynomial basis. They extract and check the eigenpairs on
+  the original matrix, then search the unfiltered complement independently.
+  If either check fails, ordinary Arnoldi starts from the same vector.
+  `restart$polynomial_trial` records both accepted and rejected trials.
 * When separately computed sparse interval slices lose orthogonality,
   eigencore can now re-diagonalise the selected span. It accepts a repair
   only at full rank, rechecks the pairs and verifies the independent count.
   Each slice uses the final certificate's two-norm error test to decide
   when to stop, including for generalized problems.
+
+## Nonsymmetric eigenproblems
+
+* Krylov–Schur reuses the structure of the small projected matrix on
+  restart, with a LAPACK fallback. Conjugate pairs can share one refined
+  vector calculation. For a crowded cutoff, independent probes now have
+  to agree on the whole requested window of complement roots. When they
+  cannot resolve the boundary, a small dense complement can be searched
+  in full. A probe can still miss a more extreme eigenvalue.
+* A dense right-vector solve may search for the complement in single
+  precision. The solver rebuilds the projected problem and checks every
+  wanted residual on the original matrix in double precision. It retries
+  the search in double precision on disagreement or a close cutoff.
+  `certificate$completeness$mixed_screen` records this work when used.
 
 ## Numerical accuracy at extreme scales
 
