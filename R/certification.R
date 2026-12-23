@@ -427,6 +427,12 @@ general_ritz_norms <- function(op, values, vectors, adjoint = FALSE) {
   if (is.complex(vectors) && identical(op$dtype, "double") &&
       identical(op$metadata$storage, "dgCMatrix") && isTRUE(op$metadata$native) &&
       inherits(A, "dgCMatrix")) {
+    # This fused kernel bypasses the usual operator wrapper. Book its
+    # residual block alongside any separate norm estimation products.
+    transposed <- xor(adjoint, identical(op$metadata$fused, "adjoint"))
+    token <- work_operator_enter(op$identity, if (transposed) "adjoint" else "operator",
+                                 vectors)
+    on.exit(work_operator_exit(token), add = TRUE)
     norms <- .Call("eigencore_csc_ritz_norms", A@i, A@p, A@x, A@Dim,
                    as.complex(values), vectors, adjoint, PACKAGE = "eigencore")
     return(list(residuals = norms[, 1L], vectors = norms[, 2L], applied = norms[, 3L]))

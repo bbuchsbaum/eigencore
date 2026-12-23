@@ -514,6 +514,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     restarts = 0L,
     operator_columns = 0L,
     operator_block_calls = 0L,
+    merge_certifications = 0L,
     rounds = 0L,
     edge = NA_real_,
     most_preferred_complement = NA_complex_,
@@ -814,6 +815,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                           certify_fn)
       record$operator_columns <<- record$operator_columns + merged$columns + k
       record$operator_block_calls <<- record$operator_block_calls + 2L
+      record$merge_certifications <<- record$merge_certifications + 1L
       merged$improved <- length(merged$values) == k && {
         old_keys <- sort(nonsym_completeness_key(values, kind), decreasing = TRUE)
         new_keys <- sort(nonsym_completeness_key(merged$values, kind), decreasing = TRUE)
@@ -982,10 +984,14 @@ nonsym_completeness_after_arnoldi <- function(op, iter, k, target, tol, certify,
   iter$matvecs <- as.integer((iter$matvecs %||% 0L) + probed$columns)
   # A complement projection is a block application. Preserve the older
   # column count in matvecs, and report the two costs separately.
-  if (!is.null(probed$certificate$completeness$mixed_screen)) {
+  probe <- probed$certificate$completeness
+  merges <- probe$merge_certifications %||% 0L
+  if (!is.null(probe$mixed_screen) || merges > 0L) {
+    # A merge already includes its residual block in the legacy column
+    # total. Separate that block from solve work without adding it twice.
     attempts <- nrow(iter$restart$attempt_history)
-    iter$certification_operator_columns <- attempts * k
-    iter$certification_operator_block_calls <- attempts
+    iter$certification_operator_columns <- (attempts + merges) * k
+    iter$certification_operator_block_calls <- attempts + merges
     iter$operator_columns <- iter$matvecs + attempts * k
     iter$operator_block_calls <- iter$matvecs - probed$columns +
       probed$certificate$completeness$operator_block_calls + attempts

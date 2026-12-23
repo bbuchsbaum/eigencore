@@ -53,12 +53,37 @@ test_that("projection on A distinguishes roots that have the same seventh power"
   expect_lt(work(fit)$operator_block_calls, fit$matvecs)
 })
 
-test_that("the unfiltered probe rejects Taylor ordering dominated by imaginary roots", {
+test_that("a failed Taylor trial charges residual, merge and norm checks separately", {
+  # A borderline trial can fail its initial residual test, or pass that
+  # test and fail the unfiltered probe. Count the actual calls on this BLAS.
+  residual <- eigencore:::general_ritz_norms
+  estimate <- eigencore:::two_norm_krylov_compute
+  testthat::local_mocked_bindings(
+    general_ritz_norms = function(...) {
+      checks <<- checks + 1L
+      residual(...)
+    },
+    two_norm_krylov_compute = function(target, ...) {
+      forward <- target$apply
+      adjoint <- target$adjoint
+      target$apply <- function(X) {
+        norm_cols <<- norm_cols + ncol(X)
+        forward(X)
+      }
+      target$adjoint <- function(X) {
+        adj_cols <<- adj_cols + ncol(X)
+        adjoint(X)
+      }
+      estimate(target, ...)
+    },
+    .package = "eigencore"
+  )
   set.seed(841)
   z <- c(1.7 + .3i, 1.5 + .1i, seq(3.65, 2.60, length.out = 21) * 1i,
          runif(233, -.99, 1) + .03i)
   A <- filter_blocks(z)
   for (s in c(2^-190, 2^190)) {
+    checks <- norm_cols <- adj_cols <- 0L
     state <- .Random.seed
     fit <- eig_partial(A * s, 4L, largest_real(), seed = 88L, left_vectors = "none",
                        allow_dense_fallback = "never")
@@ -71,9 +96,13 @@ test_that("the unfiltered probe rejects Taylor ordering dominated by imaginary r
     expect_equal(abs(Im(fit$values)) / s, rep(c(.3, .1), each = 2), tolerance = 1e-7)
     expect_equal(fit$matvecs, tr$matvecs + sum(fit$restart$attempt_history$matvecs) +
                    fit$certificate$completeness$operator_columns)
-    expect_equal(work(fit)$operator_columns, fit$matvecs)
-    expect_equal(work(fit)$certification_operator_columns,
-                 4L * (1L + nrow(fit$restart$attempt_history)))
+    attempts <- 1L + nrow(fit$restart$attempt_history)
+    merges <- tr$merge_certifications + fit$certificate$completeness$merge_certifications
+    expect_equal(checks, attempts + merges)
+    expect_equal(work(fit)$operator_columns, fit$matvecs - 4L * merges)
+    expect_equal(work(fit)$certification_operator_columns, 4L * checks + norm_cols)
+    expect_equal(work(fit)$certification_operator_block_calls, checks + norm_cols)
+    expect_equal(work(fit)$certification_adjoint_columns, adj_cols)
   }
 })
 

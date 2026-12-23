@@ -78,6 +78,7 @@ sparse_arnoldi_search <- function(plan, op, k, target, tol, ordinary) {
     projection_columns = history$retained_subspace,
     probe_columns = probe$operator_columns %||% 0L,
     probe_block_calls = probe$operator_block_calls %||% 0L,
+    merge_certifications = probe$merge_certifications %||% 0L,
     matvecs = trial$matvecs, iterations = trial$iterations,
     attempt = history
   ))
@@ -97,16 +98,18 @@ sparse_arnoldi_search <- function(plan, op, k, target, tol, ordinary) {
       iter$restart[[name]] <- iter$restart[[name]] + trial$restart[[name]]
     }
   }
-  # Legacy matvecs are column counts and exclude final certification.
-  # A projection or a complement basis check uses one block call.
+  # Legacy matvecs include merge checks but exclude the initial
+  # residual block of each attempt. Separate both in the typed record.
+  merges <- record$merge_certifications
   saved <- record$projection_columns - 1L +
     (record$probe_columns - record$probe_block_calls)
   if (!accepted) {
     extra <- iter$certificate$completeness
+    merges <- merges + (extra$merge_certifications %||% 0L)
     saved <- saved + (extra$operator_columns %||% 0L) - (extra$operator_block_calls %||% 0L)
   }
-  iter$certification_operator_columns <- attempts * k
-  iter$certification_operator_block_calls <- attempts
+  iter$certification_operator_columns <- (attempts + merges) * k
+  iter$certification_operator_block_calls <- attempts + merges
   iter$operator_columns <- iter$matvecs + attempts * k
   iter$operator_block_calls <- iter$matvecs - saved + attempts
   iter$restart$polynomial_trial <- record
