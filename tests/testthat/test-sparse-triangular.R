@@ -1,0 +1,258 @@
+# Mix real, conjugate and singleton blocks, with links on both sides of
+# the selected blocks. Permutation hides the block triangular structure.
+triangular_fixture <- function(n = 159L) {
+  A <- diag(seq(-0.25, 0.25, length.out = n))
+  A[cbind(2:n, 1:(n - 1L))] <- 0.02
+  A[11:12, 11:12] <- rbind(c(5, -2), c(2.5, 3))  # 4 +/- 2i
+  A[27:28, 27:28] <- rbind(c(4, 2), c(3, 3))    # 6, 1
+  A[51:52, 51:52] <- rbind(c(-3, 6), c(-1.5, -3))
+  A[92, 92] <- -7
+  A[51, 11] <- 0.2
+  A[80, 28] <- 0.12
+  A[105, 11] <- 0.4
+  set.seed(2341)
+  p <- sample.int(n)
+  methods::as(Matrix::Matrix(A[p, p], sparse = TRUE), "dgCMatrix")
+}
+
+test_that("permuted real blocks give both eigenvector bases on the original matrix", {
+  A <- triangular_fixture()
+  dense <- as.matrix(A)
+  saved <- A + 0
+  cases <- list(
+    list(largest(), c(6, 4 + 2i, 4 - 2i)),
+    list(smallest(), c(-7, -3 + 3i, -3 - 3i)),
+    list(largest_magnitude(), c(-7, 6, 4 + 2i, 4 - 2i, -3 + 3i, -3 - 3i)),
+    list(largest_imaginary(), c(-3 + 3i, 4 + 2i)),
+    list(smallest_imaginary(), c(-3 - 3i, 4 - 2i))
+  )
+  for (z in cases) {
+    k <- length(z[[2]])
+    p <- plan_solver(eigen_problem(A, target = z[[1]]), k)
+    expect_identical(p$controls$two_by_two_blocks, 3L)
+    fit <- eig_partial(A, k, target = z[[1]], allow_dense_fallback = "never")
+    expect_identical(fit$method, p$method)
+    expect_match(fit$method, "block triangular")
+    expect_true(fit$certificate$passed && fit$left_certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "exact")
+    expect_identical(fit$certificate$completeness$spectrum_size, nrow(A))
+    expect_true(fit$certificate$target_passed)
+    expect_equal(fit$work$certification_operator_columns, k)
+    expect_equal(fit$work$certification_adjoint_columns, k)
+    expect_equal(fit$work$operator_columns, 0L)
+    expect_equal(rowSums(Mod(outer(z[[2]], fit$values, "-")) < 1e-11), rep(1, k))
+    V <- fit$vectors
+    W <- fit$left_vectors
+    expect_lt(max(Mod(dense %*% V - sweep(V, 2L, fit$values, "*"))), 1e-11)
+    expect_lt(max(Mod(t(dense) %*% W - sweep(W, 2L, fit$values, "*"))), 1e-11)
+    expect_lt(max(Mod(t(W) %*% V - diag(k))), 1e-11)
+  }
+  expect_equal(as.matrix(A), as.matrix(saved))
+  values_only <- eig_partial(A, 1L, vectors = FALSE)
+  expect_equal(values_only$values, 6)
+  expect_null(values_only$vectors)
+  expect_null(values_only$left_vectors)
+  expect_true(values_only$certificate$passed)
+  expect_equal(values_only$work$certification_operator_columns, 1L)
+})
+
+test_that("block substitution respects budgets and declines larger cycles or tied roots", {
+  A <- triangular_fixture()
+  fit <- eig_partial(A, 2L, maxit = 16L, seed = 23L)
+  expect_match(fit$method, "Arnoldi")
+  expect_identical(fit$plan$controls$krylov_schur_max_iterations, 16L)
+  expect_match(plan_solver(eigen_problem(A), 2L, method = auto(max_subspace = 23L))$method,
+               "Arnoldi")
+  expect_error(eig_partial(A, 2L, initial_subspace = matrix(1, nrow(A), 1L)),
+               "initial_subspace")
+  n <- 160L
+  chain <- Matrix::sparseMatrix(
+    i = c(1:n, 2:n), j = c(1:n, 1:(n - 1L)), x = c(1:n, rep(0.2, n - 1L))
+  )
+  simple <- eig_partial(chain, 3L)
+  expect_equal(simple$values, c(160, 159, 158))
+  expect_true(simple$certificate$passed && simple$left_certificate$passed)
+  expect_match(simple$method, "block triangular")
+  cyc <- chain
+  cyc[1, 3] <- 0.3
+  expect_match(plan_solver(eigen_problem(cyc), 3L)$method, "Arnoldi")
+  chain[n, n] <- n - 1
+  expect_match(plan_solver(eigen_problem(chain), 3L)$method, "Arnoldi")
+  chain[n, n] <- n - 1 + 1e-12
+  expect_match(plan_solver(eigen_problem(chain), 3L)$method, "Arnoldi")
+  good <- eigencore:::sparse_triangular(eigen_problem(A), 3L, 2L)
+  good[[3L]][, 1] <- 1
+  p <- plan_solver(eigen_problem(A), 3L)
+  expect_null(eigencore:::solve_sparse_triangular(p, good))
+})
+
+test_that("source and sink conjugate blocks have the correct sparse supports", {
+  n <- 161L
+  A <- diag(seq(-0.125, 0.125, length.out = n))
+  A[cbind(2:n, 1:(n - 1L))] <- 0.25
+  A[1:2, 1:2] <- rbind(c(4, 2), c(-2, 4))
+  A[(n - 1L):n, (n - 1L):n] <- rbind(c(-5, -3), c(3, -5))
+  # Reverse the members of one pair and move the blocks away from both
+  # ends of the storage order. The short side is different for each pair.
+  perm <- c(3:80, n, n - 1L, 1:2, 81:(n - 2L))
+  B <- A[perm, perm]
+  op <- methods::as(Matrix::Matrix(B, sparse = TRUE), "dgCMatrix")
+  for (scale in 2^c(-600, 0, 600)) {
+    fit <- eig_partial(scale * op, 4L, largest_magnitude(), left_vectors = "compute")
+    values <- fit$values / scale
+    expect_match(fit$method, "block triangular")
+    expect_true(fit$certificate$passed && fit$left_certificate$passed)
+    expect_equal(sort(values), sort(c(4 + 2i, 4 - 2i, -5 + 3i, -5 - 3i)))
+    expect_true(all(fit$vectors[perm <= n - 2L, Re(values) < 0] == 0))
+    expect_true(all(fit$left_vectors[perm > 2L, Re(values) > 0] == 0))
+    V <- fit$vectors
+    W <- fit$left_vectors
+    expect_equal(colSums(Mod(V)^2), rep(1, 4))
+    expect_lt(max(Mod(B %*% V - sweep(V, 2L, values, "*"))), 1e-11)
+    expect_lt(max(Mod(t(B) %*% W - sweep(W, 2L, values, "*"))), 1e-11)
+    expect_lt(max(Mod(t(W) %*% V - diag(4))), 1e-11)
+  }
+})
+
+test_that("invalid CSC pointers cannot reach triangular substitution", {
+  probe <- function(i, p) .Call("eigencore_csc_triangular", i, p, c(1, 2),
+                               1L, 0L, 2L, PACKAGE = "eigencore")
+  expect_error(probe(0:1, c(0L, 3L, 2L)), "pointers")
+  expect_error(probe(0:1, c(0L, -1L, 2L)), "pointers")
+  expect_error(probe(c(1L, 0L), c(0L, 2L, 2L)), "index")
+  expect_error(probe(c(2L, 1L), 0:2), "index")
+})
+
+test_that("direct plans retain their route and respect the requested sides", {
+  A <- triangular_fixture()
+  old <- options(eigencore.arnoldi_max_restarts = NULL)
+  on.exit(options(old), add = TRUE)
+  for (scale in 2^c(-600, 0, 600)) {
+    p <- plan_solver(eigen_problem(scale * A, target = largest_magnitude()),
+                     4L, left_vectors = "none", allow_dense_fallback = "never")
+    p <- unserialize(serialize(p, NULL))
+    options(eigencore.arnoldi_max_restarts = 1L)
+    ans <- solve(p)
+    expect_identical(ans$plan, p)
+    expect_identical(ans$method, "sparse block triangular substitution")
+    expect_true(ans$certificate$passed)
+    expect_null(ans$left_vectors)
+    expect_equal(ans$work$certification_adjoint_columns, 0L)
+    expect_equal(sort(Mod(ans$values / scale)), c(sqrt(20), sqrt(20), 6, 7))
+    expect_match(plan_solver(p$problem, 4L)$method, "Arnoldi")
+    options(eigencore.arnoldi_max_restarts = NULL)
+    both <- eig_partial(scale * A, 4L, largest_magnitude(), left_vectors = "compute")
+    expect_true(both$certificate$passed && both$left_certificate$passed)
+    expect_lt(max(Mod(both$biorthogonality - diag(4))), 1e-11)
+  }
+})
+
+test_that("complex sparse certificates measure the submitted vector on either side", {
+  A <- triangular_fixture()
+  D <- as.matrix(A)
+  op <- as_operator(A)
+  # The second value is the conjugate of the first. Its vector is not.
+  vals <- c(4 + 2i, 4 - 2i)
+  set.seed(1)
+  v <- complex(real = rnorm(nrow(A)), imaginary = rnorm(nrow(A)))
+  V <- unname(cbind(v, Conj(v)))
+  for (malformed in c(FALSE, TRUE)) {
+    if (malformed) V[3, 2] <- 8i
+    for (left in c(FALSE, TRUE)) {
+      m <- eigencore:::general_ritz_norms(op, vals, V, left)
+      applied <- (if (left) t(D) else D) %*% V
+      r <- applied - sweep(V, 2L, vals, "*")
+      expect_equal(m$residuals, sqrt(colSums(Mod(r)^2)), tolerance = 1e-13)
+      expect_equal(m$vectors, sqrt(colSums(Mod(V)^2)), tolerance = 1e-13)
+      expect_equal(m$applied, sqrt(colSums(Mod(applied)^2)), tolerance = 1e-13)
+    }
+  }
+  # Sparse support exercises the overlap path without assuming conjugation.
+  U <- matrix(0i, 1024, 3)
+  U[8:17, ] <- V[1:10, c(1L, 2L, 2L)]
+  expect_equal(eigencore:::ritz_overlap(U, U, TRUE), Conj(t(U)) %*% U)
+  expect_equal(eigencore:::ritz_overlap(U, U), t(U) %*% U)
+  expect_error(.Call("eigencore_csc_ritz_norms", 1:2, 0:2, c(1, 2),
+                     c(2L, 2L), vals, V[1:2, ], FALSE, PACKAGE = "eigencore"),
+               "row indices")
+})
+
+test_that("sparse symmetry compares implicit and stored zeros at the relative tolerance", {
+  for (s in 2^c(-600, 0, 600)) {
+    M <- Matrix::sparseMatrix(i = c(1, 2, 1), j = c(1, 1, 2),
+                              x = s * c(1, 2^-26, 0))
+    expect_true(eigencore:::is_square_symmetric(M))
+    expect_true(eigencore:::is_square_symmetric(Matrix::drop0(M)))
+    M[2, 1] <- s * 2^-25
+    expect_false(eigencore:::is_square_symmetric(M))
+    expect_false(eigencore:::is_square_symmetric(Matrix::t(Matrix::drop0(M))))
+  }
+})
+
+test_that("one-shot substitution does one pass and leaves a replayable plan", {
+  problem <- eigen_problem(triangular_fixture(), target = largest_magnitude())
+  kernel <- eigencore:::sparse_triangular
+  calls <- integer()
+  testthat::local_mocked_bindings(
+    sparse_triangular = function(problem, k, sides) {
+      calls <<- c(calls, sides)
+      kernel(problem, k, sides)
+    }, .package = "eigencore"
+  )
+  for (left in c("none", "compute")) {
+    sides <- if (left == "none") 1L else 2L
+    calls <- integer()
+    fit <- solve(problem, k = 4L, left_vectors = left)
+    expect_identical(calls, sides)
+    expect_true(fit$certificate$passed)
+    expected <- plan_solver(problem, 4L, left_vectors = left)
+    expect_identical(calls, c(sides, 0L))
+    expect_identical(fit$plan, expected)
+    saved <- unserialize(serialize(fit$plan, NULL))
+    replay <- solve(saved)
+    expect_identical(calls, c(sides, 0L, sides))
+    expect_identical(replay$plan, saved)
+    expect_identical(replay$values, fit$values)
+    expect_identical(replay$vectors, fit$vectors)
+    expect_identical(replay$left_vectors, fit$left_vectors)
+    expect_identical(replay$work$operator_columns, fit$work$operator_columns)
+    expect_identical(replay$state_transition, fit$state_transition)
+  }
+})
+
+test_that("a recognised matrix still uses Arnoldi if one-shot substitution fails", {
+  problem <- eigen_problem(triangular_fixture(), target = largest_magnitude())
+  p <- plan_solver(problem, 4L, left_vectors = "none", allow_dense_fallback = "never")
+  calls <- integer()
+  testthat::local_mocked_bindings(
+    sparse_triangular = function(problem, k, sides) {
+      calls <<- c(calls, sides)
+      p$controls$two_by_two_blocks
+    }, .package = "eigencore"
+  )
+  set.seed(142)
+  fit <- solve(problem, k = 4L, left_vectors = "none", allow_dense_fallback = "never")
+  expect_identical(calls, 1L)
+  expect_identical(fit$plan, p)
+  expect_identical(fit$actual_method, p$fallback)
+  expect_true(fit$fallback_used && fit$certificate$passed)
+  expect_lt(max(abs(sort(Mod(fit$values)) - c(sqrt(20), sqrt(20), 6, 7))), 1e-8)
+})
+
+test_that("an unsuccessful substitution uses the frozen Arnoldi fallback", {
+  A <- triangular_fixture()
+  p <- plan_solver(eigen_problem(A, target = largest_magnitude()), 4L,
+                   left_vectors = "none", allow_dense_fallback = "never")
+  expect_identical(p$method, "sparse block triangular substitution")
+  testthat::local_mocked_bindings(sparse_triangular = function(...) NULL,
+                                   .package = "eigencore")
+  set.seed(142)
+  fit <- solve(p)
+  expect_identical(fit$plan, p)
+  expect_true(fit$fallback_used)
+  expect_identical(fit$actual_method, p$fallback)
+  expect_match(fit$method, "Arnoldi")
+  expect_true(fit$certificate$passed)
+  expect_true(fit$certificate$target_completeness %in% c("probed", "repaired"))
+  expect_lt(max(abs(sort(Mod(fit$values)) - c(sqrt(20), sqrt(20), 6, 7))), 1e-8)
+})

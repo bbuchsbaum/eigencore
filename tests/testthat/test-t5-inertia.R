@@ -2,6 +2,28 @@
 # CHOLMOD LDL' sparse shift-invert, and the deterministic inertia
 # completeness certificate.
 
+test_that("the dense inertia scale is the maximum absolute column sum", {
+  set.seed(216)
+  for (n in c(511L, 512L, 519L, 641L)) {
+    # A rectangular input distinguishes row sums, column sums, and the
+    # tail of the last reduction block without requiring a factorization.
+    A <- matrix(rnorm(7L * n), n)
+    A[, 7L] <- -2 * abs(A[, 7L])
+    reference <- max(colSums(abs(A)))
+    for (scale in 2^c(-900, 0, 900)) {
+      part <- list(kind = "dense", complex = FALSE, matrix = scale * A)
+      expect_equal(eigencore:::inertia_norm1(part) / scale, reference,
+                   tolerance = 1e-14)
+    }
+  }
+  large <- matrix(.Machine$double.xmax, 513L, 2L)
+  expect_null(.Call("eigencore_dense_one_norm", large, PACKAGE = "eigencore"))
+  expect_identical(eigencore:::inertia_norm1(list(kind = "dense", matrix = large)),
+                   norm(large, "O"))
+  expect_error(.Call("eigencore_dense_one_norm", 1:5, PACKAGE = "eigencore"),
+               "double matrix")
+})
+
 t5_orthogonal <- function(n, seed) {
   set.seed(seed)
   qr.Q(qr(matrix(stats::rnorm(n * n), n)))
@@ -214,6 +236,28 @@ test_that("input validation", {
   r <- eigen_count(as_operator(diag(c(1, 2, 3))), 2.5)
   expect_identical(r$below, 2L)
   expect_output(print(r), "below: 2")
+})
+
+test_that("a failed sparse shift preserves the previous numeric factor", {
+  S <- t5_zero_diagonal_pairs(seq(1, 2, length.out = 40L))
+  ctx <- eigencore:::inertia_context(S)
+  # Below the spectrum, then at a zero pivot, then above the spectrum.
+  first <- eigencore:::inertia_at(ctx, -3)
+  expect_true(first$ok)
+  expect_equal(first$neg, 0)
+  original <- serialize(ctx$factor, NULL)
+  failed <- eigencore:::inertia_at(ctx, 0)
+  expect_false(failed$ok)
+  expect_identical(serialize(ctx$factor, NULL), original)
+  last <- eigencore:::inertia_at(ctx, 3)
+  expect_true(last$ok)
+  expect_equal(last$neg, nrow(S))
+  expect_identical(serialize(first$factor, NULL), original)
+  b <- seq_len(nrow(S)) / nrow(S)
+  for (a in list(first, last)) {
+    x <- as.numeric(Matrix::solve(a$factor, b))
+    expect_lt(max(abs(as.numeric(S %*% x) - a$sigma * x - b)), 1e-12)
+  }
 })
 
 test_that("unpivoted LDL' breakdown is perturbed, falls back, or is reported unreliable", {
@@ -521,9 +565,16 @@ test_that("internal interval counts reuse one context", {
   expect_true(iv$reliable)
   expect_equal(iv$count, sum(lam > iv$interval[[1L]] & lam < iv$interval[[2L]]))
   cost <- eigencore:::inertia_factor_cost(ctx)
+  expect_identical(cost$source, "symbolic_factor")
+  expect_equal(cost$factor_nnz, sum(ctx$factor@nz))
+  expect_equal(cost$flops, sum(as.numeric(ctx$factor@nz)^2))
+  fresh <- eigencore:::inertia_factor_cost(eigencore:::inertia_context(L2))
   if (eigencore:::cholmod_bridge_available()) {
-    expect_identical(cost$source, "cholmod_analyze")
-    expect_gt(cost$flops, 0)
+    expect_identical(fresh$source, "cholmod_analyze")
+    expect_gt(fresh$flops, 0)
+  } else {
+    expect_identical(fresh$source, "full_triangle_bound")
+    expect_gte(fresh$flops, cost$flops)
   }
 })
 

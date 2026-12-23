@@ -87,7 +87,7 @@ match_left_eigenvectors <- function(left_values, left_vectors, values) {
 normalize_left_eigenvectors <- function(left_vectors, right_vectors) {
   left_vectors <- as.matrix(left_vectors)
   right_vectors <- as.matrix(right_vectors)
-  gram <- crossprod(left_vectors, right_vectors)
+  gram <- ritz_overlap(left_vectors, right_vectors)
   diag_gram <- diag(gram)
   stable <- is.finite(Mod(diag_gram)) &
     Mod(diag_gram) > 100 * .Machine$double.eps
@@ -194,19 +194,41 @@ arnoldi_left_eigen_contract <- function(op, values, right_vectors, target,
   }
 
   left_vectors <- normalize_left_eigenvectors(matched$vectors, right_vectors)
+  cert_op <- arnoldi_certificate_operator(op)
   cert <- certify_left_eigen_operator(
-    arnoldi_certificate_operator(op),
+    cert_op,
     values,
     left_vectors,
     right_vectors = right_vectors,
     tol = tol
   )
-  biorthogonality <- crossprod(left_vectors, as.matrix(right_vectors))
+  biorthogonality <- ritz_overlap(left_vectors, as.matrix(right_vectors))
+  checks <- 1L
+  # Off-diagonal overlaps can exceed the tolerance even when every
+  # residual is small. For G = W^T V near I, W G^-T is dual to V.
+  # Mixing distinct eigenvectors can spoil the left residuals, so keep
+  # the correction only when a fresh check against A^T passes.
+  if (isFALSE(cert$orthogonality_passed) && all(cert$converged) &&
+      is.finite(cert$max_orthogonality_loss) &&
+      k * cert$max_orthogonality_loss < 0.25) {
+    dual <- left_vectors %*% t(base::solve(biorthogonality))
+    if (all(is.finite(dual))) {
+      checks <- checks + 1L
+      updated <- certify_left_eigen_operator(
+        cert_op, values, dual, right_vectors = right_vectors, tol = tol
+      )
+      if (isTRUE(updated$passed)) {
+        left_vectors <- dual
+        cert <- updated
+        biorthogonality <- ritz_overlap(dual, as.matrix(right_vectors))
+      }
+    }
+  }
   left_certification_columns <- as.integer(
-    (left_iter$certification_operator_columns %||% k) + k
+    (left_iter$certification_operator_columns %||% k) + checks * k
   )
   left_certification_block_calls <- as.integer(
-    (left_iter$certification_operator_block_calls %||% 1L) + 1L
+    (left_iter$certification_operator_block_calls %||% 1L) + checks
   )
   list(
     supported = TRUE,
@@ -271,13 +293,16 @@ native_arnoldi_available <- function(op) {
 
 #' @keywords internal
 #' Certificates for complex Ritz pairs of a real sparse operator must not
-#' densify the source matrix (`as.matrix(source) %*% vectors`). This view of
+#' densify the source matrix. Keep native CSC storage for general_ritz_norms().
+#' For other operators with a materialized matrix this view of
 #' `op` drops the materialized matrix and applies the original operator to the
 #' real and imaginary parts as one real block, so the residuals are still
 #' computed against the original operator with real matvecs. Norm metadata is
 #' kept, so the certificate scale is unchanged.
 arnoldi_certificate_operator <- function(op) {
   op <- as_operator(op)
+  if (isTRUE(op$metadata$native) && identical(op$metadata$storage, "dgCMatrix") &&
+      inherits(op$metadata$matrix, "dgCMatrix")) return(op)
   if (!is.null(source_or_null(op)) || is.null(op$metadata$matrix) ||
       !identical(op$dtype, "double")) {
     return(op)
@@ -317,7 +342,7 @@ arnoldi_certificate_operator <- function(op) {
   # estimate (which withholds `passed`).
   matrix <- op$metadata$matrix
   if (is.null(view$metadata$frobenius_norm) && inherits(matrix, "dgCMatrix")) {
-    view$metadata$frobenius_norm <- sqrt(sum(methods::slot(matrix, "x")^2))
+    view$metadata$frobenius_norm <- residual_norm(methods::slot(matrix, "x"))
   }
   view$metadata$matrix <- NULL
   view
@@ -649,13 +674,13 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
   m_initial <- m
 
   for (attempt in seq_len(max_restarts + 1L)) {
-    cycle_start <- proc.time()[["elapsed"]]
+    cycle_start <- work_clock()
     cycle <- native_krylov_schur(
       op, start, k = k, m = m, target = target, tol = krylov_schur_tol,
       maxit = krylov_schur_maxit, target_values = target_values,
       subspace_limit = if (length(subspace_limit)) max(subspace_limit, m) else NULL
     )
-    cycle_seconds <- proc.time()[["elapsed"]] - cycle_start
+    cycle_seconds <- work_clock() - cycle_start
     total_cycle_seconds <- total_cycle_seconds + cycle_seconds
     total_matvecs <- total_matvecs + cycle$matvecs
     total_iterations <- total_iterations + cycle$krylov_schur_restarts + 1L
@@ -667,10 +692,10 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
     total_reorthogonalization_passes <- total_reorthogonalization_passes +
       cycle$reorthogonalization_passes
     native_workspace_bytes <- native_workspace_bytes + cycle$native_workspace_bytes
-    ritz_start <- proc.time()[["elapsed"]]
+    ritz_start <- work_clock()
     ritz <- native_arnoldi_ritz(op, cycle, k, target, tol, extraction = extraction,
                                 target_values = target_values)
-    ritz_seconds <- proc.time()[["elapsed"]] - ritz_start
+    ritz_seconds <- work_clock() - ritz_start
     total_ritz_extraction_seconds <- total_ritz_extraction_seconds + ritz_seconds
     history[[attempt]] <- data.frame(
       attempt = attempt,
@@ -814,15 +839,15 @@ reference_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
   total_ritz_extraction_seconds <- 0
 
   for (attempt in seq_len(max_restarts + 1L)) {
-    cycle_start <- proc.time()[["elapsed"]]
+    cycle_start <- work_clock()
     cycle <- reference_arnoldi_cycle(op, start, m)
-    cycle_seconds <- proc.time()[["elapsed"]] - cycle_start
+    cycle_seconds <- work_clock() - cycle_start
     total_cycle_seconds <- total_cycle_seconds + cycle_seconds
     total_matvecs <- total_matvecs + cycle$matvecs
     total_iterations <- total_iterations + cycle$iterations
-    ritz_start <- proc.time()[["elapsed"]]
+    ritz_start <- work_clock()
     ritz <- reference_arnoldi_ritz(op, cycle, k, target, tol)
-    ritz_seconds <- proc.time()[["elapsed"]] - ritz_start
+    ritz_seconds <- work_clock() - ritz_start
     total_ritz_extraction_seconds <- total_ritz_extraction_seconds + ritz_seconds
     history[[attempt]] <- data.frame(
       attempt = attempt,
@@ -895,7 +920,7 @@ reference_arnoldi_cycle <- function(op, start, m) {
   for (j in seq_len(m)) {
     w <- apply_operator(op, matrix(V[, j], n, 1L))[, 1L]
     matvecs <- matvecs + 1L
-    scale <- max(scale, sqrt(sum(Mod(w)^2)))
+    scale <- max(scale, residual_norm(w))
     for (i in seq_len(j)) {
       H[i, j] <- sum(Conj(V[, i]) * w)
       w <- w - H[i, j] * V[, i]
@@ -905,7 +930,7 @@ reference_arnoldi_cycle <- function(op, start, m) {
       H[i, j] <- H[i, j] + corr
       w <- w - corr * V[, i]
     }
-    beta <- sqrt(sum(Mod(w)^2))
+    beta <- residual_norm(w)
     breakdown <- is.finite(beta) && beta <= 100 * .Machine$double.eps * scale
     H[j + 1L, j] <- if (breakdown) 0 else beta
     iterations <- j
@@ -945,7 +970,7 @@ reference_arnoldi_score_better <- function(candidate, incumbent) {
 reference_arnoldi_ritz <- function(op, cycle, k, target, tol) {
   m <- cycle$iterations
   Hm <- cycle$H[seq_len(m), seq_len(m), drop = FALSE]
-  eig <- eigen(Hm)
+  eig <- eigen(Hm, symmetric = FALSE)
   arnoldi_ritz_from_eigen(
     op, eig$values, eig$vectors, cycle$V, m, k, target, tol,
     vectors_are_ritz = FALSE,
@@ -974,7 +999,7 @@ arnoldi_projected_scale <- function(H) {
   if (!length(H)) {
     return(0)
   }
-  value <- sqrt(sum(Mod(H)^2))
+  value <- residual_norm(H)
   if (is.finite(value)) value else 0
 }
 
@@ -987,7 +1012,13 @@ native_arnoldi_ritz <- function(op, cycle, k, target, tol,
                                 target_values = NULL) {
   extraction <- match.arg(extraction)
   m <- cycle$iterations
-  eig <- native_arnoldi_ritz_coefficients(cycle)
+  # Refined extraction computes new vectors from H and the selected roots.
+  # Only projected extraction needs the ordinary Ritz coefficients.
+  eig <- if (identical(extraction, "refined_ritz") && !is.null(cycle$schur_values)) {
+    list(values = cycle$schur_values)
+  } else {
+    native_arnoldi_ritz_coefficients(cycle)
+  }
   idx <- arnoldi_order_indices(eig$values, target, target_values)
   idx <- idx[seq_len(min(k, length(idx)))]
   values <- eig$values[idx]

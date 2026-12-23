@@ -224,7 +224,7 @@ completeness_margin <- function(values, residuals, theta, tol, scale = NULL) {
     x[is.finite(x)]
   }
   scale <- max(c(finite_abs(values), finite_abs(theta), finite_abs(scale), 0))
-  residual_mass <- sqrt(sum(finite_abs(residuals)^2))
+  residual_mass <- residual_norm(finite_abs(residuals))
   max(tol * scale, 2 * residual_mass, 64 * .Machine$double.eps * scale)
 }
 
@@ -326,7 +326,8 @@ completeness_repair_round <- function(op, values, V, target, kind, tol, probe,
 #' @keywords internal
 target_completeness_check <- function(op, values, vectors, target, tol,
                                       residuals = NULL, norm_scale = NULL,
-                                      controls = target_completeness_controls()) {
+                                      controls = target_completeness_controls(),
+                                      repair_tol = tol) {
   kind <- completeness_target_kind(target)
   V <- as.matrix(vectors)
   record <- list(
@@ -372,14 +373,14 @@ target_completeness_check <- function(op, values, vectors, target, tol,
       break
     }
     round <- round + 1L
-    fixed <- completeness_repair_round(op, values, V, target, kind, tol, probe,
+    fixed <- completeness_repair_round(op, values, V, target, kind, repair_tol, probe,
                                        margin)
     record$operator_columns <- record$operator_columns + fixed$columns
     record$operator_block_calls <- record$operator_block_calls + fixed$block_calls
     values <- fixed$values
     V <- fixed$vectors
     AV <- as.matrix(apply_operator(op, V))
-    residuals <- sqrt(colSums((AV - sweep(V, 2L, values, `*`))^2))
+    residuals <- col_norms(AV - sweep(V, 2L, values, `*`))
     record$operator_columns <- record$operator_columns + ncol(V)
     record$operator_block_calls <- record$operator_block_calls + 1L
     repaired <- TRUE

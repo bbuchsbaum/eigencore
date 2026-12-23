@@ -103,6 +103,54 @@ solve_eigen_lobpcg <- function(a, k, method, tol, maxit, vectors, certify, plan)
   )
 }
 
+# Retry an uncertified small generalized problem in the reciprocal spectrum.
+# The inner plan takes its limits from the original plan. Recheck both the
+# residual and the requested set in the original coordinates before switching.
+#' @keywords internal
+retry_sparse_zero <- function(plan, first) {
+  a <- plan$problem
+  controls <- plan$controls$retry_zero
+  a$transform <- shift_invert(0, max_subspace = controls$max_subspace)
+  retry <- new_plan(
+    a, plan$requested, shift_invert_sparse_label(generalized = TRUE),
+    reasons = "uncertified generalized eigenvalues near zero",
+    controls = controls, method_descriptor = a$transform,
+    execution = plan$execution, planner_policy = plan$planner_policy
+  )
+  # A can be singular precisely when the requested spectrum contains zero.
+  # Only the optional factorization is allowed to fail here.
+  second <- tryCatch(execute_eigen_plan(retry), eigencore_sparse_shift_error = identity)
+  if (inherits(second, "eigencore_sparse_shift_error")) {
+    first$restart$attempted_shift <- list(sigma = 0, error = conditionMessage(second))
+    return(first)
+  }
+  accept <- length(second$values) == plan$requested &&
+    isTRUE(second$certificate$passed) && isTRUE(second$certificate$target_passed)
+  if (accept) {
+    fit <- second
+    other <- first
+    fit$plan <- plan
+    fit$planned_method <- plan$method
+    fit$fallback_used <- TRUE
+    fit$fallback_reason <- new_fallback_reason(
+      "certificate_failed", "LOBPCG did not certify the requested set near zero.",
+      plan$method, fit$method
+    )
+    fit$restart$attempted_lobpcg <- first[c("iterations", "matvecs", "nconv", "work")]
+  } else {
+    fit <- first
+    other <- second
+    fit$restart$attempted_shift <- second[c("sigma", "iterations", "matvecs", "nconv", "work")]
+  }
+  fit$iterations <- first$iterations + second$iterations
+  fit$matvecs <- first$matvecs + second$matvecs
+  fit$work$complete <- isTRUE(first$work$complete) && isTRUE(second$work$complete)
+  for (field in c(work_counter_fields(), "iterations", "restarts", "legacy_matvecs")) {
+    fit$work[[field]] <- fit$work[[field]] + other$work[[field]]
+  }
+  fit
+}
+
 #' @keywords internal
 solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan,
                                 initial_subspace = NULL,
@@ -261,7 +309,8 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
         max_restarts = method_max_restarts,
         vectors = vectors,
         start = start_block,
-        check_stride = method_check_stride
+        check_stride = method_check_stride,
+        adaptive_sparse = !warm && isTRUE(controls$adaptive_sparse)
       )
     }
   } else {
@@ -354,7 +403,9 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
     certificate = iter$certificate,
     iter = iter,
     requested = k,
-    method_label = plan$method,
+    method_label = if (identical(plan$method, component_edge_label())) {
+      plan$fallback
+    } else plan$method,
     target_label_value = target_label(a$target),
     plan = plan,
     warnings = warning_msg,
@@ -390,11 +441,16 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
 #' @keywords internal
 solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan) {
   controls <- plan$controls %||% list()
-  native_path <- identical(plan$method, native_arnoldi_label()) ||
-    identical(plan$method, native_refined_arnoldi_label()) ||
-    identical(plan$method, native_matrix_free_arnoldi_label())
-  refined_native_path <- identical(plan$method, native_refined_arnoldi_label())
-  matrix_free_native_path <- identical(plan$method, native_matrix_free_arnoldi_label())
+  actual <- if (plan$method %in% c(sparse_triangular_label(), reversible_walk_label())) {
+    native_refined_arnoldi_label()
+  } else {
+    plan$method
+  }
+  native_path <- identical(actual, native_arnoldi_label()) ||
+    identical(actual, native_refined_arnoldi_label()) ||
+    identical(actual, native_matrix_free_arnoldi_label())
+  refined_native_path <- identical(actual, native_refined_arnoldi_label())
+  matrix_free_native_path <- identical(actual, native_matrix_free_arnoldi_label())
   default_maxit <- if (native_path) {
     native_arnoldi_default_max_subspace(a$A$dim[[1L]], k)
   } else {
@@ -512,7 +568,7 @@ solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan
     certificate = iter$certificate,
     iter = iter,
     requested = k,
-    method_label = plan$method,
+    method_label = actual,
     target_label_value = target_label(a$target),
     plan = plan,
     warnings = warning_msg,
@@ -874,7 +930,8 @@ solve_eigen_native_dense_general <- function(a, k, tol, vectors, certify,
 }
 
 #' @keywords internal
-solve_eigen_native_tridiagonal_hermitian <- function(a, k, tol, vectors, certify, plan) {
+solve_eigen_native_tridiagonal_hermitian <- function(a, k, tol, vectors, certify, plan,
+                                                     attempted_shift = NULL) {
   A <- a$A$metadata$matrix %||% source_or_null(a$A)
   parts <- shift_invert_tridiagonal_parts(A, shift = 0)
   if (is.null(parts)) {
@@ -901,13 +958,27 @@ solve_eigen_native_tridiagonal_hermitian <- function(a, k, tol, vectors, certify
     implemented = TRUE,
     selected = length(vals)
   )
+  # The certificate used these columns even for a values-only request.
+  iter <- list(iterations = 1L, matvecs = 0L, vectors = vecs_for_cert)
+  if (!is.null(attempted_shift)) {
+    # The frozen plan still describes the attempted factorization. Keep its
+    # cost and record the selected-index solve as the actual method.
+    restart$attempted_shift <- attempted_shift[c("sigma", "iterations", "matvecs", "nconv")]
+    iter$iterations <- attempted_shift$iterations + 1L
+    iter$matvecs <- attempted_shift$matvecs
+    first <- length(attempted_shift$values)
+    iter$certification_operator_columns <- first + length(vals)
+    iter$certification_operator_block_calls <- as.integer(first > 0L) + 1L
+    cert <- certificate_with_completeness(cert, "exact")
+  }
+  iter$restart <- restart
   make_eigen_result(
     values = vals,
     vectors = if (vectors) vecs_for_cert else NULL,
     certificate = cert,
-    iter = list(iterations = 1L, matvecs = 0L, restart = restart),
+    iter = iter,
     requested = k,
-    method_label = plan$method,
+    method_label = native_tridiagonal_hermitian_label(),
     target_label_value = target_label(a$target),
     plan = plan,
     warnings = character(),

@@ -73,6 +73,11 @@ shift_invert_tridiagonal_parts <- function(A, shift = 0) {
     return(NULL)
   }
 
+  # A tridiagonal has at most 3n - 2 stored entries. Reject a larger
+  # pattern before expanding the column indices or allocating three bands.
+  if (inherits(A, "CsparseMatrix") && length(A@i) > 3 * n - 2) {
+    return(NULL)
+  }
   diag <- numeric(n)
   lower <- numeric(max(n - 1L, 0L))
   upper <- numeric(max(n - 1L, 0L))
@@ -469,6 +474,11 @@ shift_invert_solver_dense <- function(A, sigma, B = NULL) {
 }
 
 #' @keywords internal
+sparse_shift_factor_error <- function(...) {
+  stop(errorCondition(paste0(...), class = "eigencore_sparse_shift_error"))
+}
+
+#' @keywords internal
 shift_invert_solver_csc <- function(A, sigma, B = NULL) {
   n <- nrow(A)
   if (is.null(B)) {
@@ -484,11 +494,10 @@ shift_invert_solver_csc <- function(A, sigma, B = NULL) {
   factor <- tryCatch(
     tryCatch(Matrix::lu(M, order = 1L), error = function(e) Matrix::lu(M)),
     error = function(e) {
-      stop(
+      sparse_shift_factor_error(
         "shift_invert(sigma = ", sigma, ") could not factor the sparse shifted ",
         "operator; perturb sigma or supply a stable solve function. ",
-        conditionMessage(e),
-        call. = FALSE
+        conditionMessage(e)
       )
     }
   )
@@ -523,10 +532,11 @@ shift_invert_solver_csc <- function(A, sigma, B = NULL) {
   # Krylov-Schur kernel ("operator apply failed with status=-8", oracle sweep).
   if (isTRUE(u_diag_estimate$ratio < .Machine$double.eps) ||
       isTRUE(u_diag_estimate$min == 0)) {
-    stop("shift_invert(sigma = ", sigma, "): the shifted sparse operator is ",
-         "numerically singular (LU pivot ratio ",
-         format(u_diag_estimate$ratio, digits = 3), "); perturb sigma.",
-         call. = FALSE)
+    sparse_shift_factor_error(
+      "shift_invert(sigma = ", sigma, "): the shifted sparse operator is ",
+      "numerically singular (LU pivot ratio ",
+      format(u_diag_estimate$ratio, digits = 3), "); perturb sigma."
+    )
   }
   list(
     solve_fn = function(X) {
@@ -615,9 +625,9 @@ shift_invert_solver_ldl <- function(A, sigma, B = NULL, tol = NULL,
   spd_factor <- !supplied && !is.null(F)
   if (is.null(F)) F <- tryCatch(
     suppressWarnings(if (B_identity) {
-      Matrix::Cholesky(As, LDL = TRUE, super = FALSE, perm = TRUE, Imult = -sigma)
+      matrix_simplicial_ldl(As, sigma)
     } else {
-      Matrix::Cholesky(M, LDL = TRUE, super = FALSE, perm = TRUE)
+      matrix_simplicial_ldl(M)
     }),
     error = function(e) e
   )
@@ -698,6 +708,10 @@ shift_invert_solver_ldl <- function(A, sigma, B = NULL, tol = NULL,
     cache = list(
       factorization = if (spd_factor) {
         "CHOLMOD supernodal LL' (positive definite) converted to simplicial LDL'"
+      } else if (supplied) {
+        "Reused CHOLMOD simplicial LDL'"
+      } else if (cholmod_bridge_available() && inherits(if (B_identity) As else M, "dsCMatrix")) {
+        "CHOLMOD simplicial LDL' (Matrix C interface)"
       } else {
         "Matrix::Cholesky(LDL = TRUE, super = FALSE)"
       },

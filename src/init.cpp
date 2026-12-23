@@ -18,6 +18,7 @@ extern "C" SEXP eigencore_csc_randomized_svd_controller(SEXP, SEXP, SEXP, SEXP, 
 extern "C" SEXP eigencore_csc_column_moments(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_set_default_threads(SEXP);
 extern "C" SEXP eigencore_thread_info(void);
+extern "C" SEXP eigencore_work_clock(void);
 extern "C" SEXP eigencore_thread_governor(SEXP);
 extern "C" SEXP eigencore_csc_apply_repeat(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_centered_block_apply(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
@@ -29,6 +30,7 @@ extern "C" SEXP eigencore_composite_block_apply(SEXP, SEXP, SEXP, SEXP, SEXP, SE
 extern "C" SEXP eigencore_native_apply_noalloc_check(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_dense_apply_int_guard_check();
 extern "C" SEXP eigencore_col_norms(SEXP);
+extern "C" SEXP eigencore_dense_one_norm(SEXP);
 extern "C" SEXP eigencore_mgs2(SEXP, SEXP);
 extern "C" SEXP eigencore_cholqr2(SEXP);
 extern "C" SEXP eigencore_b_cholqr2(SEXP, SEXP);
@@ -63,8 +65,8 @@ extern "C" SEXP eigencore_block_golub_kahan_dense_retained_cycle(SEXP, SEXP, SEX
 extern "C" SEXP eigencore_block_golub_kahan_csc_retained_cycle(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_block_lanczos_dense(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_block_lanczos_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-extern "C" SEXP eigencore_block_thick_restart_lanczos_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_block_thick_restart_lanczos_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_block_thick_restart_lanczos_r_operator(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_completeness_probe_dense(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_completeness_probe_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
@@ -84,6 +86,12 @@ extern "C" SEXP eigencore_lobpcg_csc_operator_b(SEXP, SEXP, SEXP, SEXP, SEXP, SE
 extern "C" SEXP eigencore_lobpcg_diagonal_operator_b(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_lobpcg_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_lobpcg_csc_shifted_tridiagonal(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_ritz_overlap(SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_ritz_norms(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_is_symmetric(SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_triangular(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_edge_components(SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_csc_reversible(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_dense_cycle(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_csc_cycle(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_r_operator_cycle(SEXP, SEXP, SEXP, SEXP);
@@ -121,6 +129,7 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_tridiagonal_inertia(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_simplicial_ldl_diagnostics(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_cholmod_abi(void);
+extern "C" SEXP eigencore_cholmod_ldl(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_cholmod_analyze(SEXP);
 extern "C" SEXP eigencore_cholmod_spd_ldl(SEXP, SEXP);
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP, SEXP);
@@ -165,6 +174,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_csc_column_moments", (DL_FUNC) &eigencore_csc_column_moments, 3},
   {"eigencore_set_default_threads", (DL_FUNC) &eigencore_set_default_threads, 1},
   {"eigencore_thread_info", (DL_FUNC) &eigencore_thread_info, 0},
+  {"eigencore_work_clock", (DL_FUNC) &eigencore_work_clock, 0},
   {"eigencore_thread_governor", (DL_FUNC) &eigencore_thread_governor, 1},
   {"eigencore_csc_apply_repeat", (DL_FUNC) &eigencore_csc_apply_repeat, 12},
   {"eigencore_csc_centered_block_apply", (DL_FUNC) &eigencore_csc_centered_block_apply, 13},
@@ -176,6 +186,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_native_apply_noalloc_check", (DL_FUNC) &eigencore_native_apply_noalloc_check, 4},
   {"eigencore_dense_apply_int_guard_check", (DL_FUNC) &eigencore_dense_apply_int_guard_check, 0},
   {"eigencore_col_norms", (DL_FUNC) &eigencore_col_norms, 1},
+  {"eigencore_dense_one_norm", (DL_FUNC) &eigencore_dense_one_norm, 1},
   {"eigencore_mgs2", (DL_FUNC) &eigencore_mgs2, 2},
   {"eigencore_cholqr2", (DL_FUNC) &eigencore_cholqr2, 1},
   {"eigencore_b_cholqr2", (DL_FUNC) &eigencore_b_cholqr2, 2},
@@ -210,8 +221,8 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_block_golub_kahan_csc_retained_cycle", (DL_FUNC) &eigencore_block_golub_kahan_csc_retained_cycle, 14},
   {"eigencore_block_lanczos_dense", (DL_FUNC) &eigencore_block_lanczos_dense, 7},
   {"eigencore_block_lanczos_csc", (DL_FUNC) &eigencore_block_lanczos_csc, 10},
-  {"eigencore_block_thick_restart_lanczos_dense", (DL_FUNC) &eigencore_block_thick_restart_lanczos_dense, 11},
-  {"eigencore_block_thick_restart_lanczos_csc", (DL_FUNC) &eigencore_block_thick_restart_lanczos_csc, 13},
+  {"eigencore_block_thick_restart_lanczos_dense", (DL_FUNC) &eigencore_block_thick_restart_lanczos_dense, 12},
+  {"eigencore_block_thick_restart_lanczos_csc", (DL_FUNC) &eigencore_block_thick_restart_lanczos_csc, 14},
   {"eigencore_block_thick_restart_lanczos_r_operator", (DL_FUNC) &eigencore_block_thick_restart_lanczos_r_operator, 11},
   {"eigencore_completeness_probe_dense", (DL_FUNC) &eigencore_completeness_probe_dense, 3},
   {"eigencore_completeness_probe_csc", (DL_FUNC) &eigencore_completeness_probe_csc, 6},
@@ -231,6 +242,12 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_lobpcg_diagonal_operator_b", (DL_FUNC) &eigencore_lobpcg_diagonal_operator_b, 13},
   {"eigencore_lobpcg_csc", (DL_FUNC) &eigencore_lobpcg_csc, 13},
   {"eigencore_lobpcg_csc_shifted_tridiagonal", (DL_FUNC) &eigencore_lobpcg_csc_shifted_tridiagonal, 10},
+  {"eigencore_ritz_overlap", (DL_FUNC) &eigencore_ritz_overlap, 3},
+  {"eigencore_csc_ritz_norms", (DL_FUNC) &eigencore_csc_ritz_norms, 7},
+  {"eigencore_csc_is_symmetric", (DL_FUNC) &eigencore_csc_is_symmetric, 5},
+  {"eigencore_csc_triangular", (DL_FUNC) &eigencore_csc_triangular, 6},
+  {"eigencore_csc_edge_components", (DL_FUNC) &eigencore_csc_edge_components, 4},
+  {"eigencore_csc_reversible", (DL_FUNC) &eigencore_csc_reversible, 4},
   {"eigencore_arnoldi_dense_cycle", (DL_FUNC) &eigencore_arnoldi_dense_cycle, 3},
   {"eigencore_arnoldi_csc_cycle", (DL_FUNC) &eigencore_arnoldi_csc_cycle, 6},
   {"eigencore_arnoldi_r_operator_cycle", (DL_FUNC) &eigencore_arnoldi_r_operator_cycle, 4},
@@ -268,6 +285,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_tridiagonal_inertia", (DL_FUNC) &eigencore_tridiagonal_inertia, 4},
   {"eigencore_simplicial_ldl_diagnostics", (DL_FUNC) &eigencore_simplicial_ldl_diagnostics, 4},
   {"eigencore_cholmod_abi", (DL_FUNC) &eigencore_cholmod_abi, 0},
+  {"eigencore_cholmod_ldl", (DL_FUNC) &eigencore_cholmod_ldl, 3},
   {"eigencore_cholmod_analyze", (DL_FUNC) &eigencore_cholmod_analyze, 1},
   {"eigencore_cholmod_spd_ldl", (DL_FUNC) &eigencore_cholmod_spd_ldl, 2},
   {"eigencore_dense_finite_symmetric", (DL_FUNC) &eigencore_dense_finite_symmetric, 2},

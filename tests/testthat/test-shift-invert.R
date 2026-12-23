@@ -141,7 +141,11 @@ test_that("shift-invert handles a sparse CSC source via factorized solve", {
   expect_lt(max(fit$certificate$backward_error), 1e-7)
   cache <- fit$transform$factorization_cache
   expect_equal(cache$label_kind, "sparse_ldl")
-  expect_equal(cache$factorization, "Matrix::Cholesky(LDL = TRUE, super = FALSE)")
+  expect_equal(cache$factorization, if (eigencore:::cholmod_bridge_available()) {
+    "CHOLMOD simplicial LDL' (Matrix C interface)"
+  } else {
+    "Matrix::Cholesky(LDL = TRUE, super = FALSE)"
+  })
   expect_true(cache$factorization_cached)
   expect_equal(cache$condition_estimate_type, "sparse_ldl_pivot_ratio")
   expect_true(is.finite(cache$condition_estimate))

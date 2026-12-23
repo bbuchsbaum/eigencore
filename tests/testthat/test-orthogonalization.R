@@ -33,6 +33,22 @@ test_that("native reorthogonalize_against matches BLAS algebra contract", {
   expect_lt(max(abs(crossprod(Q, twice))), 1e-12)
 })
 
+test_that("short one-column projections agree with and without a workspace", {
+  set.seed(138)
+  for (n in c(50L, 1024L, 1025L)) {
+    X <- matrix(rnorm(n), n, 1L)
+    Q <- qr.Q(qr(matrix(rnorm(21L * n), n, 21L)))
+    workspace <- eigencore:::basis_workspace(n, 21L, 1L)
+    fitted <- eigencore:::reorthogonalize_against(X, Q, workspace = workspace)
+    direct <- X - Q %*% crossprod(Q, X)
+    expect_equal(fitted, direct, tolerance = 1e-12)
+    expect_lt(max(abs(crossprod(Q, fitted))), 1e-12)
+    other <- eigencore:::reorthogonalize_against(X, Q)
+    expect_equal(fitted, other, tolerance = 1e-12)
+    if (n <= 1024L) expect_identical(fitted, other)
+  }
+})
+
 test_that("native reorthogonalize_against handles empty and invalid inputs", {
   Q <- matrix(rnorm(20), nrow = 5)
   X <- matrix(rnorm(15), nrow = 5)

@@ -609,6 +609,9 @@ csc_matrix_as_operator <- function(x, input_storage = class(x)[[1L]]) {
     sqrt(sum(moments$sum_squares))
   }
   x <- csc_native_matrix(x)
+  if (!is.finite(frobenius_norm) || frobenius_norm < 1e-145) {
+    frobenius_norm <- residual_norm(methods::slot(x, "x"))
+  }
   if (is.null(moments)) {
     moments <- csc_column_moments(x)
   }
@@ -621,7 +624,7 @@ csc_matrix_as_operator <- function(x, input_storage = class(x)[[1L]]) {
       csc_block_apply(x, X, alpha = alpha, beta = beta, Y = Y, transpose = TRUE)
     },
     dtype = "double",
-    structure = if (is_square_symmetric(x)) hermitian() else general(),
+    structure = if (symmetric_storage || is_square_symmetric(x)) hermitian() else general(),
     name = "sparse_csc_matrix",
     metadata = list(
       matrix = x,
@@ -675,7 +678,7 @@ diagonal_matrix_as_operator <- function(x) {
       matrix = x,
       native = TRUE,
       storage = "ddiMatrix",
-      frobenius_norm = sqrt(sum(values^2)),
+      frobenius_norm = residual_norm(values),
       two_norm_upper = max(abs(values))
     )
   )
@@ -752,14 +755,18 @@ is_square_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
     if (inherits(x, "symmetricMatrix")) {
       return(TRUE)
     }
-    # Matrix::isSymmetric(tol =) is absolute; scale it by the largest entry
-    # so a rescaled nonsymmetric matrix is never classified as symmetric.
-    values <- if (methods::.hasSlot(x, "x")) methods::slot(x, "x") else NULL
-    scale <- if (length(values)) max(abs(values)) else 1
-    if (!is.finite(scale)) {
-      return(FALSE)
+    if (inherits(x, "dgCMatrix")) {
+      return(.Call("eigencore_csc_is_symmetric", x@i, x@p, x@x, x@Dim,
+                   as.double(tol), PACKAGE = "eigencore"))
     }
-    return(isTRUE(Matrix::isSymmetric(x, tol = tol * scale)))
+    # A positive Matrix::isSymmetric tolerance may be applied to a
+    # relative error. Multiplying it by the data scale then accepts even
+    # a rotation at large scale. Match the dense maximum-entry test.
+    if (isTRUE(Matrix::isSymmetric(x, tol = 0))) return(TRUE)
+    scale <- as.numeric(Matrix::norm(x, type = "M"))
+    if (!is.finite(scale)) return(FALSE)
+    if (scale == 0) return(TRUE)
+    return(isTRUE(Matrix::norm(x - Matrix::t(x), type = "M") / scale <= tol))
   }
   if (is.matrix(x) && is.double(x)) {
     return(isTRUE(.Call("eigencore_dense_is_symmetric", x, as.numeric(tol), PACKAGE = "eigencore")))

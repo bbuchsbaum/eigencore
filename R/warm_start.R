@@ -250,9 +250,9 @@ warm_start_invariant_guard <- function(op, basis, tol) {
   }
   applied <- apply_operator(op, basis)
   residual <- applied - basis %*% crossprod(basis, applied)
-  denominator <- max(sqrt(sum(applied^2)), sqrt(sum(basis^2)),
+  denominator <- max(residual_norm(applied), residual_norm(basis),
                      .Machine$double.eps)
-  relative <- sqrt(sum(residual^2)) / denominator
+  relative <- residual_norm(residual) / denominator
   threshold <- max(as.numeric(tol), 100 * .Machine$double.eps)
   list(
     discard = is.finite(relative) && relative <= threshold,

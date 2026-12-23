@@ -130,7 +130,7 @@ test_that("C28: block Lanczos, LOBPCG, scalar Krylov and Arnoldi CSC entries rej
       PACKAGE = "eigencore"),
     block_thick_restart_lanczos_csc = function(i, p, x) .Call(
       "eigencore_block_thick_restart_lanczos_csc", i, p, x, dim, 2L, 6L, 2L, 0L,
-      1e-8, 10L, 1, start2, 0L, PACKAGE = "eigencore"),
+      1e-8, 10L, 1, start2, 0L, FALSE, PACKAGE = "eigencore"),
     normal_thick_restart_lanczos_csc = function(i, p, x) .Call(
       "eigencore_normal_thick_restart_lanczos_csc", i, p, x, dim, 0L, 2L, 6L, 2L,
       0L, 1e-8, 10L, 1, start2, PACKAGE = "eigencore"),

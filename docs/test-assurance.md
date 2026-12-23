@@ -1,5 +1,8 @@
 # eigencore test assurance
 
+For 2.0.0, see the [integration record](plans/2.0.0-integration.md) for
+the measured revision, current oracle counts, platform checks and open risks.
+
 Two complementary checks of the package after the 2026-10 review refactors:
 
 1. [Oracle-based differential sweep](#oracle-based-differential-sweep): "certified implies correct" against independent references across the input space.
@@ -123,13 +126,23 @@ batch crashes or hangs (900 s), every case in it is re-run alone with a
 **(d) Determinism** (in `test-oracle-determinism.R`):
 
 * Every non-shim sweep case, solved twice with the same seed, gives identical
-  values, vectors and `passed`.
+  values, vectors and `passed` on a fixed, reproducible BLAS configuration.
+  A separate matrix-free test holds the matrix fixed and compares both
+  singular vector bases over 16 further calls.
 * Results agree to 1e-12 (relative) between 1 and 4 threads, on 2500×2500
   sparse symmetric problems (largest, smallest, block Lanczos), on a sparse
   nonsymmetric problem, and on sparse, centred and crossprod/scale_cols SVD and
   eigen problems.
 * `seed =` leaves `.Random.seed` unchanged across nine routes, including
   LOBPCG, randomized, Golub–Kahan, Arnoldi and sparse Lanczos.
+
+For oneMKL, start the test process with `MKL_CBWR=AUTO MKL_NUM_THREADS=1`
+when running files directly. The [oneMKL reproducibility modes](https://www.intel.com/content/www/us/en/docs/onemkl/developer-reference-c/2026-0/named-constants-for-cnr-control.html)
+control the order of reductions. With default dispatch, even
+`qr.Q(qr(A))` in base R varied between calls on the same input during
+the x86-64 Linux checks. `tests/testthat.R` requests `AUTO` at startup
+when `MKL_CBWR` is unset or empty. Loading eigencore leaves the setting
+alone. The tests still compare values and vectors exactly.
 
 A self-test feeds `oracle_check()` doctored results (a wrong set with a
 completeness claim, a bad pair, a wrong order, a short result, an
@@ -168,7 +181,7 @@ Each violation was minimised into `test-oracle-regressions.R`.
 | O8 | SVD routes (prototype/native GK, implicit Gram) miss copies of repeated singular values (case 215) | wrong set, no completeness field | **fixed**: SVD target completeness (`R/completeness_svd.R`): augmented-matrix inertia count or Gram complement probe with repair; matrix-free `nearest()` SVD stays `not_checked` (`passed = FALSE`) |
 | O9 | Matrix-free `smallest_magnitude` (`eigs_sym(f, which = "SM", ncv = 20)`) misses a multiple zero eigenvalue (case 133) | wrong set, `not_checked` | **fixed**: small matrix-free operators are materialised and counted; larger ones are probed on A² (`R/completeness_hermitian.R`) |
 | O10 | Sparse `both_ends` takes the unrestarted reference Lanczos and does not converge even at n = 40 (honest, but RSpectra solves it) | quality | **fixed**: native both-ends route, two thick-restart solves merged by Rayleigh–Ritz (`R/both_ends_lanczos.R`) |
-| O16 | Nonsymmetric Arnoldi certifies pairs outside the `largest/smallest_imaginary` and `largest_magnitude` target set on random matrices (cases 2692, 2783, 4543, 7072, 13198) | wrong set, `not_checked` | **fixed**: deflated Krylov-Schur completeness probe on the complement of the returned Schur basis (`R/completeness_nonsym.R`); all five cases are `repaired` to the correct set |
+| O16 | Nonsymmetric Arnoldi certifies pairs outside the `largest/smallest_imaginary` and `largest_magnitude` target set on random matrices (cases 2692, 2783, 4543, 7072, 13198) | wrong set, `not_checked` | **fixed**: deflated Krylov-Schur completeness probe on the complement of the returned Schur basis (`R/completeness_nonsym.R`); all five cases require the correct certified set, either confirmed by the probe or repaired after finding an intruder |
 | O17 | LOBPCG with magnitude targets on indefinite problems misses the other end of the spectrum (cases 8847, 10647, 13154) | wrong set, `not_checked` | **fixed**: the count proves the other end missing and the deflated-complement repair (in the B-transformed space for generalized problems) finds it |
 | O18 | Matrix-free nonsymmetric `smallest_magnitude` (no shift-invert available) certifies pairs that are not the smallest (cases 518, 10320, 14913) | wrong set, `not_checked` | **fixed**: the nonsymmetric probe finds the smaller value and repairs the set (`R/completeness_nonsym.R`) |
 
@@ -301,39 +314,51 @@ valgrind 3.22.
 
 ### How to reproduce
 
-ASan + UBSan (R itself stays uninstrumented; only the package is compiled
-with the sanitizers through the `src/Makevars` hooks, which `make` reads from
-the environment, and the ASan runtime is preloaded):
+For current Ubuntu builds, follow the [sanitizer workflow](../.github/workflows/sanitizers.yaml).
+It instruments the package through `src/Makevars`. It also uses `patchelf`
+to load libasan first in a temporary copy of R. The parent and child R
+sessions use that copy. The installed R and other programs on the system
+are unchanged. Check the R home, installed package path and both runtime
+libraries before interpreting the results.
+
+The following commands reproduce the earlier Linux setup. Use a disposable
+shell. On Ubuntu 26.04, exporting `LD_PRELOAD` this way can produce leak
+reports from `uname` and `sed` and a crash at shutdown even for a base R
+calculation. Use the private R setup above on that system.
 
 ```sh
 R CMD build --no-build-vignettes --no-manual .
+EIGENCORE_SANITIZER_CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -g' \
 EIGENCORE_SANITIZER_CXXFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -g' \
 EIGENCORE_SANITIZER_LIBS='-fsanitize=address,undefined' \
-  R CMD INSTALL --no-test-load -l "$SANLIB" eigencore_1.3.0.tar.gz
+  R CMD INSTALL --no-test-load -l "$SANLIB" eigencore_2.0.0.tar.gz
 
 export R_LIBS="$SANLIB" NOT_CRAN=true
 export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
-export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1:allocator_may_return_null=1
+export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1
 export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 EIGENCORE_TEST_THREADS=4 Rscript -e 'library(eigencore); testthat::test_dir("tests/testthat", package = "eigencore", load_package = "installed")'
 Rscript inst/validation/native-smoke.R
 Rscript inst/validation/native-entry-points.R
 ```
 
-- `allocator_may_return_null=1` is required: the C10 unwind tests request
-  absurd sizes on purpose and expect `std::bad_alloc` / an R error, which ASan
-  would otherwise turn into an abort (`allocation-size-too-big`).
-- `detect_leaks=1` is usable: R does not leak at exit, so LeakSanitizer
-  reports are actionable (verified with a deliberately leaking `.so`). The
-  only report in a full run is one byte leaked by `sed`, which the R
-  front-end shell script runs under the same `LD_PRELOAD`.
+- The C10 unwind tests exercise the vector constructor with a length above
+  `max_size()`. It must throw before allocating. Another test throws
+  `std::bad_alloc` while a tracked C++ object is alive. An allocation of
+  2^60 doubles could abort the process under Apple's ASan even with
+  `allocator_may_return_null=1`.
+- With `detect_leaks=1`, a deliberately leaking `.so` triggered LeakSanitizer.
+  The earlier Debian run reported one byte leaked by `sed`, which the R
+  front-end shell script ran under the same `LD_PRELOAD`.
 - `EIGENCORE_TEST_THREADS=<n>` (read by
   `tests/testthat/helper-native-assurance.R`) runs the whole suite with
   `options(eigencore.threads = n)`.
 - The RSS-based C10 leak test is skipped under ASan (its quarantine keeps
   freed blocks resident by design; LeakSanitizer covers the same question).
-- CI: `.github/workflows/sanitizers.yaml` (manual + weekly) does exactly this
-  on `ubuntu-latest` with 1 and 4 threads and a LeakSanitizer job.
+- The manual and weekly jobs on `ubuntu-latest` run with one and four
+  threads. A third job enables leak detection with two threads. All three
+  check the native scripts and the full suite, including exit status and
+  sanitizer diagnostics in the combined log.
 
 valgrind memcheck (plain `-O2 -g` build):
 
@@ -407,9 +432,9 @@ certificate field list predated `norm_source`/`norm_values` (C12),
 `residual_passed`/`target_passed` and `target_completeness` (C50), so the
 snapshot test failed whenever `NOT_CRAN=true` (CI, coverage, sanitizer runs).
 
-**F3 (not a bug, documented): sanitizer configuration.** Running the suite
-under ASan needs `allocator_may_return_null=1` (see above) and skipping the
-RSS-growth assertion; both are now encoded in the CI workflow and the test.
+**F3 (sanitizer configuration).** The test skips the RSS growth assertion
+under ASan because ASan retains freed blocks. The unwind tests now reject
+oversized vectors before calling the allocator.
 
 **F4 (fixed, route quality): `eigs_sym(sparse, which = "BE")`.**
 Sparse `both_ends` went to the R reference Hermitian Lanczos ("target

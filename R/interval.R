@@ -561,10 +561,19 @@ interval_slice_solve <- function(problem, sctx, center, want, count, lower,
     X <- prep$recover_vectors(iter$vectors[, ok, drop = FALSE])
     AX <- as.matrix(apply_operator(problem$A, X))
     BX <- if (is.null(problem$metric)) X else as.matrix(apply_operator(problem$metric, X))
-    res <- sqrt(colSums((AX - sweep(BX, 2L, lambda, `*`))^2))
-    scale <- sctx$normA + abs(lambda) * sctx$normB
-    xn <- sqrt(colSums(X * BX))
-    converged <- res <= tol * scale * pmax(xn, .Machine$double.xmin)
+    res <- col_norms(AX - sweep(BX, 2L, lambda, `*`))
+    # Use the same original-coordinate two-norm test as the final certificate.
+    # The inertia context holds one-norms, and B-normalized vectors need
+    # not have unit Euclidean length. A premature pass here skips refinement.
+    xn <- col_norms(X)
+    norm <- eigen_two_norm_backward(
+      problem$A, lambda, res, xn, tol, B = problem$metric,
+      free_A = list(bound_from_ratios(col_norms(AX), xn, "applied_vectors")),
+      free_B = if (!is.null(problem$metric)) {
+        list(bound_from_ratios(col_norms(BX), xn, "applied_vectors"))
+      }
+    )
+    converged <- is.finite(norm$backward) & norm$backward <= tol
     inside <- converged & lambda >= lower - slack & lambda <= upper + slack
     # Radius around the shift that the converged values cover: the slice is
     # covered once it reaches both slice ends.
@@ -733,6 +742,20 @@ interval_select <- function(problem, values, vectors, m, center, width) {
   chosen
 }
 
+# Vectors from different slices can each be accurate but fail the joint
+# orthogonality test. Re-diagonalise only their selected span, in the
+# original metric. Reject a rank loss or a failed second certificate.
+#' @keywords internal
+interval_repair_orthogonality <- function(problem, X, tol) {
+  rr <- interval_rayleigh_ritz(problem, X)
+  if (length(rr$values) != ncol(X)) return(NULL)
+  cert <- certify_eigen_operator(problem$A, rr$values, rr$vectors,
+                                Bop = problem$metric, tol = tol)
+  if (!isTRUE(cert$passed)) return(NULL)
+  rr$certificate <- cert
+  rr
+}
+
 # Count certificate for an interval result (see the file header).
 #' @keywords internal
 interval_completeness_check <- function(ctx, problem, values, residuals,
@@ -784,7 +807,7 @@ interval_completeness_check <- function(ctx, problem, values, residuals,
   vmax <- max(abs(values))
   xnorm <- sqrt((1 + omega) / beta)
   rounding <- sqrt(k) * 32 * eps * (ctx$normA + vmax * ctx$normB) * xnorm
-  rho <- (sqrt(sum(residuals^2)) + rounding) / sqrt(beta * gram_floor)
+  rho <- (residual_norm(residuals) + rounding) / sqrt(beta * gram_floor)
   scale <- ctx$normA + vmax * ctx$normB
   margin <- max(if (is.finite(count_bound)) count_bound else 0, 64 * eps * scale)
   record$rho <- rho
@@ -910,6 +933,23 @@ solve_interval_sparse <- function(problem, plan) {
   } else {
     empty_certificate(tol, note = "certification disabled by caller")
   }
+  repaired <- FALSE
+  # Across slices, aim for the caller's tolerance even when the general
+  # orthogonality check accepts a loss up to sqrt(machine epsilon).
+  merge_tol <- max(tol, 64 * .Machine$double.eps)
+  if (certify && length(values) == m && nrow(slices) > 1L &&
+      (isFALSE(cert$orthogonality_passed) ||
+       isTRUE(cert$max_orthogonality_loss >= merge_tol)) && all(cert$converged)) {
+    rr <- interval_repair_orthogonality(problem, X, tol)
+    if (!is.null(rr) && (isFALSE(cert$orthogonality_passed) ||
+        rr$certificate$max_orthogonality_loss < cert$max_orthogonality_loss)) {
+      X <- rr$vectors
+      values <- rr$values
+      cert <- rr$certificate
+      repaired <- TRUE
+    }
+  }
+  # Always verify the final set against the independent inertia count.
   check <- if (certify) {
     interval_completeness_check(ctx, problem, values, cert$residuals,
                                 cert$orthogonality, lo$s, hi$s, m, count_bound)
@@ -946,6 +986,7 @@ solve_interval_sparse <- function(problem, plan) {
   record$slice_table <- slice_table
   record$centre_count_mismatch <- centre_mismatch
   record$merged_boundary_groups <- merged$merged_groups
+  record$orthogonality_repaired <- repaired
   record$factorizations <- partition_factorizations +
     sum(c(lo$factorizations, hi$factorizations), na.rm = TRUE) +
     sum(slices$count > 0) + (check$record$factorizations %||% 0)

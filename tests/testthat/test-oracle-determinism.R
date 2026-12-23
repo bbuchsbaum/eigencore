@@ -36,6 +36,40 @@ test_that("same inputs and seed give identical results across the sweep families
   expect_gt(checked, 10L)
 })
 
+test_that("reference Lanczos repeats its late single-column projections", {
+  # This diagonal operator used to diverge at projection 21 or 22 even
+  # when the input vector and the basis agreed bit for bit.
+  set.seed(10108)
+  diagonal <- oracle_spectrum("singular", 50L)
+  A <- Matrix::Diagonal(x = diagonal)
+  run <- function() {
+    fit <- eig_partial(A, 1L, smallest(), method = lanczos(block = 1L),
+                       seed = 10101L, tol = 1e-8)
+    list(values = fit$values, vectors = fit$vectors, passed = fit$certificate$passed)
+  }
+  reference <- run()
+  expect_true(reference$passed)
+  expect_equal(reference$values, min(diagonal), tolerance = 1e-10)
+  for (i in seq_len(16L)) expect_identical(run(), reference)
+})
+
+test_that("short matrix-free Golub-Kahan projections repeat on a fixed input", {
+  # Case 75. With Accelerate the first difference occurred at column nine
+  # and depended on the address of the work vector. Reuse the operator so
+  # rounding in the QR factorizations that build it cannot affect the test.
+  set.seed(10082)
+  op <- oracle_linop(oracle_rect_matrix(120L, 120L, "random"), "svd")
+  run <- function() {
+    fit <- svd_partial(op, 3L, target = largest(), seed = 10075L, tol = 1e-8)
+    list(d = fit$d, u = fit$u, v = fit$v, passed = fit$certificate$passed)
+  }
+  reference <- run()
+  expect_true(reference$passed)
+  for (i in seq_len(16L)) {
+    expect_identical(run(), reference)
+  }
+})
+
 test_that("seed = leaves the global RNG stream untouched", {
   set.seed(2024)
   A <- crossprod(matrix(rnorm(60 * 40), 60, 40))

@@ -595,6 +595,66 @@ test_that("tridiagonal auto shift-invert preserves edge semantics off Laplacians
   expect_true(certificate(fit)$passed)
 })
 
+test_that("automatic tridiagonal shifts recover an edge across zero without densifying", {
+  set.seed(2)
+  n <- 1000L
+  d <- 2 + 0.01 * rnorm(n)
+  b <- -1 + 0.01 * rnorm(n - 1L)
+  A <- Matrix::bandSparse(n, k = 0:1, diagonals = list(d, b), symmetric = TRUE)
+  ref <- sort(eigen(as.matrix(A), symmetric = TRUE, only.values = TRUE)$values)
+  expect_true(ref[8] < 0 && ref[49] > 0)
+
+  # An exterior shift can be safe yet too far from the desired edge.
+  p <- plan_solver(eigen_problem(A, target = smallest()), k = 8L,
+                   allow_dense_fallback = "never")
+  expect_lt(p$problem$transform$sigma, ref[1])
+  expect_identical(p$fallback, eigencore:::native_tridiagonal_hermitian_label())
+  set.seed(42)
+  fit <- solve(p)
+  expect_identical(fit$plan, p)
+  expect_true(fit$fallback_used)
+  expect_identical(fit$planned_method, p$method)
+  expect_identical(fit$actual_method, p$fallback)
+  expect_identical(fit$certificate$target_completeness, "exact")
+  expect_true(fit$certificate$passed)
+  expect_lt(max(abs(fit$values - ref[1:8])), 1e-10)
+  expect_lt(max(abs(A %*% fit$vectors - sweep(fit$vectors, 2, fit$values, "*"))), 1e-10)
+  first <- fit$restart$attempted_shift
+  expect_equal(first$sigma, p$problem$transform$sigma)
+  expect_gt(first$matvecs, 0L)
+  expect_equal(work(fit)$iterations, first$iterations + 1L)
+  expect_equal(work(fit)$operator_columns, first$matvecs)
+  expect_equal(work(fit)$certification_operator_columns, 16L)
+  replanned <- solve(p, replan = TRUE)
+  expect_true(replanned$certificate$passed)
+  expect_equal(replanned$values, fit$values, tolerance = 1e-9)
+
+  upper <- eig_partial(-A, k = 8L, target = largest(), vectors = FALSE,
+                       allow_dense_fallback = "never", seed = 42)
+  expect_true(upper$certificate$passed)
+  expect_null(upper$vectors)
+  expect_lt(max(abs(upper$values + ref[1:8])), 1e-10)
+  expect_equal(work(upper)$certification_operator_columns, 16L)
+  wide <- eig_partial(A, k = 49L, target = smallest(),
+                      allow_dense_fallback = "never", seed = 42)
+  expect_true(wide$certificate$passed)
+  expect_lt(max(abs(wide$values - ref[1:49])), 1e-9)
+
+  for (limit in list(list(maxit = 10L), list(method = auto(max_subspace = 10L)))) {
+    limited <- do.call(eig_partial, c(list(A = A, k = 8L, target = smallest(),
+                                          seed = 42), limit))
+    expect_lte(limited$iterations, 10L)
+    expect_false(limited$fallback_used)
+    expect_null(limited$restart$attempted_shift)
+  }
+  explicit <- eig_partial(A, k = 8L, target = nearest(0), method = shift_invert(0),
+                          seed = 42)
+  expect_null(explicit$plan$controls$retry_tridiagonal_edge)
+  expect_null(explicit$restart$attempted_shift)
+  expect_error(eig_partial(A, k = 8L, target = smallest(), method = shift_invert(0)),
+               "nearest")
+})
+
 test_that("explicit Lanczos uses the native thick-restart path for dense Hermitian matrices", {
   A <- diag(c(8, 5, 3, 1))
   fit <- eig_partial(A, k = 2, method = lanczos(max_subspace = 4), seed = 102)

@@ -63,8 +63,9 @@ Factorisations by storage:
 the Hermitian Bunch-Kaufman \eqn{LDL^H} \code{zhetrf} (2x2 pivot blocks are
 Hermitian; their inertia follows from determinant and trace);
 \item sparse (\code{dsCMatrix}, symmetric \code{dgCMatrix}, other sparse classes):
-CHOLMOD simplicial \eqn{LDL^T} with an AMD fill-reducing ordering via
-\code{\link[Matrix:Cholesky]{Matrix::Cholesky()}}.
+CHOLMOD simplicial \eqn{LDL^T} with a fill-reducing ordering via the
+Matrix C interface, falling back to \code{\link[Matrix:Cholesky]{Matrix::Cholesky()}} when the
+installed Matrix ABI differs from the build.
 }
 
 \strong{Reliability.} The computed inertia is exact for a nearby matrix

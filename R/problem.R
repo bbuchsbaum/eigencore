@@ -430,6 +430,12 @@ plan_solver.eigencore_eigen_problem <- function(
     "dense oracle prototype"
   }
   controls <- lanczos_plan_controls(problem, k = k, method = method, chosen = chosen)
+  if (identical(chosen, "native scalar thick-restart Hermitian Lanczos") &&
+      is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method_requested_max_subspace(method, problem)) &&
+      is.null(problem$metric) && is.null(problem$transform)) {
+    controls <- auto_scalar_lanczos_controls(problem, k, controls)
+  }
   if (identical(chosen, native_arnoldi_label()) ||
       identical(chosen, native_refined_arnoldi_label()) ||
       identical(chosen, native_matrix_free_arnoldi_label()) ||
@@ -456,6 +462,63 @@ plan_solver.eigencore_eigen_problem <- function(
   }
   controls <- resolve_iteration_limit_controls(controls, problem, chosen, maxit,
                                              method = method)
+  # An exterior shift can still be too far from a clustered edge for a
+  # single sweep. Freeze the retry here, only for unbounded automatic solves.
+  if (isTRUE(auto_shift$tridiagonal_edge_implicit) && isTRUE(certify) &&
+      is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method_requested_max_subspace(method, problem))) {
+    controls$retry_tridiagonal_edge <- TRUE
+    fallback <- native_tridiagonal_hermitian_label()
+  }
+  # An interior Ritz value can stall in a short restarted search. At most
+  # 128 rows keeps each full Krylov basis within 128 KiB. Keep A and B sparse.
+  if (is_native_csc && identical(problem$target$kind, "smallest_magnitude") &&
+      is_auto_method(method) && isTRUE(certify) && is.null(problem$transform) &&
+      is.null(maxit) && is.null(initial_subspace) && is.null(method$max_subspace) &&
+      problem$A$dim[1L] <= 128L && k < problem$A$dim[1L]) {
+    if (identical(chosen, "native scalar thick-restart Hermitian Lanczos")) {
+      # In particular A can be singular, so do not require a zero shift.
+      controls$max_subspace <- as.integer(problem$A$dim[1L])
+    } else if (identical(chosen, native_generalized_lobpcg_label()) &&
+               identical(problem$metric$metadata$storage, "dgCMatrix") &&
+               identical(target_completeness_mode(method), "auto") &&
+               is.null(getOption("eigencore.lobpcg_maxit"))) {
+      # Keep the original LOBPCG attempt when the optional factor is singular.
+      controls$retry_zero <- list(max_subspace = as.integer(problem$A$dim[1L]),
+                                  max_restarts = 0L)
+      fallback <- shift_invert_sparse_label(generalized = TRUE)
+    }
+  }
+  if (identical(chosen, native_refined_arnoldi_label()) &&
+      sparse_general_candidate(problem, k, method, execution)) {
+    pairs <- plan_sparse_triangular(problem, k, execution, ...)
+    if (!is.null(pairs)) {
+      fallback <- chosen
+      chosen <- sparse_triangular_label()
+      controls$two_by_two_blocks <- pairs
+      reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
+    } else {
+      walk <- reversible_walk_controls(problem, k, tol)
+      if (!is.null(walk)) {
+        fallback <- chosen
+        chosen <- reversible_walk_label()
+        controls$walk <- walk
+        reasons <- c(reasons, "a connected stochastic matrix satisfies detailed balance")
+      }
+    }
+  }
+  if (is_native_csc && identical(chosen, "native scalar thick-restart Hermitian Lanczos") &&
+      is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method$max_subspace) && isTRUE(certify) &&
+      identical(target_completeness_mode(method), "auto")) {
+    edge <- sparse_component_edge(problem, k)
+    if (!is.null(edge)) {
+      fallback <- chosen
+      chosen <- component_edge_label()
+      controls$component_edge <- edge
+      reasons <- c(reasons, "independent components attain the same scaled row bound")
+    }
+  }
   if (!is.null(initial_subspace) &&
       warm_start_plan_consumes_start(problem, list(method = chosen))) {
     controls$initial_subspace_supported <- TRUE
@@ -1273,6 +1336,33 @@ lanczos_plan_controls <- function(problem, k, method, chosen) {
 }
 
 #' @keywords internal
+auto_scalar_lanczos_controls <- function(problem, k, controls) {
+  op <- problem$A
+  n <- op$dim[1L]
+  if (n < 512L || !problem$target$kind %in% c("largest", "smallest", "largest_magnitude")) {
+    return(controls)
+  }
+  if (k == 1L && is.matrix(source_or_null(op)) && isTRUE(dense_exact_symmetric_flag(op))) {
+    # A larger unrestarted search separates close leading values. Check
+    # early for a wide gap, retaining the native complement confirmation.
+    controls$max_subspace <- as.integer(min(96, controls$max_subspace + floor(2^20 / n)))
+    controls$check_stride <- 10L
+    controls$dense_edge <- TRUE
+  }
+  if (k >= 6L && 3 * k + 20 < n && lanczos_cheap_sparse_apply(op, n) &&
+      (isTRUE(op$metadata$symmetric_storage) ||
+       is_square_symmetric(op$metadata$matrix, tol = 0))) {
+    # Start at 3k + 20, shrink as pairs lock and grow only after a stall.
+    # The two extra n-by-width arrays together cost at most 32 MiB above
+    # the fixed-width plan. The native sweep always respects this ceiling.
+    controls$max_subspace <- as.integer(min(n - 1, 6 * k + 20,
+      controls$max_subspace + floor(2^21 / n)))
+    controls$adaptive_sparse <- TRUE
+  }
+  controls
+}
+
+#' @keywords internal
 #' Default active subspace for scalar thick-restart Lanczos. C43 benchmarked
 #' the ARPACK `ncv = max(2k + 1, 20)` sizing against larger subspaces
 #' (sparse n = 20000 LA/SA/LM at k = 10 and k = 30, dense n = 1500): the
@@ -1281,7 +1371,11 @@ lanczos_plan_controls <- function(problem, k, method, chosen) {
 #' larger subspaces won at k = 30. `3k + 20` stays the default for dense
 #' and other operators whose apply costs more than a reorthogonalisation pass.
 #'
-#' P24: for a sparse (CSC) operator with few nonzeros per row the apply is
+#' P24: this is the fixed-width baseline. Eligible automatic scalar plans
+#' can increase this limit in auto_scalar_lanczos_controls(). Both decisions
+#' use the same row-density threshold, so setting it to zero disables the
+#' sparse adjustment on nonempty matrices.
+#' For a sparse (CSC) operator with few nonzeros per row the apply is
 #' cheap and the full reorthogonalisation against the m basis vectors (two
 #' memory passes over an n x m block per step) dominates the cost, so the
 #' ARPACK/RSpectra sizing `max(2k + 1, 20)` is faster: on random sparse

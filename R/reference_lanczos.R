@@ -172,10 +172,25 @@ reference_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
 }
 
 #' @keywords internal
+dense_lanczos_spread <- function(op, A) {
+  if (nrow(A) < 512L || !isTRUE(dense_exact_symmetric_flag(op))) return(NULL)
+  frob <- two_norm_upper_bound(op)
+  if (!is.finite(frob) || frob <= .Machine$double.xmin / .Machine$double.eps) return(NULL)
+  center <- mean(diag(A))
+  # ||A - cI||_F^2 = ||A||_F^2 - n c^2, c = trace(A)/n. Evaluate in
+  # units of ||A||_F and allow for cancellation when A is nearly scalar.
+  n <- nrow(A)
+  variance <- 1 - n * (center / frob)^2
+  spread <- frob * sqrt(max(0, variance) + 64 * n * .Machine$double.eps)
+  if (!is.finite(spread)) return(NULL)
+  c(center, spread)
+}
+
+#' @keywords internal
 native_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
                                      maxit = NULL, max_restarts = NULL,
                                      vectors = TRUE, start = NULL,
-                                     check_stride = 0L) {
+                                     check_stride = 0L, adaptive_sparse = FALSE) {
   op <- as_operator(op)
   if (op$dim[1L] != op$dim[2L]) {
     stop("Native Hermitian Lanczos requires a square operator.", call. = FALSE)
@@ -217,14 +232,17 @@ native_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
     full_subspace = FALSE,
     certificate_fallback = FALSE,
     start = start,
-    check_stride = check_stride
+    check_stride = check_stride,
+    adaptive_sparse = adaptive_sparse
   )
   out$restart$kind <- "thick_restart"
   if (is.data.frame(out$convergence_history)) {
     out$convergence_history$iteration <- out$convergence_history$m_active
     out$convergence_history$n_locked <- out$convergence_history$locked_after
   }
-  if (isTRUE(vectors) && !is.null(out$vectors)) {
+  # Adaptive CSC already applied the original operator to the returned block
+  # in native code, including when the caller only asked for values.
+  if (!isTRUE(adaptive_sparse) && isTRUE(vectors) && !is.null(out$vectors)) {
     source <- source_or_null(op)
     Av <- if (is.matrix(source) && is.double(source)) {
       source %*% out$vectors
@@ -255,7 +273,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
                                            full_subspace = TRUE,
                                            certificate_fallback = TRUE,
                                            start = NULL,
-                                           check_stride = 0L) {
+                                           check_stride = 0L, adaptive_sparse = FALSE) {
   op <- as_operator(op)
   if (op$dim[1L] != op$dim[2L]) {
     stop("Native block Hermitian Lanczos requires a square operator.", call. = FALSE)
@@ -330,6 +348,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       as.numeric(norm_A),
       start,
       as.integer(check_stride),
+      isTRUE(adaptive_sparse),
       PACKAGE = "eigencore"
     )
   } else if (is.matrix(source) && is.double(source)) {
@@ -346,6 +365,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       start,
       as.integer(check_stride),
       dense_exact_symmetric_flag(op),
+      if (k == 1L && block == 1L && check_stride > 0L) dense_lanczos_spread(op, source),
       PACKAGE = "eigencore"
     )
   } else if (native_matrix_free_block_lanczos_available(op)) {

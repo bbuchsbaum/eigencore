@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 #include "eigencore_common.h"
 #include <R.h>
@@ -1072,14 +1073,48 @@ extern "C" SEXP eigencore_dense_is_symmetric(SEXP A_, SEXP tol_) {
   EIGENCORE_ENTRY_END
 }
 
-// One pass over a double matrix returning c(all_finite, is_symmetric,
+// The common exact case needs neither a scale nor a maximum difference.
+// Compare each tile with its transpose, checking both the diagonal and
+// off-diagonal entries for finiteness. A mismatch falls through to the
+// relative-tolerance test, which still inspects the whole matrix.
+static bool dense_finite_exact(const double* A, int64_t n) {
+  constexpr int64_t tile = 64;
+  constexpr int64_t width = 8;
+  for (int64_t jb = 0; jb < n; jb += tile) {
+    const int64_t je = std::min(jb + tile, n);
+    for (int64_t ib = 0; ib <= jb; ib += tile) {
+      int bad = 0;
+      int64_t j = jb;
+      // Read consecutive entries of the transpose together. Subtraction
+      // rejects nonfinite matching entries too (Inf - Inf gives NaN).
+      for (; j <= je - width; j += width) {
+        const int64_t ie = ib == jb ? j + width : ib + tile;
+        for (int64_t i = ib; i < ie; ++i) {
+          for (int w = 0; w < width; ++w) {
+            bad |= static_cast<int>(A[i + (j + w) * n] - A[j + w + i * n] != 0.0);
+          }
+        }
+      }
+      for (; j < je; ++j) {
+        const int64_t ie = ib == jb ? j + 1 : ib + tile;
+        for (int64_t i = ib; i < ie; ++i) {
+          bad |= static_cast<int>(A[i + j * n] - A[j + i * n] != 0.0);
+        }
+      }
+      if (bad != 0) return false;
+    }
+  }
+  return true;
+}
+
+// Inspect a double matrix, returning c(all_finite, is_symmetric,
 // exactly_symmetric), with the same semantics as eigencore_dense_is_symmetric
 // for is_symmetric: square, every entry finite, and
 // max |a_ij - a_ji| <= tol * max |a_ij| (relative to the largest entry, no
 // floor at 1); exactly_symmetric means maxdiff == 0 as well (P25: reported
 // from the same pass so the dense Lanczos kernel need not rescan the matrix
-// before choosing dsymv). The pair (a_ij, a_ji) is read in cache-sized tiles
-// so the transposed access stays local; each entry is read exactly once.
+// before choosing a symmetric product). The relative-tolerance path reads
+// the pairs (a_ij, a_ji) in cache-sized tiles.
 // Non-finite entries are detected via x * 0 (NaN unless x is finite)
 // accumulated into one sum, which keeps the inner loop branch-free.
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
@@ -1101,7 +1136,9 @@ extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
   double nonfinite = 0.0;
   bool symmetric = false;
   bool exact = false;
-  if (!square) {
+  if (square && n >= 256 && dense_finite_exact(A, n)) {
+    symmetric = exact = true;
+  } else if (!square) {
     for (R_xlen_t i = 0; i < len; ++i) {
       nonfinite += A[i] * 0.0;
     }
@@ -2409,44 +2446,67 @@ extern "C" SEXP eigencore_dense_deflated_cholesky(SEXP A_, SEXP X_, SEXP sign_,
   if (n == 0) {
     return pack();
   }
-  const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(n);
-  std::vector<double> H(nn, 0.0);
+  int ld = n;
+#if defined(__APPLE__) && defined(__aarch64__)
+  // Keep the same alignment across columns of the Cholesky workspace
+  // on Apple silicon. Avoid a multiple of 2 KiB, where columns compete
+  // for the same cache sets. Only the workspace has a padded stride.
+  if (n >= 512 && n <= INT_MAX - 31) {
+    ld = (n + 15) & ~15;
+    if (ld % 256 == 0) ld += 16;
+  }
+#endif
+  const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(ld);
+  // DPOTRF and DSYRK read only the initialized lower triangle. For a
+  // single vector, form its rank-one update as the triangle is copied.
+  std::unique_ptr<double[]> H(new double[nn]);
+  const double* x = (k == 1 && gamma > 0.0) ? REAL(X_) : nullptr;
   const double* A = REAL(A_);
   for (int j = 0; j < n; ++j) {
-    const size_t col = static_cast<size_t>(j) * static_cast<size_t>(n);
-    for (int i = j; i < n; ++i) {
-      H[col + static_cast<size_t>(i)] = sign * A[col + static_cast<size_t>(i)];
+    const size_t col = static_cast<size_t>(j) * static_cast<size_t>(ld);
+    const double* src = A + static_cast<size_t>(j) * n;
+    if (x) {
+      const double weight = gamma * x[j];
+      for (int i = j; i < n; ++i) H[col + i] = sign * src[i] + weight * x[i];
+    } else {
+      for (int i = j; i < n; ++i) H[col + i] = sign * src[i];
     }
   }
   const char uplo = 'L';
-  if (k > 0 && gamma > 0.0) {
+  if (k > 1 && gamma > 0.0) {
     const char trans = 'N';
     const double one = 1.0;
     F77_CALL(dsyrk)(&uplo, &trans, &n, &k, &gamma, REAL(X_), &n, &one,
-                    H.data(), &n FCONE FCONE);
+                    H.get(), &ld FCONE FCONE);
   }
   for (int i = 0; i < n; ++i) {
-    const size_t ii = static_cast<size_t>(i) * (static_cast<size_t>(n) + 1);
+    const size_t ii = static_cast<size_t>(i) * (static_cast<size_t>(ld) + 1);
     H[ii] -= s;
   }
   int info = 0;
-  F77_CALL(dpotrf)(&uplo, &n, H.data(), &n, &info FCONE);
+  F77_CALL(dpotrf)(&uplo, &n, H.get(), &ld, &info FCONE);
   if (info < 0) {
     error("LAPACK dpotrf failed with info=%d", info);
   }
   out[0] = static_cast<double>(info);
   if (info == 0) {
-    double frob2 = 0.0;
+    double squares[8] = {};
     double min_diag = R_PosInf;
     for (int j = 0; j < n; ++j) {
-      const size_t col = static_cast<size_t>(j) * static_cast<size_t>(n);
+      const size_t col = static_cast<size_t>(j) * static_cast<size_t>(ld);
       const double d = H[col + static_cast<size_t>(j)];
       if (d * d < min_diag) min_diag = d * d;
-      for (int i = j; i < n; ++i) {
-        const double v = H[col + static_cast<size_t>(i)];
-        frob2 += v * v;
+      int i = j;
+      for (; i <= n - 8; i += 8) {
+        for (int r = 0; r < 8; ++r) {
+          const double v = H[col + i + r];
+          squares[r] += v * v;
+        }
       }
+      for (; i < n; ++i) squares[0] += H[col + i] * H[col + i];
     }
+    double frob2 = 0.0;
+    for (double value : squares) frob2 += value;
     if (!R_FINITE(frob2)) {
       out[0] = static_cast<double>(n + 1);
     }

@@ -11,6 +11,7 @@
 #include <R_ext/Lapack.h>
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
+#include "krylov_products.h"
 #include "scalar_krylov.h"
 
 static bool ritz_value_better(double candidate, double incumbent, int target_kind) {
@@ -583,6 +584,38 @@ static int native_lanczos_run(void* impl,
   return 0;
 }
 
+// The dense and callback paths use classical Gram-Schmidt. Keep the
+// sparse modified Gram-Schmidt path when no coefficient buffer is supplied.
+static int gk_reorthogonalize(int n, int cols, const double* V, double* y,
+                             double* coeff) {
+  const double before = gk_norm2(y, n);
+  int passes = 1;
+  for (int pass = 0; pass < passes; ++pass) {
+    if (coeff) {
+      const char t = 'T', nt = 'N';
+      const int inc = 1;
+      const double one = 1.0, zero = 0.0, minus_one = -1.0;
+      F77_CALL(dgemv)(&t, &n, &cols, &one, V, &n, y, &inc,
+                      &zero, coeff, &inc FCONE);
+      if (!krylov::subtract_short(n, cols, V, coeff, y)) {
+        F77_CALL(dgemv)(&nt, &n, &cols, &minus_one, V, &n, coeff, &inc,
+                        &one, y, &inc FCONE);
+      }
+    } else {
+      for (int j = 0; j < cols; ++j) {
+        const double* v = V + static_cast<R_xlen_t>(j) * n;
+        double dot = 0.0;
+        for (int i = 0; i < n; ++i) dot += v[i] * y[i];
+        for (int i = 0; i < n; ++i) y[i] -= dot * v[i];
+      }
+    }
+    if (pass == 0 && before > 0.0 && gk_norm2(y, n) < 0.717 * before) {
+      passes = 2;
+    }
+  }
+  return passes;
+}
+
 int native_golub_kahan_run(void* impl,
                                   EigencoreApplyFn apply,
                                   int m,
@@ -692,43 +725,7 @@ int native_golub_kahan_run(void* impl,
 
     stage_timer = native_timer_now();
     if (reorthogonalize_u && j > 0) {
-      const double norm_before = gk_norm2(u, m);
-      const char trans_T = 'T';
-      const char trans_N = 'N';
-      const int one_col = 1;
-      const double one = 1.0;
-      const double zero = 0.0;
-      const double minus_one = -1.0;
-      int passes = 1;
-      for (int pass = 0; pass < passes; ++pass) {
-        if (use_blas_reorthogonalization) {
-        F77_CALL(dgemv)(&trans_T, &m, &j, &one,
-                        U, &m, u, &one_col,
-                        &zero, coeff, &one_col FCONE);
-        F77_CALL(dgemv)(&trans_N, &m, &j, &minus_one,
-                        U, &m, coeff, &one_col,
-                        &one, u, &one_col FCONE);
-        } else {
-          for (int prev = 0; prev < j; ++prev) {
-            const double* uprev_basis = U + static_cast<R_xlen_t>(prev) * m;
-            double dot = 0.0;
-            for (int row = 0; row < m; ++row) {
-              dot += uprev_basis[row] * u[row];
-            }
-            const double scalar_coeff = dot;
-            for (int row = 0; row < m; ++row) {
-              u[row] -= scalar_coeff * uprev_basis[row];
-            }
-          }
-        }
-        ++(*reorthogonalization_passes);
-        if (pass == 0 && norm_before > 0.0) {
-          const double norm_after = gk_norm2(u, m);
-          if (norm_after < 0.717 * norm_before) {
-            passes = 2;
-          }
-        }
-      }
+      *reorthogonalization_passes += gk_reorthogonalize(m, j, U, u, coeff);
     }
     *stage_reorthogonalization_seconds += native_timer_elapsed(stage_timer);
 
@@ -773,44 +770,7 @@ int native_golub_kahan_run(void* impl,
 
     stage_timer = native_timer_now();
     if (reorthogonalize_v) {
-      const int active_v = j + 1;
-      const double norm_before = gk_norm2(z, n);
-      const char trans_T = 'T';
-      const char trans_N = 'N';
-      const int one_col = 1;
-      const double one = 1.0;
-      const double zero = 0.0;
-      const double minus_one = -1.0;
-      int passes = 1;
-      for (int pass = 0; pass < passes; ++pass) {
-        if (use_blas_reorthogonalization) {
-        F77_CALL(dgemv)(&trans_T, &n, &active_v, &one,
-                        V, &n, z, &one_col,
-                        &zero, coeff, &one_col FCONE);
-        F77_CALL(dgemv)(&trans_N, &n, &active_v, &minus_one,
-                        V, &n, coeff, &one_col,
-                        &one, z, &one_col FCONE);
-        } else {
-          for (int prev = 0; prev <= j; ++prev) {
-            const double* vprev_basis = V + static_cast<R_xlen_t>(prev) * n;
-            double dot = 0.0;
-            for (int row = 0; row < n; ++row) {
-              dot += vprev_basis[row] * z[row];
-            }
-            const double scalar_coeff = dot;
-            for (int row = 0; row < n; ++row) {
-              z[row] -= scalar_coeff * vprev_basis[row];
-            }
-          }
-        }
-        ++(*reorthogonalization_passes);
-        if (pass == 0 && norm_before > 0.0) {
-          const double norm_after = gk_norm2(z, n);
-          if (norm_after < 0.717 * norm_before) {
-            passes = 2;
-          }
-        }
-      }
+      *reorthogonalization_passes += gk_reorthogonalize(n, j + 1, V, z, coeff);
     }
     *stage_reorthogonalization_seconds += native_timer_elapsed(stage_timer);
 

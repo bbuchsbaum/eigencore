@@ -63,7 +63,16 @@
 # general-pencil route probes B^-1 A, the operator its Arnoldi run used.
 
 #' @keywords internal
-nonsym_completeness_controls <- function() {
+nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL) {
+  # Keep the full search on small complements. A k-vector solution spans
+  # at most 2k real directions. At moderate n, a narrower first probe
+  # reduces the cost of the projected Schur form. A crowded boundary
+  # still triggers wider independent searches.
+  # Imaginary-part targets can leave a tie among all real eigenvalues.
+  # They need the wider space even when the requested pairs are isolated.
+  narrow <- n - 2 * k > 160L && n <= 2048L &&
+    !is.null(kind) && kind %in% c("largest_real", "smallest_real", "largest_magnitude")
+  width <- if (narrow) 56L else 80L
   as_count <- function(value, default, lo) {
     value <- suppressWarnings(as.integer(value %||% default))
     if (length(value) != 1L || is.na(value) || value < lo) default else value
@@ -72,7 +81,7 @@ nonsym_completeness_controls <- function() {
     # Wanted Ritz values of the complement probe and its Krylov-Schur
     # subspace; complements no larger than `exhaust` are spanned completely.
     wanted = as_count(getOption("eigencore.nonsym_probe_wanted"), 6L, 1L),
-    subspace = as_count(getOption("eigencore.nonsym_probe_subspace"), 80L, 3L),
+    subspace = as_count(getOption("eigencore.nonsym_probe_subspace"), width, 3L),
     exhaust = as_count(getOption("eigencore.nonsym_probe_exhaust"), 64L, 0L),
     restarts = as_count(getOption("eigencore.nonsym_probe_restarts"), 1000L, 1L),
     # Screening tolerance of the first (clean-verdict) probe pass.
@@ -315,8 +324,10 @@ nonsym_returned_basis <- function(op, values, vectors, tol) {
   out$columns <- ncol(Q)
   T <- crossprod(Q, AQ)
   R <- AQ - Q %*% T
-  coupling <- sqrt(sum(R * R))
-  ev <- eigen(T, only.values = TRUE)$values
+  coupling <- residual_norm(R)
+  # The compression of a real general operator need not be symmetric.
+  # Automatic symmetry detection can discard small imaginary parts.
+  ev <- eigen(T, symmetric = FALSE, only.values = TRUE)$values
   match_tol <- max(sqrt(max(tol, .Machine$double.eps)) * max(scale, 1e-300),
                    10 * coupling)
   # Multiset match: each returned value claims a distinct eigenvalue of T.
@@ -390,18 +401,17 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     Q, PACKAGE = "eigencore"
   )
   p <- cycle$iterations
-  Tp <- cycle$H[seq_len(p), seq_len(p), drop = FALSE]
-  b <- cycle$H[p + 1L, seq_len(p)]
-  eig <- eigen(Tp)
-  yn <- sqrt(colSums(Mod(eig$vectors)^2))
-  res <- Mod(colSums(eig$vectors * b)) / pmax(yn, .Machine$double.eps)
+  # The native Schur step already computed |b' y| / ||y|| for every
+  # retained root. Keep the previous modulus ordering on tied target keys.
+  theta <- cycle$schur_values
+  res <- cycle$residual_estimates
   if (exhausted) {
     res[] <- 0
   }
-  key <- nonsym_completeness_key(eig$values, kind)
-  ord <- order(key, decreasing = TRUE)
+  key <- nonsym_completeness_key(theta, kind)
+  ord <- order(key, Mod(theta), decreasing = TRUE)
   list(
-    theta = eig$values[ord],
+    theta = theta[ord],
     residuals = res[ord],
     basis = cycle$V[, seq_len(p), drop = FALSE],
     converged = isTRUE(cycle$converged) || exhausted,
@@ -419,7 +429,7 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
   Z <- cbind(Q, nonsym_orthonormalize(Vc, Q))
   AZ <- nonsym_apply(op, Z)
   H <- crossprod(Z, AZ)
-  eig <- eigen(H)
+  eig <- eigen(H, symmetric = FALSE)
   idx <- utils::head(order_indices(eig$values, target), k)
   values <- eig$values[idx]
   vectors <- Z %*% eig$vectors[, idx, drop = FALSE]
@@ -442,10 +452,13 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
 #' @keywords internal
 nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                       certify_fn, norm_scale = NULL,
-                                      controls = nonsym_completeness_controls()) {
+                                      controls = NULL) {
   kind <- nonsym_completeness_target_kind(target)
-  started <- proc.time()[["elapsed"]]
+  started <- work_clock()
   k <- length(values)
+  if (is.null(controls)) {
+    controls <- nonsym_completeness_controls(op$dim[[1L]], k, kind)
+  }
   record <- list(
     method = "deflated_krylov_schur_probe",
     wanted = controls$wanted,
@@ -777,7 +790,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     repaired <- TRUE
   }
   record$rounds <- round
-  record$seconds <- proc.time()[["elapsed"]] - started
+  record$seconds <- work_clock() - started
   list(status = status, record = record, repaired = repaired,
        values = values, vectors = vectors, certificate = certificate)
 }

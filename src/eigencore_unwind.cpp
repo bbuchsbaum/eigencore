@@ -98,8 +98,10 @@ extern "C" SEXP eigencore_unwind_selftest(SEXP mode_) {
     huge.reserve(huge.max_size() + static_cast<size_t>(1));
   }
   if (std::strcmp(mode, "huge_vector") == 0) {
-    // A size that cannot be satisfied: std::bad_alloc or std::length_error.
-    std::vector<double> huge(static_cast<size_t>(1) << 60);
+    // Exercise the constructor's length check before it calls new. Some
+    // ASan runtimes abort on an oversized new even with allocator_may_return_null.
+    // The separate bad_alloc case tests allocation failure without exhausting RAM.
+    std::vector<double> huge(std::vector<double>().max_size() + size_t{1});
     return ScalarReal(huge[0]);
   }
   if (std::strcmp(mode, "interrupt") == 0) {

@@ -16,6 +16,7 @@
 #include "eigencore_lapack_compat.h"
 #include <R_ext/Random.h>
 #include "native_operators.h"
+#include "real_norm.h"
 
 // CSC structure validation for every native entry point that dereferences
 // borrowed dgCMatrix slots. A dgCMatrix whose slots were edited after
@@ -451,6 +452,14 @@ static long long g_governor_reductions = 0;
 static double eigencore_steady_seconds() {
   return std::chrono::duration<double>(
     std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Wall time for work records. Reading process and child CPU counters
+// at every phase change can dominate short direct solves.
+extern "C" SEXP eigencore_work_clock(void) {
+  EIGENCORE_ENTRY_BEGIN
+  return ScalarReal(eigencore_steady_seconds());
+  EIGENCORE_ENTRY_END
 }
 
 extern "C" int eigencore_parallel_threads(int requested) {
@@ -3176,6 +3185,50 @@ extern "C" SEXP eigencore_csc_randomized_project_transposed(
   EIGENCORE_ENTRY_END
 }
 
+// Compare a real CSC matrix to its transpose without materializing either
+// the transpose or the difference. A cursor in each column advances only
+// forward. An absent entry is zero even opposite an explicitly stored zero.
+extern "C" SEXP eigencore_csc_is_symmetric(SEXP i_, SEXP p_, SEXP x_,
+                                           SEXP dim_, SEXP tol_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isInteger(i_) || !isReal(tol_) || XLENGTH(tol_) != 1 ||
+      !std::isfinite(REAL(tol_)[0]) || REAL(tol_)[0] < 0) {
+    error("invalid CSC symmetry inputs");
+  }
+  eigencore_validate_csc_structure(i_, p_, x_, dim_, "csc_is_symmetric");
+  const int n = INTEGER(dim_)[1];
+  if (n != INTEGER(dim_)[0]) return ScalarLogical(FALSE);
+  const int *i = INTEGER(i_), *p = INTEGER(p_);
+  const double* x = REAL(x_);
+  double scale = 0.0;
+  for (int j = 0; j < n; ++j) {
+    for (int h = p[j]; h < p[j + 1]; ++h) {
+      if (h > p[j] && i[h] <= i[h - 1]) error("CSC rows must be strictly increasing");
+      if (!std::isfinite(x[h])) return ScalarLogical(FALSE);
+      scale = std::max(scale, std::abs(x[h]));
+    }
+  }
+  if (scale == 0.0) return ScalarLogical(TRUE);
+  const double tol = REAL(tol_)[0];
+  std::vector<int> cursor(p, p + n);
+  for (int j = 0; j < n; ++j) {
+    if ((j & 4095) == 0) eigencore_check_interrupt();
+    for (int h = p[j]; h < p[j + 1]; ++h) {
+      const int row = i[h];
+      if (row == j) continue;
+      int& pos = cursor[row];
+      const int end = p[row + 1];
+      while (pos < end && i[pos] < j) ++pos;
+      const double peer = pos < end && i[pos] == j ? x[pos] : 0.0;
+      if (x[h] != peer && std::abs(x[h] - peer) / scale > tol) {
+        return ScalarLogical(FALSE);
+      }
+    }
+  }
+  return ScalarLogical(TRUE);
+  EIGENCORE_ENTRY_END
+}
+
 extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isInteger(p_) || !isReal(x_) || !isInteger(dim_) ||
@@ -3194,6 +3247,10 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
   SEXP sum_squares_ = PROTECT(allocVector(REALSXP, n));
   SEXP means_ = PROTECT(allocVector(REALSXP, n));
   SEXP centered_sum_squares_ = PROTECT(allocVector(REALSXP, n));
+  double* sums = REAL(sums_);
+  double* squares = REAL(sum_squares_);
+  double* means = REAL(means_);
+  double* centered = REAL(centered_sum_squares_);
   const int* col_ptr = INTEGER(p_);
   const double* values = REAL(x_);
   for (int col = 0; col < n; ++col) {
@@ -3204,6 +3261,32 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
     const int nonzero = end - begin;
     if (nonzero < 0 || nonzero > m) {
       error("inconsistent CSC column occupancy");
+    }
+    // With at most half the rows stored, Cauchy-Schwarz bounds the
+    // centering correction by half the raw sum of squares. Shifting by
+    // the first entry would instead subtract two potentially huge
+    // contributions from implicit zeros, and can even give Inf - Inf.
+    if (nonzero <= m / 2) {
+      for (int pos = begin; pos < end; ++pos) {
+        const long double value = values[pos];
+        sum += value;
+        sum_squares += value * value;
+      }
+      const long double mean = m ? sum / m : 0.0L;
+      long double ss = sum_squares - mean * sum;
+      if (!std::isfinite(sum_squares) && std::isfinite(mean)) {
+        // Centering can bring a raw sum of squares back into range.
+        ss = static_cast<long double>(m - nonzero) * mean * mean;
+        for (int pos = begin; pos < end; ++pos) {
+          const long double delta = values[pos] - mean;
+          ss += delta * delta;
+        }
+      }
+      sums[col] = static_cast<double>(sum);
+      squares[col] = static_cast<double>(sum_squares);
+      means[col] = static_cast<double>(mean);
+      centered[col] = static_cast<double>(ss);
+      continue;
     }
     const long double shift = nonzero ?
       static_cast<long double>(values[begin]) : 0.0L;
@@ -3231,11 +3314,10 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
         centered_sum_squares >= -central_roundoff) {
       centered_sum_squares = 0.0L;
     }
-    REAL(sums_)[col] = static_cast<double>(sum);
-    REAL(sum_squares_)[col] = static_cast<double>(sum_squares);
-    REAL(means_)[col] = static_cast<double>(mean);
-    REAL(centered_sum_squares_)[col] =
-      static_cast<double>(centered_sum_squares);
+    sums[col] = static_cast<double>(sum);
+    squares[col] = static_cast<double>(sum_squares);
+    means[col] = static_cast<double>(mean);
+    centered[col] = static_cast<double>(centered_sum_squares);
   }
 
   SEXP out_ = PROTECT(allocVector(VECSXP, 4));
@@ -3591,6 +3673,30 @@ extern "C" SEXP eigencore_dense_apply_int_guard_check(void) {
   EIGENCORE_ENTRY_END
 }
 
+// Matrix 1-norm for the error bound of a dense inertia count. Summing
+// absolute values in independent lanes avoids a serial dependency across
+// a whole column and never needs a second matrix.
+extern "C" SEXP eigencore_dense_one_norm(SEXP X_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isReal(X_) || !isMatrix(X_)) error("X must be a double matrix");
+  const int* dim = INTEGER(getAttrib(X_, R_DimSymbol));
+  const double* x = REAL(X_);
+  double largest = 0.0;
+  for (int j = 0; j < dim[1]; ++j) {
+    if ((j & 255) == 0) eigencore_check_interrupt();
+    const double* col = x + static_cast<int64_t>(j) * dim[0];
+    const double total = real_norm::sum_blocks(dim[0], [&](int64_t i) {
+      return std::abs(col[i]);
+    });
+    // Overflow can make the compensation nonfinite. In that case let
+    // the caller use the original LAPACK routine.
+    if (!std::isfinite(total)) return R_NilValue;
+    largest = std::max(largest, total);
+  }
+  return ScalarReal(largest);
+  EIGENCORE_ENTRY_END
+}
+
 extern "C" SEXP eigencore_col_norms(SEXP X_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isReal(X_)) {
@@ -3607,14 +3713,8 @@ extern "C" SEXP eigencore_col_norms(SEXP X_) {
   SEXP out_ = PROTECT(allocVector(REALSXP, cols));
   double* out = REAL(out_);
   for (int col = 0; col < cols; ++col) {
-    long double sum = 0.0L;
-    // int64_t: col * rows overflows int once the matrix exceeds 2^31 elements.
     const int64_t offset = static_cast<int64_t>(col) * rows;
-    for (int row = 0; row < rows; ++row) {
-      const long double value = X[offset + row];
-      sum += value * value;
-    }
-    out[col] = sqrt(static_cast<double>(sum));
+    out[col] = real_norm::vector(rows, X + offset);
   }
   UNPROTECT(1);
   return out_;

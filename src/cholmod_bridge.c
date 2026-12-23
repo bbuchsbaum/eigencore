@@ -1,7 +1,6 @@
-/* Symbolic CHOLMOD analysis through the Matrix package's C API (LinkingTo:
- * Matrix). eigencore factorises sparse symmetric matrices with
- * Matrix::Cholesky() at R level; this bridge only runs cholmod_analyze() to
- * predict the fill (nnz(L)) and flop count of that factorisation, which is
+/* CHOLMOD analysis, factorisation and solves through the Matrix package's
+ * C API (LinkingTo: Matrix). cholmod_analyze() predicts the fill (nnz(L))
+ * and flop count of a sparse symmetric factorisation, which is
  * cheap (roughly linear in nnz(A)) and lets the completeness certificate and
  * the shift-invert planner decide whether an LDL' factorisation is affordable
  * before paying for it.
@@ -25,6 +24,79 @@ SEXP eigencore_cholmod_abi(void) {
   INTEGER(out)[3] = R_MATRIX_SUITESPARSE_PATCH;
   UNPROTECT(1);
   return out;
+}
+
+/* An exact zero pivot is an expected outcome when counting at a boundary.
+ * Own the factor until it has been copied into R, including failures during
+ * conversion. A numeric update always works on a copy of the previous
+ * factor so a failed shift cannot invalidate the caller's cached factor. */
+typedef struct {
+  cholmod_common common;
+  CHM_FR factor;
+  SEXP matrix, previous;
+  double shift;
+  int started;
+} ldl_request;
+
+static void ldl_cleanup(void* data, Rboolean jump) {
+  (void) jump;
+  ldl_request* r = (ldl_request*) data;
+  if (r->factor != NULL) M_cholmod_free_factor(&r->factor, &r->common);
+  if (r->started) M_cholmod_finish(&r->common);
+}
+
+static SEXP ldl_factorize(void* data) {
+  ldl_request* r = (ldl_request*) data;
+  cholmod_sparse tmp;
+  CHM_SP A = M_sexp_as_cholmod_sparse(&tmp, r->matrix, FALSE, FALSE);
+  if (A == NULL || A->stype == 0 || A->nrow != A->ncol ||
+      A->xtype != CHOLMOD_REAL) {
+    Rf_error("sparse LDL' needs a symmetric real matrix");
+  }
+  cholmod_common* c = &r->common;
+  r->started = M_cholmod_start(c);
+  if (!r->started) Rf_error("CHOLMOD initialisation failed");
+  c->print = 0;
+  c->error_handler = NULL;
+  c->supernodal = CHOLMOD_SIMPLICIAL;
+  c->final_asis = 0;
+  c->final_super = 0;
+  c->final_ll = 0;
+  c->final_pack = 1;
+  c->final_monotonic = 1;
+  if (r->previous == R_NilValue) {
+    r->factor = M_cholmod_analyze(A, c);
+  } else {
+    cholmod_factor old;
+    if (M_sexp_as_cholmod_factor(&old, r->previous) == NULL ||
+        old.n != A->nrow || old.is_super || old.is_ll || old.xtype != CHOLMOD_REAL) {
+      Rf_error("incompatible cached sparse LDL' factor");
+    }
+    r->factor = M_cholmod_copy_factor(&old, c);
+  }
+  CHM_FR L = r->factor;
+  if (L == NULL || c->status != CHOLMOD_OK) Rf_error("CHOLMOD analysis failed");
+  double beta[2] = {-r->shift, 0.0};
+  int ok = M_cholmod_factorize_p(A, beta, NULL, 0, L, c);
+  if (L->minor < L->n) {
+    Rf_error("sparse LDL' failed at pivot %d", (int) L->minor + 1);
+  }
+  if (!ok || c->status != CHOLMOD_OK || L->is_super || L->is_ll) {
+    Rf_error("CHOLMOD simplicial LDL' failed (status %d)", c->status);
+  }
+  return M_cholmod_factor_as_sexp(L, 0);
+}
+
+SEXP eigencore_cholmod_ldl(SEXP A, SEXP shift, SEXP previous) {
+  ldl_request r = {0};
+  r.shift = Rf_asReal(shift);
+  if (!Rf_inherits(A, "dsCMatrix") || !R_FINITE(r.shift) ||
+      (previous != R_NilValue && !Rf_inherits(previous, "dCHMsimpl"))) {
+    Rf_error("invalid sparse LDL' input");
+  }
+  r.matrix = A;
+  r.previous = previous;
+  return R_UnwindProtect(ldl_factorize, &r, ldl_cleanup, &r, NULL);
 }
 
 /* A_ must be a dsCMatrix. Returns c(lnz, flops, ordering, status). */

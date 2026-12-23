@@ -21,6 +21,7 @@
 #include <R_ext/Lapack.h>
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
+#include "real_norm.h"
 
 namespace {
 
@@ -107,14 +108,11 @@ int orthonormalize_block(double* X, int n, int b, const double* original_norms,
         skinny_nn_minus(n, 1, 1, q, &coef, x);
       }
     }
-    double nx2 = 0.0;
-    skinny_tn(n, 1, 1, x, x, &nx2);
-    const double nx = std::sqrt(nx2);
+    const double nx = real_norm::vector(n, x);
     const double floor_rel = 1e-10 * original_norms[j];
     if (std::isfinite(nx) && nx > floor_rel && nx > floor_abs && nx > 0.0) {
-      const double inv = 1.0 / nx;
       double* dst = X + static_cast<int64_t>(kept) * n;
-      for (int r = 0; r < n; ++r) dst[r] = x[r] * inv;
+      for (int r = 0; r < n; ++r) dst[r] = x[r] / nx;
       ++kept;
     }
   }
@@ -129,9 +127,7 @@ int prepare_block(double* X, int n, int b, const double* V, int k,
   std::vector<double> norms(static_cast<size_t>(b), 0.0);
   for (int j = 0; j < b; ++j) {
     const double* x = X + static_cast<int64_t>(j) * n;
-    double s = 0.0;
-    skinny_tn(n, 1, 1, x, x, &s);
-    norms[static_cast<size_t>(j)] = std::sqrt(s);
+    norms[static_cast<size_t>(j)] = real_norm::vector(n, x);
   }
   project_out_block(X, n, b, V, k, coef);
   project_out_block(X, n, b, Q, m, coef);
@@ -152,9 +148,7 @@ int prepare_next_block(double* X, const double* AX, int n, int b,
   std::vector<double> norms(static_cast<size_t>(b), 0.0);
   for (int j = 0; j < b; ++j) {
     const double* x = X + static_cast<int64_t>(j) * n;
-    double s = 0.0;
-    skinny_tn(n, 1, 1, x, x, &s);
-    norms[static_cast<size_t>(j)] = std::sqrt(s);
+    norms[static_cast<size_t>(j)] = real_norm::vector(n, x);
   }
   skinny_nn_minus(n, m, b, Q, hcol, X);
   if (k > 0) {

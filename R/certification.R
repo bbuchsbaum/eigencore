@@ -418,21 +418,46 @@ apply_operator_split_complex <- function(op, X, adjoint = FALSE) {
   )
 }
 
+# The CSC kernel measures all three norms in original units with one
+# column of scratch space. As on the callback path the bound on ||A||_2
+# comes from both the structure and the applied vectors.
+#' @keywords internal
+general_ritz_norms <- function(op, values, vectors, adjoint = FALSE) {
+  A <- op$metadata$matrix
+  if (is.complex(vectors) && identical(op$dtype, "double") &&
+      identical(op$metadata$storage, "dgCMatrix") && isTRUE(op$metadata$native) &&
+      inherits(A, "dgCMatrix")) {
+    norms <- .Call("eigencore_csc_ritz_norms", A@i, A@p, A@x, A@Dim,
+                   as.complex(values), vectors, adjoint, PACKAGE = "eigencore")
+    return(list(residuals = norms[, 1L], vectors = norms[, 2L], applied = norms[, 3L]))
+  }
+  Av <- apply_operator_split_complex(op, vectors, adjoint)
+  list(residuals = col_norms(Av - sweep(vectors, 2L, values, `*`)),
+       vectors = col_norms(vectors), applied = col_norms(Av))
+}
+
+#' @keywords internal
+ritz_overlap <- function(x, y, conjugate = FALSE) {
+  if (is.complex(x) && is.complex(y) && length(x) && length(y) &&
+      is.null(dimnames(x)) && is.null(dimnames(y))) {
+    return(.Call("eigencore_ritz_overlap", x, y, conjugate, PACKAGE = "eigencore"))
+  }
+  if (conjugate) certificate_gram(x, y) else crossprod(x, y)
+}
+
 #' @keywords internal
 certify_general_eigen_operator <- function(Aop, values, vectors, tol = 1e-8) {
   work_phase <- work_phase_enter("certification")
   on.exit(work_phase_exit(work_phase), add = TRUE)
   values <- as.vector(values)
   vectors <- as.matrix(vectors)
-  Av <- apply_operator_split_complex(Aop, vectors)
-  residual_matrix <- Av - sweep(vectors, 2L, values, `*`)
-  residuals <- col_norms(residual_matrix)
-  vec_norms <- col_norms(vectors)
+  measured <- general_ritz_norms(Aop, values, vectors)
+  residuals <- measured$residuals
   norm <- eigen_two_norm_backward(
-    Aop, values, residuals, vec_norms, tol,
-    free_A = list(bound_from_ratios(col_norms(Av), vec_norms, "applied_vectors"))
+    Aop, values, residuals, measured$vectors, tol,
+    free_A = list(bound_from_ratios(measured$applied, measured$vectors, "applied_vectors"))
   )
-  gram <- certificate_gram(vectors)
+  gram <- ritz_overlap(vectors, vectors, conjugate = TRUE)
   orth <- max(abs(gram - diag(length(values))))
   eigen_certificate_from_norms(
     norm, tol, residuals, orth,
@@ -453,20 +478,18 @@ certify_left_eigen_operator <- function(Aop, values, left_vectors,
     stop("values and left_vectors must have compatible dimensions.", call. = FALSE)
   }
 
-  Astar_w <- apply_operator_split_complex(Aop, left_vectors, adjoint = TRUE)
-  residual_matrix <- Astar_w - sweep(left_vectors, 2L, values, `*`)
-  left_residuals <- col_norms(residual_matrix)
-  vec_norms <- col_norms(left_vectors)
+  measured <- general_ritz_norms(Aop, values, left_vectors, adjoint = TRUE)
+  left_residuals <- measured$residuals
   # ||A^H w|| / ||w|| <= ||A^H||_2 = ||A||_2.
   norm <- eigen_two_norm_backward(
-    Aop, values, left_residuals, vec_norms, tol,
-    free_A = list(bound_from_ratios(col_norms(Astar_w), vec_norms, "applied_vectors"))
+    Aop, values, left_residuals, measured$vectors, tol,
+    free_A = list(bound_from_ratios(measured$applied, measured$vectors, "applied_vectors"))
   )
 
   biorthogonality <- numeric()
   if (!is.null(right_vectors)) {
     right_vectors <- as.matrix(right_vectors)
-    cross <- crossprod(left_vectors, right_vectors)
+    cross <- ritz_overlap(left_vectors, right_vectors)
     biorthogonality <- max(abs(cross - diag(length(values))))
   }
 
@@ -745,9 +768,17 @@ print.eigencore_certificate <- function(x, ...) {
 #' @keywords internal
 col_norms <- function(x) {
   if (is.complex(x)) {
-    return(sqrt(colSums(Mod(as.matrix(x))^2)))
+    x <- Mod(as.matrix(x))
   }
   .Call("eigencore_col_norms", as.matrix(x), PACKAGE = "eigencore")
+}
+
+# Use the same scaled accumulation for the norm of a residual block or
+# a vector of residual norms. Squaring can lose the entire block.
+#' @keywords internal
+residual_norm <- function(x) {
+  if (is.complex(x)) x <- Mod(x)
+  col_norms(matrix(as.double(x), ncol = 1L))[[1L]]
 }
 
 # Certificate Gram V^H W. For W = V the symmetric product uses crossprod(),
@@ -1015,12 +1046,12 @@ matrix_norm <- function(x) {
   if (inherits(x, "sparseMatrix")) {
     x <- methods::as(x, "generalMatrix")
     if (methods::.hasSlot(x, "x")) {
-      return(sqrt(sum(Mod(x@x)^2)))
+      return(residual_norm(x@x))
     }
-    return(sqrt(sum(Mod(as.matrix(x))^2)))
+    return(residual_norm(as.matrix(x)))
   }
   if (is.complex(x)) {
-    return(sqrt(sum(Mod(x)^2)))
+    return(residual_norm(x))
   }
   norm(as.matrix(x), type = "F")
 }

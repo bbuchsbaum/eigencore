@@ -532,9 +532,7 @@ static inline double ec_norm2(const double* x, int n) {
   if (ss >= 1e-280 && ss <= 1e280) {
     return std::sqrt(ss);
   }
-  if (ss == 0.0) {
-    return 0.0;
-  }
+  // Even a zero dot product can be an underflowed positive norm.
   return F77_CALL(dnrm2)(&n, x, &one);
 }
 
@@ -560,7 +558,7 @@ static inline double ec_residual_norm(const double* av, const double* v,
     s0 += d * d;
   }
   const double ss = (s0 + s1) + (s2 + s3);
-  if ((ss >= 1e-280 && ss <= 1e280) || ss == 0.0 || ISNAN(ss)) {
+  if ((ss >= 1e-280 && ss <= 1e280) || ISNAN(ss)) {
     return std::sqrt(ss);
   }
   double amax = 0.0;

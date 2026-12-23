@@ -127,7 +127,7 @@ svd_partial <- function(A, rank, target = largest(), method = auto(), tol = 1e-8
   if (length(dims) == 2L) {
     rank <- validate_solution_count(rank, min(dims), "rank")
   }
-  fast_started <- proc.time()[["elapsed"]]
+  fast_started <- work_clock()
   fast_clock <- completeness_clock()
   fast <- try_svd_partial_native_gram_fastpath(
     A = A,
@@ -142,7 +142,7 @@ svd_partial <- function(A, rank, target = largest(), method = auto(), tol = 1e-8
     fast <- require_verified_completeness(apply_svd_completeness(
       fast, fast$plan, solve_seconds = completeness_seconds_since(fast_clock)))
     work_values <- unclass(fast$work)
-    work_values$total_seconds <- proc.time()[["elapsed"]] - fast_started
+    work_values$total_seconds <- work_clock() - fast_started
     fast$work <- new_typed_work_record(work_values)
     return(fast)
   }
@@ -201,6 +201,9 @@ solve.eigencore_eigen_problem <- function(a, b, k = NULL, method = auto(), tol =
                                           ...) {
   allow_dense_fallback <- match.arg(allow_dense_fallback)
   left_vectors <- match.arg(left_vectors)
+  prepared <- if (identical(a$A$metadata$storage, "dgCMatrix")) {
+    new.env(hash = FALSE, parent = emptyenv())
+  }
   plan <- plan_solver(
     a,
     k = k,
@@ -211,9 +214,13 @@ solve.eigencore_eigen_problem <- function(a, b, k = NULL, method = auto(), tol =
     certify = certify,
     allow_dense_fallback = allow_dense_fallback,
     initial_subspace = initial_subspace,
-    left_vectors = left_vectors
+    left_vectors = left_vectors,
+    .substitution = prepared
   )
-  solve(plan)
+  if (is.null(prepared$blocks)) return(solve(plan))
+  started <- work_clock()
+  validate_eigencore_plan(plan)
+  execute_validated_plan(plan, NULL, "auto", "none", started, prepared)
 }
 
 #' Solve a planned SVD problem.
@@ -286,8 +293,7 @@ solve.eigencore_plan <- function(
     reuse = c("auto", "basis_only", "same_operator"),
     retain_state = c("none", "basis", "same_operator"),
     replan = FALSE, ...) {
-  total_started <- proc.time()[["elapsed"]]
-  setup_started <- total_started
+  total_started <- work_clock()
   reuse <- match.arg(reuse)
   retain_state <- match.arg(retain_state)
   dots <- list(...)
@@ -310,15 +316,25 @@ solve.eigencore_plan <- function(
     a <- replan_eigencore_plan(a)
     validate_eigencore_plan(a)
   }
+  execute_validated_plan(a, restart_state, reuse, retain_state, total_started)
+}
+
+#' @keywords internal
+execute_validated_plan <- function(a, restart_state, reuse, retain_state,
+                                   total_started, prepared = NULL) {
   restart_preparation <- prepare_restart_state_for_plan(
     restart_state, a, reuse = reuse
   )
-  setup_seconds <- proc.time()[["elapsed"]] - setup_started
+  # One-shot sparse substitution does work while planning. Include it
+  # in the solve time without storing the vectors on a reusable plan.
+  prior_seconds <- prepared$seconds %||% 0
+  setup_seconds <- work_clock() - total_started
   context <- new_work_context(a)
-  execution_started <- proc.time()[["elapsed"]]
+  execution_started <- work_clock()
   result <- with_work_context(context, with_execution_policy(a$planner_policy, {
     if (identical(a$problem_type, "eigen")) {
-      execute_eigen_plan(a, restart_preparation = restart_preparation)
+      execute_eigen_plan(a, restart_preparation = restart_preparation,
+                         triangular = prepared$blocks)
     } else {
       execute_svd_plan(a)
     }
@@ -330,13 +346,13 @@ solve.eigencore_plan <- function(
     result <- withhold_short_certificate(result, a$requested)
   }
   result <- require_verified_completeness(result)
-  finished <- proc.time()[["elapsed"]]
+  finished <- work_clock()
   result$work <- finalize_work_record(
     result,
     context,
     setup_seconds = setup_seconds,
-    execution_seconds = finished - execution_started,
-    total_seconds = finished - total_started
+    execution_seconds = finished - execution_started + prior_seconds,
+    total_seconds = finished - total_started + prior_seconds
   )
   result$state_transition <- finalize_restart_transition(
     result, restart_preparation
@@ -426,6 +442,11 @@ replan_eigencore_plan <- function(plan) {
     allow_dense_fallback = execution$allow_dense_fallback
   )
   if (identical(plan$problem_type, "eigen")) {
+    if (isTRUE(plan$controls$retry_tridiagonal_edge)) {
+      # The first plan supplied this shift. Do not turn it into a user
+      # request when recomputing the automatic route.
+      args$problem$transform <- NULL
+    }
     args$k <- plan$requested
     args$maxit <- execution$maxit
     args$initial_subspace <- execution$initial_subspace
@@ -437,7 +458,7 @@ replan_eigencore_plan <- function(plan) {
 }
 
 #' @keywords internal
-execute_eigen_plan <- function(plan, restart_preparation = NULL) {
+execute_eigen_plan <- function(plan, restart_preparation = NULL, triangular = NULL) {
   # Target completeness (C50): residual certificates prove each returned pair
   # but not that the returned set is the requested one. Eligible Krylov results
   # are probed on the deflated complement after dispatch; the probe needs the
@@ -460,18 +481,35 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
        (mode %in% c("auto", "inertia") && inertia_completeness_eligible(a, k)))
   need_vectors <- need_vectors ||
     hermitian_completeness_wants_vectors(plan, a, k, mode)
-  started <- completeness_clock()
+  # Only Hermitian solves use a CPU-based budget for an inertia check.
+  started <- if (!identical(a$A$structure$kind, "general")) completeness_clock()
   result <- execute_eigen_plan_dispatch(
     plan, restart_preparation = restart_preparation,
-    vectors = vectors_requested || need_vectors
+    vectors = vectors_requested || need_vectors, triangular = triangular
   )
-  solve_seconds <- completeness_seconds_since(started)
+  solve_seconds <- if (is.null(started)) NA_real_ else completeness_seconds_since(started)
   seed <- result$transform$inertia_seed %||% NULL
   if (!is.null(result$transform)) {
     result$transform["inertia_seed"] <- NULL
   }
   result <- apply_target_completeness(result, plan, a, k, mode, vectors_requested,
                                       solve_seconds = solve_seconds, seed = seed)
+  if (!is.null(plan$controls$retry_zero) && identical(mode, "auto") &&
+      is.null(restart_preparation$prepared_start) &&
+      (length(result$values) != k || !isTRUE(result$certificate$passed) ||
+       !isTRUE(result$certificate$target_passed))) {
+    return(retry_sparse_zero(plan, result))
+  }
+  if (isTRUE(plan$controls$retry_tridiagonal_edge) &&
+      (length(result$values) != k || !isTRUE(result$certificate$passed) ||
+       (mode != "none" && !isTRUE(result$certificate$target_passed)))) {
+    # Select the requested indices of the original tridiagonal. This uses
+    # the two diagonals and n x k vectors, even with dense fallback disabled.
+    return(solve_eigen_native_tridiagonal_hermitian(
+      a, k, plan$execution$tol, vectors_requested, TRUE, plan,
+      attempted_shift = result
+    ))
+  }
   if (!is.null(result$transform)) {
     result$transform["completeness_solve"] <- NULL
   }
@@ -480,7 +518,8 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL) {
 
 #' @keywords internal
 execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
-                                        vectors = plan$execution$vectors) {
+                                        vectors = plan$execution$vectors,
+                                        triangular = NULL) {
   a <- plan$problem
   execution <- plan$execution
   k <- plan$requested
@@ -534,6 +573,10 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     return(solve_eigen_native_tridiagonal_hermitian(a, k, tol, vectors, certify, plan))
   }
   if (plan_dispatches_lanczos(plan)) {
+    if (identical(plan$method, component_edge_label()) && is.null(prepared_restart)) {
+      direct <- solve_component_edge(plan)
+      if (!is.null(direct)) return(direct)
+    }
     return(solve_eigen_lanczos(
       a, k, method, tol, maxit, vectors, certify, plan,
       initial_subspace = initial_subspace,
@@ -549,6 +592,16 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     stop(sparse_general_pencil_unsupported_message(a), call. = FALSE)
   }
   if (plan_dispatches_arnoldi(plan)) {
+    if (identical(plan$method, sparse_triangular_label())) {
+      direct <- solve_sparse_triangular(plan, triangular)
+      if (!is.null(direct)) return(direct)
+    }
+    if (identical(plan$method, reversible_walk_label())) {
+      walk <- solve_reversible_walk(plan)
+      if (!is.null(walk$result)) return(walk$result)
+      fit <- solve_eigen_arnoldi(a, k, method, tol, maxit, vectors, certify, plan)
+      return(record_walk_attempt(fit, walk))
+    }
     return(solve_eigen_arnoldi(a, k, method, tol, maxit, vectors, certify, plan))
   }
   if (plan$method %in% c("native dense Hermitian LAPACK fallback",
@@ -671,9 +724,12 @@ order_indices <- function(x, target) {
     nearest = order(abs(x - target$value), decreasing = FALSE),
     interval = order(Re(x), decreasing = FALSE),
     both_ends = {
-      low <- order(Re(x), decreasing = FALSE)
+      # Stable sorts break ties in the same index order at both ends.
+      # Remove the low picks before taking the high quota so an eigenvalue
+      # spanning the two windows keeps its requested multiplicity.
+      low <- utils::head(order(Re(x)), target$value$k_low)
       high <- order(Re(x), decreasing = TRUE)
-      unique(c(utils::head(low, target$value$k_low), utils::head(high, target$value$k_high)))
+      c(low, utils::head(high[!high %in% low], target$value$k_high))
     },
     order(Re(x), decreasing = TRUE)
   )
@@ -728,6 +784,7 @@ plan_rejects_sparse_general_pencil <- function(plan) {
 #' @keywords internal
 plan_dispatches_lanczos <- function(plan) {
   plan$method %in% c(
+    component_edge_label(),
     "native scalar thick-restart Hermitian Lanczos",
     "native block Hermitian Lanczos thick-restart candidate",
     "native block Hermitian Lanczos (thick restart, locking)",
@@ -742,6 +799,8 @@ plan_dispatches_lanczos <- function(plan) {
 
 #' @keywords internal
 plan_dispatches_arnoldi <- function(plan) {
+  identical(plan$method, sparse_triangular_label()) ||
+    identical(plan$method, reversible_walk_label()) ||
   identical(plan$method, reference_arnoldi_label()) ||
     identical(plan$method, native_arnoldi_label()) ||
     identical(plan$method, native_refined_arnoldi_label()) ||
@@ -751,6 +810,7 @@ plan_dispatches_arnoldi <- function(plan) {
 #' @keywords internal
 plan_dispatches_native_lanczos <- function(plan) {
   plan$method %in% c(
+    component_edge_label(),
     "native scalar thick-restart Hermitian Lanczos",
     "native block Hermitian Lanczos thick-restart candidate",
     "native block Hermitian Lanczos (thick restart, locking)",
