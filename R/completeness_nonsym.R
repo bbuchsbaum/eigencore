@@ -496,7 +496,8 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
 #' @keywords internal
 nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                       certify_fn, norm_scale = NULL,
-                                      controls = NULL, screen_width = NULL) {
+                                      controls = NULL, screen_width = NULL,
+                                      guard_gap = NULL) {
   kind <- nonsym_completeness_target_kind(target)
   started <- work_clock()
   k <- length(values)
@@ -504,8 +505,12 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     controls <- nonsym_completeness_controls(
       op$dim[[1L]], k, kind, dense = is.matrix(source_or_null(op)))
   }
+  # The rounded search cannot certify a crowded boundary. If the main
+  # Schur form already suggests one, start in double precision. Only the
+  # independent complement searches below decide which roots are present.
   if (!is.null(screen_width) &&
-      (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
+      (isTRUE(guard_gap <= controls$crowded_gap) ||
+       any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
        !is.null(getOption("eigencore.completeness_max_rounds")))) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
@@ -934,7 +939,7 @@ nonsym_completeness_mode_allows <- function(plan) {
 #' @keywords internal
 nonsym_completeness_apply <- function(op, values, vectors, certificate, k,
                                       target, tol, certify, plan, certify_fn,
-                                      norm_scale = certificate$scale) {
+                                      norm_scale = certificate$scale, guard_gap = NULL) {
   out <- list(values = values, vectors = vectors, certificate = certificate,
               repaired = FALSE, columns = 0L)
   if (!nonsym_completeness_mode_allows(plan) ||
@@ -946,7 +951,8 @@ nonsym_completeness_apply <- function(op, values, vectors, certificate, k,
     nonsym_completeness_check(op, values, vectors, target, tol,
                               certify_fn = certify_fn,
                               norm_scale = norm_scale,
-                              screen_width = plan$controls$complement_screen),
+                              screen_width = plan$controls$complement_screen,
+                              guard_gap = guard_gap),
     error = function(e) list(
       status = "inconclusive", repaired = FALSE,
       record = list(method = "deflated_krylov_schur_probe",
@@ -973,7 +979,7 @@ nonsym_completeness_after_arnoldi <- function(op, iter, k, target, tol, certify,
   cert_op <- arnoldi_certificate_operator(op)
   probed <- nonsym_completeness_apply(
     op, iter$values, iter$vectors, iter$certificate, k, target, tol, certify,
-    plan,
+    plan, guard_gap = iter$guard_gap,
     certify_fn = function(values, vectors) {
       certify_general_eigen_operator(cert_op, values, vectors, tol = tol)
     }

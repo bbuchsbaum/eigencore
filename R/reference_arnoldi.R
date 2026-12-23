@@ -610,6 +610,20 @@ arnoldi_next_start <- function(vectors, n) {
   start / norm
 }
 
+# Estimate the spacing to the first unwanted root already present in
+# the Schur form. A conjugate split by k belongs to the returned real
+# subspace. This hint can only skip a speculative single-precision pass.
+#' @keywords internal
+arnoldi_guard_gap <- function(roots, k) {
+  if (length(roots) <= k || any(!is.finite(roots))) return(NULL)
+  idx <- order(Mod(roots), decreasing = TRUE)
+  edge <- roots[idx[k]]
+  next_idx <- k + 1L
+  if (Im(edge) != 0 && roots[idx[next_idx]] == Conj(edge)) next_idx <- next_idx + 1L
+  if (next_idx > length(idx) || Mod(roots[idx[1L]]) == 0) return(NULL)
+  (Mod(edge) - Mod(roots[idx[next_idx]])) / Mod(roots[idx[1L]])
+}
+
 #' @keywords internal
 native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
                                    maxit = NULL, max_restarts = 0L,
@@ -734,6 +748,10 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
     score <- reference_arnoldi_score(ritz$certificate)
     if (is.null(best_score) || reference_arnoldi_score_better(score, best_score)) {
       best <- ritz
+      if (identical(target$kind, "largest_magnitude") && is.null(target_values) &&
+          is.matrix(source_or_null(op))) {
+        best$guard_gap <- arnoldi_guard_gap(cycle$schur_values, k)
+      }
       best_score <- score
       selected_attempt <- attempt
     }
@@ -759,6 +777,7 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
     values = best$values,
     vectors = if (isTRUE(vectors)) best$vectors else NULL,
     certificate = best$certificate,
+    guard_gap = best$guard_gap,
     iterations = total_iterations,
     matvecs = total_matvecs,
     restart = list(

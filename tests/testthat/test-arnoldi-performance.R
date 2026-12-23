@@ -294,3 +294,28 @@ test_that("a rounded complement search cannot decide a close cutoff", {
   expect_identical(cc$subspace, 64L)
   expect_null(cc$mixed_screen)
 })
+
+test_that("a nearby extra Ritz root starts the independent probe in double precision", {
+  gap <- eigencore:::arnoldi_guard_gap
+  expect_equal(gap(c(6, 4 + 3i, 4 - 3i, 2), 2L), .5)
+  expect_equal(gap(c(6, 4 + 3i, 4 - 3i, 2), 3L), .5)
+  expect_null(gap(c(6, 4 + 3i, 4 - 3i), 2L))
+  expect_null(gap(c(1, 2), 2L))
+  expect_equal(gap(c(2, -2, 4), 2L), 0)
+  expect_null(gap(c(0, 0), 1L))
+
+  n <- 517L
+  set.seed(5272)
+  roots <- c(6, -4, 3.5, -3, 2.999, -2.8, 2.6, -2.45, 2.35, 2, -1.95,
+             runif(n - 11L, -.7, .7))
+  A <- diag(roots)
+  A[1L, 2:n] <- .025
+  fit <- eig_partial(A, 4L, largest_magnitude(), seed = 225, left_vectors = "none")
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$values, roots[1:4], tolerance = 1e-8)
+  report <- fit$certificate$completeness
+  expect_null(report$mixed_screen)
+  expect_gt(report$boundary_passes, 1L)
+  expect_gte(report$operator_columns, 2L * 56L)
+  expect_equal(solve(fit$plan)$values, roots[1:4], tolerance = 1e-8)
+})
