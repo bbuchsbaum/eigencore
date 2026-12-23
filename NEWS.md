@@ -71,8 +71,12 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 * Krylov–Schur keeps its final residual estimates when the restart budget
   ends on a scheduled basis expansion. Previously the unused expansion
   could overwrite the estimates with uninitialized workspace.
-  Dense Arnoldi solves also report the storage used by a transposed copy
+  Dense Arnoldi solves report the storage used by a packed copy
   of the matrix in `restart$native_workspace_bytes`.
+* With OpenBLAS on Apple silicon, dense Arnoldi searches pack adjacent
+  rows together. The scalar Lanczos search reads each off-diagonal block
+  once to form both halves of a symmetric product. The storage limits
+  and the double-precision checks on the original matrix stay the same.
 
 ## Sparse eigenproblems
 

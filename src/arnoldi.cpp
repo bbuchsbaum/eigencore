@@ -1313,6 +1313,63 @@ static int arnoldi_subspace_limit(SEXP maxit_) {
   return INTEGER(maxit_)[1];
 }
 
+// On Apple silicon with OpenBLAS, stream a strip of adjacent output
+// rows. Each input supplies a single vector weight for the whole strip.
+// The matrix is packed once, within the original transpose budget.
+namespace arnoldi_rows {
+constexpr int width = 16;
+template <class T>
+inline void pack(int n, const double* A, double inv, T* out, int ld, bool strips) {
+  if (strips) {
+    for (int j = 0; j < n; j += width) {
+      const int b = std::min(width, n - j);
+      for (int i = 0; i < n; ++i) {
+        const double* part = A + i * n + j;
+        for (int r = 0; r < b; ++r) out[r] = static_cast<T>(part[r] * inv);
+        out += b;
+      }
+    }
+    return;
+  }
+  // Transpose for GEMV and the ordinary dot product kernels.
+  for (int i = 0; i < n; i += 32) {
+    const int end = std::min(i + 32, n);
+    for (int j = 0; j < n; ++j) {
+      for (int r = i; r < end; ++r) out[j + r * ld] = static_cast<T>(A[r + j * n] * inv);
+    }
+  }
+}
+
+template <class T>
+inline void apply(int n, const T* __restrict__ p, const T* __restrict__ x,
+                  T* __restrict__ y) {
+  int j = 0;
+  for (; j <= n - width; j += width) {
+    T even[width] = {}, odd[width] = {};
+    int i = 0;
+    for (; i <= n - 2; i += 2) {
+      for (int r = 0; r < width; ++r) {
+        even[r] += p[r] * x[i];
+        odd[r] += p[width + r] * x[i + 1];
+      }
+      p += 2 * width;
+    }
+    for (int r = 0; r < width; ++r) y[j + r] = even[r] + odd[r];
+    if (i < n) {
+      for (int r = 0; r < width; ++r) y[j + r] += p[r] * x[i];
+      p += width;
+    }
+  }
+  // The short final strip has no padding.
+  if (j < n) {
+    std::fill(y + j, y + n, T(0));
+    for (int i = 0; i < n; ++i) {
+      for (int r = j; r < n; ++r) y[r] += *p++ * x[i];
+    }
+  }
+}
+}  // namespace arnoldi_rows
+
 // Long searches amortize a row-contiguous layout. Bound the scratch copy
 // to 16 MiB per Krylov-Schur call.
 // The probe and the primary search have separate bases and scratch space.
@@ -1322,6 +1379,7 @@ struct ArnoldiDense {
   int ld = n;
   int before_copy = 40;
   bool transposed = false;
+  const double* strips = nullptr;
 };
 
 static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
@@ -1333,7 +1391,8 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
   if (cols != 1 || ldx < n || ldy < n) return -1;
   const int64_t entries = static_cast<int64_t>(n) * n;
   constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
-  if (!A->transposed && n >= 384 && entries <= max_entries && A->before_copy-- == 0) {
+  if (!A->strips && !A->transposed && n >= 384 && entries <= max_entries &&
+      A->before_copy-- == 0) {
     size_t count = static_cast<size_t>(entries);
 #if defined(__APPLE__) && defined(__aarch64__)
     // Keep successive dot products on 256-byte boundaries for the
@@ -1356,21 +1415,22 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
       if (!std::align(256, sizeof(double) * A->ld * n, buffer, size)) return -1;
     }
     double* rows = static_cast<double*>(buffer);
-    const int tile = 32;
-    for (int i = 0; i < n; i += tile) {
-      const int end = std::min(n, i + tile);
-      for (int j = 0; j < n; ++j) {
-        for (int r = i; r < end; ++r) {
-          rows[j + r * A->ld] = A->values[r + j * n];
-        }
-      }
+    const bool strips = krylov::products() == krylov::Products::arm_openblas;
+    arnoldi_rows::pack(n, A->values, 1., rows, A->ld, strips);
+    if (strips) {
+      A->strips = rows;
+    } else {
+      A->values = rows;
+      A->transposed = true;
     }
-    A->values = rows;
-    A->transposed = true;
     if (workspace) {
       ++workspace->allocation_count;
       workspace->bytes_allocated += count * sizeof(double);
     }
+  }
+  if (A->strips && op == EIGENCORE_TRANSPOSE_NONE && alpha == 1.0 && beta == 0.0) {
+    arnoldi_rows::apply(n, A->strips, x, y);
+    return 0;
   }
   const char trans = A->transposed != (op == EIGENCORE_TRANSPOSE_ADJOINT) ? 'T' : 'N';
   if (alpha == 1.0 && beta == 0.0 && krylov::use_local_vectors(n)) {
@@ -1554,6 +1614,7 @@ struct ArnoldiScreen {
   float* rows;
   double scale;
   krylov::Sgemv gemv;
+  bool strips;
 };
 
 static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
@@ -1567,10 +1628,14 @@ static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
   float* u = A->rows + A->ld * n;
   float* v = u + n;
   for (int i = 0; i < n; ++i) u[i] = static_cast<float>(x[i]);
-  const int inc = 1;
-  const float one = 1.f, zero = 0.f;
-  const char trans = 'T';
-  A->gemv(&trans, &n, &n, &one, A->rows, &A->ld, u, &inc, &zero, v, &inc FCONE);
+  if (A->strips) {
+    arnoldi_rows::apply(n, A->rows, u, v);
+  } else {
+    const int inc = 1;
+    const float one = 1.f, zero = 0.f;
+    const char trans = 'T';
+    A->gemv(&trans, &n, &n, &one, A->rows, &A->ld, u, &inc, &zero, v, &inc FCONE);
+  }
   for (int i = 0; i < n; ++i) y[i] = A->scale * static_cast<double>(v[i]);
   return 0;
 }
@@ -1617,18 +1682,13 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       if (!gemv || n < 512 || n > 2048 || asInteger(max_subspace_) >= n - dcols ||
           !real_norm::finite_scale(REAL(A_), XLENGTH(A_), peak) ||
           peak < 1e-90 || peak > 1e90) return R_NilValue;
-      const int ld = krylov::packed_stride(n);
+      const bool strips = krylov::products() == krylov::Products::arm_openblas;
+      const int ld = strips ? n : krylov::packed_stride(n);
       const double scale = std::scalbn(1., std::ilogb(peak)), inv = 1 / scale;
       const double* src = REAL(A_);
       float* rows = reinterpret_cast<float*>(R_alloc((ld + 2) * n, sizeof(float)));
-      for (int i = 0; i < n; i += 32) {
-        const int end = std::min(i + 32, n);
-        for (int j = 0; j < n; ++j) {
-          for (int r = i; r < end; ++r)
-            rows[j + r * ld] = static_cast<float>(src[r + j * n] * inv);
-        }
-      }
-      ArnoldiScreen impl = {n, ld, rows, scale, gemv};
+      arnoldi_rows::pack(n, src, inv, rows, ld, strips);
+      ArnoldiScreen impl = {n, ld, rows, scale, gemv, strips};
       return native_krylov_schur_impl(
         &impl, arnoldi_screen_apply, n, REAL(start_), asInteger(k_),
         asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),

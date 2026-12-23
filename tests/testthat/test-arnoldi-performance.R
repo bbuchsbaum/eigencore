@@ -99,6 +99,39 @@ test_that("restarted complement solves preserve the projected matrix equation", 
   }
 })
 
+test_that("dense Arnoldi and its rounded screen cover every short row strip", {
+  skip_on_cran()
+  set.seed(10311)
+  for (n in 512:527) {
+    # A nonsymmetric rank-one update with extra weight on the final row.
+    # Evaluate its action independently of the packed matrix.
+    d <- seq(-1, 1, length.out = n)
+    u <- rnorm(n) / sqrt(n)
+    u[n] <- 1
+    w <- sin(seq_len(n)) / sqrt(n)
+    A <- tcrossprod(u, w)
+    diag(A) <- diag(A) + d
+    D <- qr.Q(qr(matrix(rnorm(2L * n), n)))
+    start <- rnorm(n)
+    scale <- 2^c(-170, 0, 175)[1L + n %% 3L]
+    for (kernel in c("dense", "dense_screen")) {
+      # A full-precision cycle changes layout after column 40. The
+      # optional rounded screen starts in its packed layout.
+      cycle <- .Call(eigencore:::eigencore_arnoldi_ks_deflated,
+                     list(kernel, scale * A), start, 4L, 47L, 2L, 1e-8, 1L, D)
+      if (kernel == "dense_screen" && is.null(cycle)) next
+      V <- cycle$V
+      X <- V[, seq_len(cycle$iterations), drop = FALSE]
+      AX <- d * X + u %*% crossprod(w, X)
+      projected <- AX - D %*% crossprod(D, AX)
+      error <- projected - V %*% (cycle$H / scale)
+      expect_lt(max(abs(crossprod(D, V))), 1e-11)
+      expect_lt(sqrt(sum(error^2) / sum(projected^2)),
+                if (kernel == "dense") 1e-11 else 1e-5)
+    }
+  }
+})
+
 test_that("long Arnoldi cycles preserve the factorization in both orientations", {
   old <- options(eigencore.threads = 1L)
   on.exit(options(old))
