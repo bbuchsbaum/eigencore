@@ -242,8 +242,13 @@ struct Search {
       if (!proj.update(kind, m, d.data(), e.data())) return false;
       stage.projected_eigensolve += native_timer_elapsed(projected);
       stage.projected_solve = stage.projected_eigensolve;
+      // Until the second Ritz value settles, the projected gap can look
+      // too large. Cap the residual for starting a costly factorization.
+      // The final checks still use the residual on the original matrix.
+      const double trial_threshold = std::min(.12 * proj.gap,
+          .002 * std::max(proj.gap, std::abs(proj.theta)));
       const bool ready = use_factor && !factors && !corrections && m >= 10 &&
-                         proj.estimate < .12 * proj.gap;
+                         proj.estimate < trial_threshold;
       const double goal = tol * std::max(1.4 * std::abs(proj.theta),
                                          .8 * (std::abs(proj.theta) + norm_a));
       const bool anchor =
@@ -257,7 +262,7 @@ struct Search {
       stage.ritz_vector_form += native_timer_elapsed(combination);
       if (accurate(x.data())) return confirm();
       if (stop) return false;
-      if (ready && residual < .12 * proj.gap &&
+      if (ready && residual < trial_threshold &&
           !separated_dense_edge(spread, kind, theta, residual, x.data(), n)) {
         if (refine(proj.gap)) return true;
         if (panels.data) return false;
