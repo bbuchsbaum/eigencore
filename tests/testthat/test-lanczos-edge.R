@@ -139,3 +139,28 @@ test_that("packed edge products respect scale, panel tails and the memory budget
     expect_equal(work(fit)$operator_columns, fit$matvecs)
   }
 })
+
+test_that("the dense two-column probe matches an independent operator including the tail", {
+  skip_on_cran()
+  n <- 2051L
+  d <- c(3, seq(-1, 1, length.out = n - 1L))
+  u <- c(0, sin(seq_len(n - 2L)) / sqrt(n), .25)
+  A <- tcrossprod(u)
+  diag(A) <- diag(A) + d
+  op <- linear_operator(c(n, n), structure = hermitian(),
+                        apply = function(X, alpha = 1, beta = 0, Y = NULL) {
+                          out <- alpha * (d * X + u %*% crossprod(u, X))
+                          if (is.null(Y)) out else out + beta * Y
+                        })
+  probe <- function(x) {
+    eigencore:::completeness_probe(x, 3, matrix(c(1, numeric(n - 1L)), n),
+                                   "largest", 1e-8, 2L, 6L)
+  }
+  dense <- probe(as_operator(A))
+  implicit <- probe(op)
+  expect_equal(dense$theta, implicit$theta, tolerance = 1e-10)
+  expect_equal(dense$columns, 12L)
+  expect_equal(dense$block_calls, 6L)
+  expect_false(dense$intruder)
+  expect_equal(abs(diag(crossprod(dense$Y, implicit$Y))), rep(1, 12L), tolerance = 1e-9)
+})

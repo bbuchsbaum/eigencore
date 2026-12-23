@@ -218,6 +218,43 @@ int small_symmetric_eigen(const double* H, int ldh, int m,
   return info;
 }
 
+// Two directions are common in the scalar completeness check. With
+// a large matrix the cost of packing A for such a thin GEMM dominates.
+// Update both columns together, streaming A once in its original order.
+// AX has already been zeroed by the caller.
+void probe_dense_pair(int n, const double* A, const double* X, double* AX) {
+  const double* x = X;
+  const double* y = X + n;
+  double* ax = AX;
+  double* ay = AX + n;
+  int j = 0;
+  for (; j <= n - 8; j += 8) {
+    const double* cols = A + static_cast<int64_t>(j) * n;
+    double a[8], b[8];
+    for (int t = 0; t < 8; ++t) {
+      a[t] = x[j + t];
+      b[t] = y[j + t];
+    }
+    for (int i = 0; i < n; ++i) {
+      double u = ax[i], v = ay[i];
+      for (int t = 0; t < 8; ++t) {
+        const double z = cols[i + static_cast<int64_t>(t) * n];
+        u += z * a[t];
+        v += z * b[t];
+      }
+      ax[i] = u;
+      ay[i] = v;
+    }
+  }
+  for (; j < n; ++j) {
+    const double* col = A + static_cast<int64_t>(j) * n;
+    for (int i = 0; i < n; ++i) {
+      ax[i] += col[i] * x[j];
+      ay[i] += col[i] * y[j];
+    }
+  }
+}
+
 SEXP completeness_probe_run(void* impl, EigencoreApplyFn apply, int n,
                             SEXP V_, SEXP params_) {
   if (!isReal(V_) || !isReal(params_) || LENGTH(params_) < 7) {
@@ -295,10 +332,15 @@ SEXP completeness_probe_run(void* impl, EigencoreApplyFn apply, int n,
     if (width <= 0) break;
 
     std::fill(AX.begin(), AX.end(), 0.0);
-    const int rc = apply(impl, EIGENCORE_TRANSPOSE_NONE, width, X.data(), n,
-                         1.0, 0.0, AX.data(), n, nullptr);
-    if (rc != 0) {
-      error("completeness probe: operator apply failed with status=%d", rc);
+    if (width == 2 && n >= 2048 && apply == eigencore_dense_apply) {
+      probe_dense_pair(n, static_cast<DenseColumnMajorOperator*>(impl)->values,
+                       X.data(), AX.data());
+    } else {
+      const int rc = apply(impl, EIGENCORE_TRANSPOSE_NONE, width, X.data(), n,
+                           1.0, 0.0, AX.data(), n, nullptr);
+      if (rc != 0) {
+        error("completeness probe: operator apply failed with status=%d", rc);
+      }
     }
     ++block_calls;
     columns += width;

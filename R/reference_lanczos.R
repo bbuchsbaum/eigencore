@@ -174,16 +174,18 @@ reference_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
 #' @keywords internal
 dense_lanczos_spread <- function(op, A) {
   if (nrow(A) < 512L || !isTRUE(dense_exact_symmetric_flag(op))) return(NULL)
-  frob <- two_norm_upper_bound(op)
-  if (!is.finite(frob) || frob <= .Machine$double.xmin / .Machine$double.eps) return(NULL)
-  center <- mean(diag(A))
-  # ||A - cI||_F^2 = ||A||_F^2 - n c^2, c = trace(A)/n. Evaluate in
-  # units of ||A||_F and allow for cancellation when A is nearly scalar.
-  n <- nrow(A)
-  variance <- 1 - n * (center / frob)^2
-  spread <- frob * sqrt(max(0, variance) + 64 * n * .Machine$double.eps)
-  if (!is.finite(spread)) return(NULL)
-  c(center, spread)
+  operator_memoised_value(op, "dense_lanczos_spread", {
+    frob <- two_norm_upper_bound(op)
+    if (!is.finite(frob) || frob <= .Machine$double.xmin / .Machine$double.eps) return(NULL)
+    center <- mean(diag(A))
+    # ||A - cI||_F^2 = ||A||_F^2 - n c^2, c = trace(A)/n. Evaluate in
+    # units of ||A||_F and allow for cancellation when A is nearly scalar.
+    n <- nrow(A)
+    variance <- 1 - n * (center / frob)^2
+    spread <- frob * sqrt(max(0, variance) + 64 * n * .Machine$double.eps)
+    if (!is.finite(spread)) return(NULL)
+    c(center, spread)
+  })
 }
 
 #' @keywords internal
@@ -459,16 +461,10 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
   stage_seconds <- iter$stage_seconds %||% numeric()
   restart_history <- iter$restart_history %||% NULL
   restart_history <- if (is.list(restart_history) && length(restart_history)) {
-    data.frame(
-      restart = as.integer(restart_history$restart),
-      m_active = as.integer(restart_history$m_active),
-      selected_count = as.integer(restart_history$selected_count),
-      locked_before = as.integer(restart_history$locked_before),
-      locked_after = as.integer(restart_history$locked_after),
-      nconv_wanted = as.integer(restart_history$nconv_wanted),
-      max_residual = as.numeric(restart_history$max_residual),
-      max_backward_error = as.numeric(restart_history$max_backward_error)
-    )
+    # The native packer supplies eight named, equally sized columns
+    # with six integer counts and two double diagnostics.
+    structure(restart_history, class = "data.frame",
+              row.names = .set_row_names(length(restart_history$restart)))
   } else {
     data.frame(
       restart = restarts_used,
