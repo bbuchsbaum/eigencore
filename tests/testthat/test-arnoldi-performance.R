@@ -1,3 +1,52 @@
+test_that("the real complement basis keeps the missing half of a conjugate pair", {
+  I <- diag(9)
+  B <- I[, 1:2]
+  z <- I[, 3] + 1i * I[, 4]
+  # Include a split pair, its redundant mate, two unrelated scales and
+  # a direction whose projection is too small relative to its input.
+  X <- cbind(z, Conj(z), I[, 5] * 2^600, I[, 6] * 2^-600,
+             I[, 1] + I[, 7] * 1e-12, I[, 2], 0)
+  basis <- eigencore:::nonsym_orthonormalize
+  Q <- basis(X, B)
+  expect_equal(ncol(Q), 4L)
+  expect_equal(crossprod(Q), diag(4), tolerance = 1e-13)
+  expect_equal(tcrossprod(Q), tcrossprod(I[, 3:6]), tolerance = 1e-13)
+  expect_equal(tcrossprod(basis(z)), tcrossprod(I[, 3:4]), tolerance = 1e-13)
+  expect_equal(dim(basis(B, B)), c(9L, 0L))
+  expect_error(basis(X, B[-1, ]), "basis inputs")
+})
+
+test_that("refined conjugate Ritz vectors realize both residual estimates", {
+  H <- rbind(c(1, -3, 1), c(3, 1, 2), c(0, 0, -2), c(.1, .2, .3))
+  cycle <- list(V = diag(4), H = H, iterations = 3L)
+  roots <- c(1 + 3i, 1 - 3i, -2, 1 - 3i)
+  fit <- eigencore:::native_arnoldi_refined_ritz_vectors(cycle, roots)
+  X <- fit$vectors
+  expect_equal(X[, 1], Conj(X[, 2]), tolerance = 1e-13)
+  expect_equal(colSums(Mod(X)^2), rep(1, 4), tolerance = 1e-13)
+  R <- H %*% X[1:3, ] - sweep(X, 2L, roots, "*")
+  expect_equal(sqrt(colSums(Mod(R)^2)), fit$refined_residual_estimates,
+               tolerance = 1e-12)
+  expect_equal(fit$refined_residual_estimates[2],
+               fit$refined_residual_estimates[4], tolerance = 1e-13)
+})
+
+test_that("native Arnoldi counts each unsuccessful short attempt once", {
+  set.seed(111)
+  A <- matrix(rnorm(80^2), 80)
+  for (retries in 0:2) {
+    fit <- eigencore:::native_arnoldi_general(
+      A, k = 3L, maxit = 6L, krylov_schur_maxit = 1L, max_restarts = retries
+    )
+    hist <- fit$restart$attempt_history
+    expect_s3_class(hist, "data.frame")
+    expect_equal(hist$attempt, seq_len(retries + 1L))
+    expect_equal(hist$matvecs, 6L * 2^(0:retries))
+    expect_equal(sum(hist$matvecs), fit$matvecs)
+    expect_false(any(hist$certificate_passed))
+  }
+})
+
 test_that("long Arnoldi cycles preserve the factorization in both orientations", {
   old <- options(eigencore.threads = 1L)
   on.exit(options(old))

@@ -98,6 +98,7 @@ extern "C" SEXP eigencore_arnoldi_csc_cycle(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_r_operator_cycle(SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_ritz(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_refined_ritz(SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_arnoldi_real_basis(SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_arnoldi_ks_r_operator(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
@@ -255,6 +256,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_arnoldi_r_operator_cycle", (DL_FUNC) &eigencore_arnoldi_r_operator_cycle, 4},
   {"eigencore_arnoldi_ritz", (DL_FUNC) &eigencore_arnoldi_ritz, 3},
   {"eigencore_arnoldi_refined_ritz", (DL_FUNC) &eigencore_arnoldi_refined_ritz, 4},
+  {"eigencore_arnoldi_real_basis", (DL_FUNC) &eigencore_arnoldi_real_basis, 2},
   {"eigencore_arnoldi_ks_dense", (DL_FUNC) &eigencore_arnoldi_ks_dense, 8},
   {"eigencore_arnoldi_ks_csc", (DL_FUNC) &eigencore_arnoldi_ks_csc, 12},
   {"eigencore_arnoldi_ks_r_operator", (DL_FUNC) &eigencore_arnoldi_ks_r_operator, 9},

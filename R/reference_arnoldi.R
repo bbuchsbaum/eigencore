@@ -697,7 +697,9 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
                                 target_values = target_values)
     ritz_seconds <- work_clock() - ritz_start
     total_ritz_extraction_seconds <- total_ritz_extraction_seconds + ritz_seconds
-    history[[attempt]] <- data.frame(
+    # All fields are scalars. Construct the row once and skip rbind for
+    # the common case of a single certified attempt.
+    history[[attempt]] <- structure(list(
       attempt = attempt,
       extraction = ritz$extraction,
       max_subspace = m,
@@ -719,9 +721,8 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
         min(ritz$refined_residual_estimates)
       } else {
         NA_real_
-      },
-      stringsAsFactors = FALSE
-    )
+      }
+    ), class = "data.frame", row.names = 1L)
     score <- reference_arnoldi_score(ritz$certificate)
     if (is.null(best_score) || reference_arnoldi_score_better(score, best_score)) {
       best <- ritz
@@ -744,8 +745,8 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
     m <- min(n, max(m + k, 2L * m))
   }
 
-  kept_history <- history[seq_along(Filter(Negate(is.null), history))]
-  attempt_history <- do.call(rbind, kept_history)
+  attempt_history <- if (attempt == 1L) history[[1L]] else
+    do.call(rbind, history[seq_len(attempt)])
   list(
     values = best$values,
     vectors = if (isTRUE(vectors)) best$vectors else NULL,
@@ -1038,6 +1039,7 @@ native_arnoldi_ritz <- function(op, cycle, k, target, tol,
       vectors_override = refined$vectors,
       extraction = "refined_ritz",
       refined_residual_estimates = refined$refined_residual_estimates,
+      normalized = TRUE,
       value_scale = value_scale
     ))
   }
@@ -1102,14 +1104,16 @@ arnoldi_ritz_from_eigen <- function(op, eigenvalues, eigenvectors, V, m, k, targ
                                     vectors_override = NULL,
                                     extraction = "projected_ritz",
                                     refined_residual_estimates = NULL,
-                                    value_scale = NULL) {
+                                    value_scale = NULL, normalized = FALSE) {
   eig <- list(values = eigenvalues, vectors = eigenvectors)
   idx <- order_indices(eig$values, target)
   idx <- idx[seq_len(min(k, length(idx)))]
   values <- eig$values[idx]
   if (!is.null(vectors_override)) {
     # vectors_override columns follow `eigenvalues`, so reorder them together.
-    vectors <- vectors_override[, idx, drop = FALSE]
+    vectors <- if (identical(idx, seq_len(ncol(vectors_override)))) {
+      vectors_override
+    } else vectors_override[, idx, drop = FALSE]
     if (length(refined_residual_estimates) == length(eigenvalues)) {
       refined_residual_estimates <- refined_residual_estimates[idx]
     }
@@ -1119,8 +1123,10 @@ arnoldi_ritz_from_eigen <- function(op, eigenvalues, eigenvectors, V, m, k, targ
     vectors <- V[, seq_len(m), drop = FALSE] %*%
       eig$vectors[, idx, drop = FALSE]
   }
-  norms <- sqrt(colSums(Mod(vectors)^2))
-  vectors <- sweep(vectors, 2L, pmax(norms, .Machine$double.eps), `/`)
+  if (!normalized) {
+    norms <- sqrt(colSums(Mod(vectors)^2))
+    vectors <- sweep(vectors, 2L, pmax(norms, .Machine$double.eps), `/`)
+  }
 
   if (length(values) &&
       all(arnoldi_real_values(values, value_scale %||% 0))) {

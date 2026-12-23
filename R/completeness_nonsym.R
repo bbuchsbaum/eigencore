@@ -241,32 +241,8 @@ nonsym_completeness_margin <- function(values, theta, tol, coupling,
 #' @keywords internal
 nonsym_orthonormalize <- function(X, B = NULL) {
   X <- as.matrix(X)
-  storage.mode(X) <- "double"
-  x0 <- sqrt(colSums(X * X))
-  if (!is.null(B) && ncol(B)) {
-    for (pass in 1:2) {
-      X <- X - B %*% crossprod(B, X)
-    }
-  }
-  kept <- 0L
-  for (j in seq_len(ncol(X))) {
-    if (!is.finite(x0[[j]]) || x0[[j]] == 0) {
-      next
-    }
-    x <- X[, j]
-    if (kept) {
-      P <- X[, seq_len(kept), drop = FALSE]
-      for (pass in 1:2) {
-        x <- x - drop(P %*% crossprod(P, x))
-      }
-    }
-    nx <- sqrt(sum(x * x))
-    if (is.finite(nx) && nx > 1e-10 * x0[[j]]) {
-      kept <- kept + 1L
-      X[, kept] <- x / nx
-    }
-  }
-  X[, seq_len(kept), drop = FALSE]
+  if (!is.double(X) && !is.complex(X)) storage.mode(X) <- "double"
+  .Call(eigencore_arnoldi_real_basis, X, B)
 }
 
 # Expected real dimension of span(Re X, Im X): one per real value, two per
@@ -308,10 +284,8 @@ nonsym_apply <- function(op, X) {
 # whose Rayleigh quotient reproduces the returned values.
 #' @keywords internal
 nonsym_returned_basis <- function(op, values, vectors, tol) {
-  X <- as.matrix(vectors)
-  Xr <- if (is.complex(X)) cbind(Re(X), Im(X)) else X
   scale <- max(c(Mod(values), 0), na.rm = TRUE)
-  Q <- nonsym_orthonormalize(Xr)
+  Q <- nonsym_orthonormalize(vectors)
   expected <- nonsym_expected_dimension(values, scale)
   out <- list(Q = Q, ok = FALSE, columns = 0L, reason = NULL)
   if (ncol(Q) != expected) {

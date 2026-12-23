@@ -186,6 +186,58 @@ static void arnoldi_deflate(int n, int dcols, const double* D, double* w,
   }
 }
 
+// The complement check needs a basis of [Re X, Im X], including the
+// missing half of a split conjugate pair. Match its two projections
+// against B and its two against the growing basis, without copying the
+// accepted prefix for every column. Test rank against the input norm.
+extern "C" SEXP eigencore_arnoldi_real_basis(SEXP X_, SEXP B_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isMatrix(X_) || (!isReal(X_) && !isComplex(X_)) ||
+      (B_ != R_NilValue && (!isMatrix(B_) || !isReal(B_) ||
+                            nrows(B_) != nrows(X_)))) {
+    error("invalid Arnoldi basis inputs");
+  }
+  const int n = nrows(X_), cols = ncols(X_);
+  const int b = B_ == R_NilValue ? 0 : ncols(B_);
+  const int64_t width = static_cast<int64_t>(cols) * (isComplex(X_) ? 2 : 1);
+  if (n < 1 || width > INT_MAX || !eigencore_int_indexable(n * width) ||
+      !eigencore_int_indexable(static_cast<int64_t>(n) * b)) {
+    error("invalid Arnoldi basis dimensions");
+  }
+  const int cap = std::min(n, static_cast<int>(width));
+  std::vector<double> Q(static_cast<size_t>(n) * cap);
+  std::vector<double> coeff(std::max(cap, b));
+  const double* B = b ? REAL(B_) : nullptr;
+  int kept = 0;
+  for (int j = 0; j < width && kept < cap; ++j) {
+    if ((j & 31) == 0) eigencore_check_interrupt();
+    double* x = Q.data() + static_cast<int64_t>(n) * kept;
+    if (isComplex(X_)) {
+      const Rcomplex* z = COMPLEX(X_) + static_cast<int64_t>(n) * (j % cols);
+      if (j < cols) {
+        for (int i = 0; i < n; ++i) x[i] = z[i].r;
+      } else {
+        for (int i = 0; i < n; ++i) x[i] = z[i].i;
+      }
+    } else {
+      std::copy_n(REAL(X_) + static_cast<int64_t>(n) * j, n, x);
+    }
+    const double before = real_norm::vector(n, x);
+    if (!std::isfinite(before) || before == 0.0) continue;
+    arnoldi_deflate(n, b, B, x, coeff.data());
+    arnoldi_deflate(n, kept, Q.data(), x, coeff.data());
+    const double after = real_norm::vector(n, x);
+    if (!std::isfinite(after) || after <= 1e-10 * before) continue;
+    for (int i = 0; i < n; ++i) x[i] /= after;
+    ++kept;
+  }
+  SEXP out = PROTECT(allocMatrix(REALSXP, n, kept));
+  if (kept) std::copy_n(Q.data(), static_cast<size_t>(n) * kept, REAL(out));
+  UNPROTECT(1);
+  return out;
+  EIGENCORE_ENTRY_END
+}
+
 static double arnoldi_normalize_start(int n, const double* start, double* v) {
   const double start_norm = arnoldi_norm2(n, start);
   if (!std::isfinite(start_norm) || !(start_norm > 0.0)) {
@@ -1019,6 +1071,15 @@ extern "C" SEXP eigencore_arnoldi_refined_ritz(SEXP V_, SEXP H_,
   const int inc_one = 1;
 
   for (int col = 0; col < k; ++col) {
+    // H and V are real. Conjugating the minimizing singular vector
+    // solves the conjugate least-squares problem with the same residual.
+    if (col && values[col].i != 0.0 && values[col].r == values[col - 1].r &&
+        values[col].i == -values[col - 1].i) {
+      Rcomplex* v = vectors + static_cast<int64_t>(col) * n;
+      for (int i = 0; i < n; ++i) v[i] = complex_conj(v[i - n]);
+      residuals[col] = residuals[col - 1];
+      continue;
+    }
     for (int j = 0; j < m; ++j) {
       for (int i = 0; i < rows; ++i) {
         Rcomplex entry;
