@@ -1107,16 +1107,31 @@ static bool dense_finite_exact(const double* A, int64_t n) {
   return true;
 }
 
-// Inspect a double matrix, returning c(all_finite, is_symmetric,
-// exactly_symmetric), with the same semantics as eigencore_dense_is_symmetric
-// for is_symmetric: square, every entry finite, and
-// max |a_ij - a_ji| <= tol * max |a_ij| (relative to the largest entry, no
-// floor at 1); exactly_symmetric means maxdiff == 0 as well (P25: reported
-// from the same pass so the dense Lanczos kernel need not rescan the matrix
-// before choosing a symmetric product). The relative-tolerance path reads
-// the pairs (a_ij, a_ji) in cache-sized tiles.
-// Non-finite entries are detected via x * 0 (NaN unless x is finite)
-// accumulated into one sum, which keeps the inner loop branch-free.
+// Find the global scale before testing a relative symmetry tolerance.
+// A single differing pair can disprove symmetry, but even then a late
+// NA/Inf (or an entry setting the scale) must not escape inspection.
+static bool dense_finite_scale(const double* A, R_xlen_t len, double& scale) {
+  double peak[8] = {};
+  int bad = 0;
+  R_xlen_t i = 0;
+  for (; i <= len - 8; i += 8) {
+    for (int j = 0; j < 8; ++j) {
+      const double x = std::abs(A[i + j]);
+      bad |= !std::isfinite(x);
+      peak[j] = x > peak[j] ? x : peak[j];
+    }
+  }
+  for (; i < len; ++i) {
+    const double x = std::abs(A[i]);
+    if (!std::isfinite(x)) return false;
+    if (x > peak[0]) peak[0] = x;
+  }
+  for (double x : peak) if (x > scale) scale = x;
+  return !bad;
+}
+
+// Return c(all_finite, is_symmetric, exactly_symmetric). Relative
+// symmetry uses tol * max(abs(A)) without an absolute floor at 1.
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
   EIGENCORE_ENTRY_BEGIN
   if (!isReal(A_)) {
@@ -1133,51 +1148,31 @@ extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
     n = INTEGER(dimA)[0];
     square = (n == INTEGER(dimA)[1]);
   }
-  double nonfinite = 0.0;
+  bool finite = true;
   bool symmetric = false;
   bool exact = false;
   if (square && n >= 256 && dense_finite_exact(A, n)) {
     symmetric = exact = true;
-  } else if (!square) {
-    for (R_xlen_t i = 0; i < len; ++i) {
-      nonfinite += A[i] * 0.0;
-    }
   } else {
-    const int64_t B = 64;
     double scale = 0.0;
-    double maxdiff = 0.0;
-    for (int64_t jb = 0; jb < n; jb += B) {
-      const int64_t jend = (jb + B < n) ? jb + B : n;
-      for (int64_t ib = 0; ib <= jb; ib += B) {
-        const int64_t iend = (ib + B < n) ? ib + B : n;
-        for (int64_t j = jb; j < jend; ++j) {
-          const int64_t ilim = (ib == jb) ? j : iend;
-          const double* colj = A + j * n;
-          for (int64_t i = ib; i < ilim; ++i) {
-            const double a = colj[i];
-            const double b = A[j + i * n];
-            nonfinite += a * 0.0 + b * 0.0;
-            const double fa = fabs(a);
-            const double fb = fabs(b);
-            const double d = fabs(a - b);
-            scale = fa > scale ? fa : scale;
-            scale = fb > scale ? fb : scale;
-            maxdiff = d > maxdiff ? d : maxdiff;
-          }
-          if (ib == jb) {
-            const double djj = colj[j];
-            nonfinite += djj * 0.0;
-            const double fd = fabs(djj);
-            scale = fd > scale ? fd : scale;
+    finite = dense_finite_scale(A, len, scale);
+    if (square && finite) {
+      symmetric = exact = true;
+      const double threshold = tol * scale;
+      for (int64_t j = 1; j < n && symmetric; ++j) {
+        for (int64_t i = 0; i < j; ++i) {
+          const double diff = std::abs(A[i + j * n] - A[j + i * n]);
+          if (diff != 0.0) exact = false;
+          if (diff > threshold) {
+            symmetric = false;
+            break;
           }
         }
       }
     }
-    symmetric = !ISNAN(nonfinite) && maxdiff <= tol * scale;
-    exact = !ISNAN(nonfinite) && maxdiff == 0.0;
   }
   SEXP out = PROTECT(allocVector(LGLSXP, 3));
-  LOGICAL(out)[0] = ISNAN(nonfinite) ? FALSE : TRUE;
+  LOGICAL(out)[0] = finite ? TRUE : FALSE;
   LOGICAL(out)[1] = symmetric ? TRUE : FALSE;
   LOGICAL(out)[2] = exact ? TRUE : FALSE;
   UNPROTECT(1);

@@ -793,7 +793,7 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
 #' @keywords internal
 native_krylov_schur_status <- function() {
   paste(
-    "native real Krylov-Schur restart (dgees + dtrsen reordering, CGS2",
+    "native real Krylov-Schur restart (implicit QR or dgees, dtrsen reordering, CGS2",
     "orthogonalization, conjugate pairs kept together, adaptive subspace",
     "growth on stalled convergence)"
   )

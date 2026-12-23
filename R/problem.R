@@ -489,6 +489,18 @@ plan_solver.eigencore_eigen_problem <- function(
       fallback <- shift_invert_sparse_label(generalized = TRUE)
     }
   }
+  # Dense matrix products dominate the restart cost at moderate sizes.
+  # Retain more directions on the first search without increasing the
+  # original adaptive cap. Explicit subspaces and budgets are unchanged.
+  if (is_dense_source && identical(chosen, native_refined_arnoldi_label()) &&
+      is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method$max_subspace) && is.null(problem$transform) &&
+      problem$A$dim[1L] >= 512L && k >= 4L &&
+      problem$target$kind %in% c("largest_magnitude", "largest_real", "smallest_real") &&
+      !is.null(controls$max_subspace_limit)) {
+    controls$max_subspace <- min(controls$max_subspace_limit,
+                                 max(32L, controls$max_subspace))
+  }
   if (identical(chosen, native_refined_arnoldi_label()) &&
       sparse_general_candidate(problem, k, method, execution)) {
     pairs <- plan_sparse_triangular(problem, k, execution, ...)

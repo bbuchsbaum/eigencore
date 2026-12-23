@@ -1,3 +1,32 @@
+test_that("a late dense entry can set the scale or invalidate the whole input", {
+  inspect <- eigencore:::dense_finite_symmetric
+  for (n in c(7L, 257L, 512L)) {
+    A <- matrix(0, n, n)
+    A[2, 1] <- 2^-400
+    expect_identical(inspect(A), c(TRUE, FALSE, FALSE))
+    A[n, n] <- 2^-374
+    expect_identical(inspect(A), c(TRUE, TRUE, FALSE))
+    expect_identical(inspect(A, tol = 2^-27), c(TRUE, FALSE, FALSE))
+    for (x in c(NA_real_, NaN, Inf, -Inf)) {
+      A[n, n] <- x
+      expect_identical(inspect(A), rep(FALSE, 3L))
+    }
+  }
+})
+
+test_that("the wider dense search is confined to unbounded automatic plans", {
+  A <- diag(513L)
+  A[1, 2] <- .1
+  P <- eigen_problem(A, target = largest_real())
+  planned <- plan_solver(P, k = 6L)$controls
+  expect_identical(planned$max_subspace, 32L)
+  expect_identical(planned$max_subspace_limit, 80L)
+  expect_identical(plan_solver(P, k = 6L, maxit = 1L)$controls$max_subspace, 20L)
+  fixed <- plan_solver(P, k = 6L, method = auto(max_subspace = 22L))$controls
+  expect_identical(fixed$max_subspace, 22L)
+  expect_null(fixed$max_subspace_limit)
+})
+
 test_that("the real complement basis keeps the missing half of a conjugate pair", {
   I <- diag(9)
   B <- I[, 1:2]
