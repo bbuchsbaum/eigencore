@@ -1,5 +1,74 @@
 # eigencore benchmark results
 
+## 2.0.0 leading eigenpairs, 23 December 2026
+
+On the 24 matrices where the integration candidate had struggled,
+eigencore went from **4 wins to 15** against the fastest accurate
+alternative. On two new draws it won **14 of 24**. The new solver
+(`5453cd4`) was faster than the draft (`55d02a0`) on all 24 matrices
+in each comparison. It cut elapsed time by about 40% on both sets.
+
+| Problem | Original wins | [Same matrices](eigen-2.0.0-replay.csv) | [New matrices](eigen-2.0.0-leading.csv) | New vs draft | New vs upstream |
+|---|---:|---:|---:|---:|---:|
+| Triangular blocks | 2/4 | 3/4 · 1.35× | 3/4 · 1.38× | 1.54× | 119.89× |
+| Other nonsymmetric | 1/8 | 5/8 · 1.02× | 5/8 · 1.05× | 1.72× | 2.65× |
+| Dense symmetric, one vector | 1/12 | 7/12 · 1.15× | 6/12 · 1.03× | 1.65× | 4.33× |
+| **Three groups** | **4/24** | **15/24 · 1.13×** | **14/24 · 1.09×** | **1.65×** | **6.39×** |
+| Sparse symmetric, 20–60 vectors | 12/12 | 12/12 · 1.41× | 12/12 · 1.50× | 1.02× | 1.95× |
+
+Wins compare eigencore with the fastest qualifying setting of RSpectra
+or, for symmetric problems, PRIMME. Ratios are geometric means of
+competitor median time divided by eigencore median time, with equal
+weight per matrix. Above 1 favors eigencore. The final two columns
+compare package revisions on the new draws. Upstream is `8847ab2`.
+
+![Eigencore leads on real-part targets, larger covariance matrices and all higher ranks. Sparse largest-magnitude and decaying-spectrum problems favor the alternatives on both draws.](eigen-2.0.0-leading.png)
+
+**The target matters.** Eigencore led on all four real-part requests and
+only one of the four general largest-magnitude requests. For one symmetric
+vector, it won both draws at 1,939 and 3,271 rows on covariance matrices
+and both smallest-value requests. It lost both draws for small covariance
+matrices, indefinite largest-magnitude problems and decaying spectra.
+[Separate checks](eigen-2.0.0-checks.csv) found three wins on larger
+dense cases (4,096–6,144 rows), five of six with both left and right
+vectors, and only one of five on examples from the Matrix package.
+
+**Sensitivity.** On the new draws, 12 of the 14 wins survived omitting
+any one round and reselecting the fastest setting. The first dense
+nonsymmetric largest-magnitude case and the first 1,939-row covariance
+case could change hands. CPU time gave 13 wins. Against default RSpectra,
+eigencore won 16 of 22 eligible comparisons (1.41×). On draw 23 that
+default missed the requested set in all seven rounds on the sparse
+smallest-real-part and dense largest-magnitude problems. Other settings
+qualified on both. Neither exclusion counted as a win.
+
+**The BLAS matters.** These results use Accelerate on an Apple M3 Max.
+With [OpenBLAS on the same inputs](eigen-2.0.0-blas.csv), eigencore beat
+the draft in all 24 comparisons (1.36×) but led external alternatives
+in only nine (0.68×). It won all four triangular cases, five of eight
+general problems and none of the 12 dense problems (0.41×). In separate
+profiles, the Cholesky factorization used to verify the target consumed
+about three quarters of solve time on the 1,939-row covariance and both
+indefinite problems. Higher ranks won 10 of 12 comparisons (1.13×).
+
+**How to check the result.** The [reproduction commands](../docs/plans/2.0.0-integration.md#repeat-the-leading-eigenpair-comparison)
+use six alternating rounds per pair of builds and seven rotating rounds
+against external solvers. All settings must meet the residual and
+requested-set checks in every round. All 684 timed candidate results
+in each main comparison passed and carried a certificate. The tests
+distinguish an independent probe from a proof by inertia. A direct
+Accelerate factorization that used extra cores despite a one-thread
+setting was removed before measurement. The retained R LAPACK path
+measured 0.99 and 1.00 CPU seconds per elapsed second in two checks.
+
+The local archive `benchmarks/results/2.0.0-leading-5453cd4/` contains
+the source tarball, inputs, trials, numerical checks, CPU controls,
+Git bundle and `verify.py`. Use `shasum -a 256 -c SHA256SUMS` there
+before running the verifier. Draws 14 and 15 replay the original input
+bytes. The intermediate build `466bdb8` won 9 of 24 on development
+draws 21 and 22, archived separately. Draws 23 and 24 were generated
+after fixing the solver and schedule.
+
 ## 2.0.0 integration candidate, 22 December 2026
 
 **Higher-rank sparse symmetric problems showed the clearest advantage.**
