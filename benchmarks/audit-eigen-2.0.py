@@ -18,7 +18,7 @@ APPS = ("county_walk", "KNexPCA", "KNex", "USCounties", "wrld_1deg")
 BIG_GENERAL = ("sparse8192", "sparse16384", "sparse32768")
 TRANSITION = tuple(f"rank{k}{target}" for target in ("LA", "SA", "LM") for k in (6, 8, 10, 12))
 # Each entry fixes the saved sample, number of timed rounds and case order.
-PANELS = {
+ORIGINAL = {
     "main9": (9, 6, FOCUS),
     "focus9": (9, 7, FOCUS),
     "focus10": (10, 7, FOCUS),
@@ -42,6 +42,16 @@ PANELS = {
 }
 
 
+def comparison_panels(draws):
+    return {f"{prefix}{sample}": (sample, reps, FOCUS)
+            for sample in draws for prefix, reps in (("main", 6), ("prior", 6), ("focus", 7))}
+
+
+LEADING = comparison_panels((21, 22))
+REPLAY = comparison_panels((14, 15))
+PANELS = {**ORIGINAL, **REPLAY, **LEADING}
+
+
 @lru_cache(maxsize=None)
 def fingerprint(path):
     # Match R's tools::md5sum on the bytes saved before either build ran.
@@ -53,7 +63,7 @@ def fingerprint(path):
 
 
 def schedule(panel, case, extended):
-    if panel.startswith("main"):
+    if panel.startswith(("main", "prior")):
         return ["upstream", "eigencore"]
     if panel == "window":
         return ["eigencore", "RSpectra.plus4", "RSpectra.plus8", "RSpectra.plus12"]
@@ -75,9 +85,15 @@ def schedule(panel, case, extended):
     return methods
 
 
-def check_schedule(panel, rows, inputs, builds, versions, identities):
+def check_build(builds, key, binary, label):
+    require(binary and len(binary) == 32 and all(c in "0123456789abcdef" for c in binary)
+            and builds.setdefault(key, binary) == binary, f"Wrong build for {label}")
+    require(len(set(builds.values())) == len(builds), "Two builds use the same binary")
+
+
+def check_schedule(panel, rows, inputs, builds, versions, identities, three_builds=False):
     sample, reps, cases = PANELS[panel]
-    paired = panel.startswith("main")
+    paired = panel.startswith(("main", "prior"))
     extended = not paired and panel not in ("openblas", "reference", "stress")
     settings = "window" if panel == "window" else "extended" if extended else "standard"
     sides = "both" if panel.endswith("both") else "right"
@@ -103,12 +119,18 @@ def check_schedule(panel, rows, inputs, builds, versions, identities):
                 require(float(r["requested_tol"]) ==
                         (1e-10 if name.startswith("RSpectra.tight") else 1e-8),
                         f"Wrong tolerance for {label}")
-                package = name.split(".")[0]
+                previous = panel.startswith("prior") and name == "upstream"
+                package = "previous" if previous else name.split(".")[0]
                 require(versions.setdefault(package, r["version"]) == r["version"],
                         f"Mixed package versions for {label}")
                 if paired:
-                    require(builds.setdefault(name, r["binary"]) == r["binary"] and
-                            (r["first"] == "TRUE") == (i == 0), f"Wrong build or order for {label}")
+                    check_build(builds, package, r["binary"], label)
+                    require(r["first"] == ("TRUE" if i == 0 else "FALSE"), f"Wrong order for {label}")
+                elif three_builds:
+                    check_build(builds, "eigencore", r.get("candidate_binary"), label)
+                if three_builds:
+                    require(int(r["matrix_seed"]) == 3718219 + 10000019 * sample + 71 * pos,
+                            f"Wrong matrix seed for {label}")
                 if profile != "tuning":
                     require(r["input_md5"] == expected_hash, f"Wrong file for {label}")
                 problem = tuple(r[k] for k in ("matrix_seed", "n", "k", "target", "general",
@@ -118,10 +140,10 @@ def check_schedule(panel, rows, inputs, builds, versions, identities):
     require(cursor == len(rows), f"Extra solves in {panel}")
 
 
-def verify_panel(panel, root, inputs, builds, versions, identities):
+def verify_panel(panel, root, inputs, builds, versions, identities, three_builds=False):
     with (root / f"{panel}.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
-        check_schedule(panel, rows, inputs, builds, versions, identities)
+        check_schedule(panel, rows, inputs, builds, versions, identities, three_builds)
         first = {r["case"]: r for r in rows}
         for metric in ("elapsed_ms", "cpu_ms"):
             stream.seek(0)
@@ -139,6 +161,13 @@ def verify_panel(panel, root, inputs, builds, versions, identities):
                     if ((x["comparison"] == "best_PRIMME" and r["general"] == "TRUE") or
                             (panel == "window" and x["comparison"] == "RSpectra")):
                         continue
+                    if panel.startswith("prior"):
+                        # The paired driver calls either baseline 'upstream' in the raw file.
+                        x["comparison"] = "previous"
+                        if x["competitor"]:
+                            x["competitor"] = "previous"
+                        if x["disqualified"]:
+                            x["disqualified"] = x["disqualified"].replace("upstream", "previous")
                     yield dict(panel=panel, n=r["n"], k=r["k"], target=r["target"], **x)
     print(f"{panel}: {len(rows)} timed solves checked")
 
@@ -151,15 +180,27 @@ def main():
     parser.add_argument("--large", action="store_true", help="Require the supplementary size study")
     parser.add_argument("--confirmation", action="store_true",
                         help="Use fresh draws 14 and 15 and require the rank 6-12 study")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--leading", action="store_true",
+                       help="Check the three builds and competitors on fresh draws 21 and 22")
+    group.add_argument("--replay", action="store_true",
+                       help="Check the same comparison on development draws 14 and 15")
     args = parser.parse_args()
     builds, versions, identities = {}, {}, {}
-    panels = [p for p, (sample, _, _) in PANELS.items()
-              if (sample != 11 or args.large)
-              and (sample not in (14, 15, 18) or args.confirmation)
-              and (p not in ("main9", "focus9", "main10", "focus10") or not args.confirmation)]
+    three_builds = args.leading or args.replay
+    if three_builds:
+        if args.large or args.confirmation:
+            parser.error("Use --leading or --replay independently of the integration study")
+        panels = LEADING if args.leading else REPLAY
+    else:
+        panels = [p for p in ORIGINAL
+                  if (PANELS[p][0] != 11 or args.large)
+                  and (PANELS[p][0] not in (14, 15, 18) or args.confirmation)
+                  and (p not in ("main9", "focus9", "main10", "focus10") or not args.confirmation)]
     rows = [row for panel in panels for row in verify_panel(
-        panel, args.results, args.inputs, builds, versions, identities)]
-    require(len(set(builds.values())) == 2, "Both builds use the same binary")
+        panel, args.results, args.inputs, builds, versions, identities, three_builds)]
+    expected = {"eigencore", "upstream"} | ({"previous"} if three_builds else set())
+    require(set(builds) == expected, "Missing paired build")
     print("Packages", versions)
     print("Paired binaries", builds)
     if args.out:

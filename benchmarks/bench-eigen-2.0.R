@@ -26,8 +26,8 @@ only <- strsplit(arg("cases", ""), ",", fixed = TRUE)[[1L]]
 sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
-# Samples 12, 13, 16 and 17 were used for exploratory sparse measurements.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L))))
+# Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:22))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -139,9 +139,8 @@ if (profile == "focus") {
       x
     })
   }
-  # Freeze new dimensions and independent draws for the final archive.
-  # Samples 7 and 8 were already measured on the preliminary build.
-  if (sample_id %in% c(9:10, 14:15)) {
+  # Keep dimensions fixed when drawing fresh matrices for the same task.
+  if (sample_id %in% c(9:10, 14:15, 21:22)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
@@ -671,6 +670,8 @@ case_file <- function(id) {
 }
 
 run_suite <- function() {
+  candidate <- unname(tools::md5sum(getLoadedDLLs()[["eigencore"]][["path"]]))
+  stopifnot(!is.na(candidate))
   for (id in names(cases)) {
     if (length(only) && !id %in% only) next
     # Form the inputs once across BLAS implementations. In particular,
@@ -732,6 +733,7 @@ run_suite <- function() {
         r <- measure(z, engine, z$seed + 10000L + i, i)
         if (i == 0L) next
         r$planned_methods <- paste(methods, collapse = "|")
+        r$candidate_binary <- candidate
         if (nzchar(load_inputs)) r$input_md5 <- z$input_md5
         cat(sprintf("  %s %d %s %.2f ms valid=%s err=%.2g residual=%.2g %s\n",
                     id, i, engine, r$elapsed_ms, r$valid, r$set_error,

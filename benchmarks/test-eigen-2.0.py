@@ -8,6 +8,7 @@ import unittest
 
 
 summary = runpy.run_path(str(Path(__file__).with_name("summarize-eigen-2.0.py")))
+audit = runpy.run_path(str(Path(__file__).with_name("audit-eigen-2.0.py")))
 
 
 def matched_rows():
@@ -68,6 +69,31 @@ class BuildComparison(unittest.TestCase):
                            ("orthogonality", 1), ("solve_seed", 0), ("elapsed_ms", "NaN")):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 score([dict(self.rows[0], **{key: value})] + self.rows[1:])
+
+
+class ThreeBuildComparison(unittest.TestCase):
+    def test_same_schedule_on_unseen_matrices(self):
+        self.assertFalse(set(audit["LEADING"]) & set(audit["ORIGINAL"]))
+        self.assertEqual(len(audit["LEADING"]), 6)
+        for new, old in zip(audit["LEADING"], audit["REPLAY"]):
+            sample, reps, cases = audit["PANELS"][new]
+            self.assertIn(sample, (21, 22))
+            self.assertEqual((reps, cases), audit["PANELS"][old][1:])
+            if new.startswith("prior"):
+                self.assertEqual(audit["schedule"](new, "directed4", False),
+                                 ["upstream", "eigencore"])
+
+    def test_compare_distinct_binaries_even_at_equal_versions(self):
+        check = audit["check_build"]
+        builds = {}
+        for name, digest in zip(("upstream", "previous", "eigencore"), "abc"):
+            check(builds, name, digest * 32, "paired")
+        check(builds, "eigencore", "c" * 32, "external")
+        for bad in (None, "", "a" * 32, "d" * 32):
+            with self.subTest(binary=bad), self.assertRaisesRegex(ValueError, "Wrong build"):
+                check(builds, "eigencore", bad, "external")
+        with self.assertRaisesRegex(ValueError, "same binary"):
+            check({"upstream": "a" * 32}, "previous", "a" * 32, "paired")
 
 
 if __name__ == "__main__":
