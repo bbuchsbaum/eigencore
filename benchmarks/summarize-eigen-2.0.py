@@ -86,7 +86,11 @@ def read_panel(stream, metric, expected_cases):
     return data, reps
 
 
-def compare(data, reps):
+def omitted_median(trials, skip):
+    return median(time for i, time in trials.items() if i != skip)
+
+
+def compare(data, reps, sensitivity=False):
     # A method must pass *all* rounds on this case. Include a blank comparison
     # when no competitor in the requested group qualified.
     results = []
@@ -111,12 +115,23 @@ def compare(data, reps):
                 x, y = methods["eigencore"], methods[best]
                 wins = sum(x[i] < y[i] for i in x)
                 if reps >= 3:
-                    stable = all(median(x[j] for j in x if j != i) <
-                                 median(y[j] for j in y if j != i) for i in x)
-            results.append(dict(case=case, comparison=group, competitor=best,
-                                eigencore_ms=ec, competitor_ms=other, speedup=score,
-                                faster_rounds=wins, reps=reps, faster_omitting_any_round=stable,
-                                disqualified=rejected))
+                    stable = all(omitted_median(x, i) < omitted_median(y, i) for i in x)
+            row = dict(case=case, comparison=group, competitor=best,
+                       eigencore_ms=ec, competitor_ms=other, speedup=score,
+                       faster_rounds=wins, reps=reps, faster_omitting_any_round=stable,
+                       disqualified=rejected)
+            if sensitivity:
+                # Reselect the fastest eligible method after each omission.
+                # A failed accuracy check excludes a method even if we omit that round.
+                ratios = []
+                if score is not None and reps >= 3:
+                    eligible = [m for m in names if m in times]
+                    for skip in x:
+                        fastest = min(omitted_median(methods[m], skip) for m in eligible)
+                        ratios.append(fastest / omitted_median(x, skip))
+                row.update(min_omitting_round=min(ratios, default=None),
+                           max_omitting_round=max(ratios, default=None))
+            results.append(row)
     return results
 
 

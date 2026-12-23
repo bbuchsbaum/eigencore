@@ -83,6 +83,20 @@ class ThreeBuildComparison(unittest.TestCase):
                 self.assertEqual(audit["schedule"](new, "directed4", False),
                                  ["upstream", "eigencore"])
 
+    def test_reselect_after_omitting_a_round_without_readmitting_failures(self):
+        def rounds(*times):
+            return dict(enumerate(times, 1))
+        methods = {"eigencore": rounds(10, 10, 10, 10, 10),
+                   "RSpectra": rounds(11, 11, 11, 11, 11),
+                   "RSpectra.wide": rounds(1, 1, 18, 18, 18),
+                   "PRIMME": rounds(1, 1, 1, 1, None)}
+        rows = summary["compare"]({"a": methods}, 5, sensitivity=True)
+        result = next(x for x in rows if x["comparison"] == "best_any")
+        self.assertEqual(result["competitor"], "RSpectra")
+        self.assertTrue(result["faster_omitting_any_round"])
+        self.assertAlmostEqual(result["min_omitting_round"], 0.95)
+        self.assertAlmostEqual(result["max_omitting_round"], 1.1)
+
     def test_compare_distinct_binaries_even_at_equal_versions(self):
         check = audit["check_build"]
         builds = {}

@@ -156,6 +156,8 @@ def verify_panel(panel, root, inputs, builds, versions, identities, three_builds
                                                      for k, v in x.items()}) for x in recomputed],
                     f"Summary disagrees with trials in {table}")
             if metric == "elapsed_ms":
+                if three_builds:
+                    recomputed = summary["compare"](data, reps, sensitivity=True)
                 for x in recomputed:
                     r = first[x["case"]]
                     if ((x["comparison"] == "best_PRIMME" and r["general"] == "TRUE") or
