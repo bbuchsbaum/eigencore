@@ -73,9 +73,16 @@ test_that("C45: identity is identical across separate R sessions", {
   skip_on_cran()
   rscript <- file.path(R.home("bin"), "Rscript")
   skip_if_not(file.exists(rscript))
+  # A child can use different BLAS instructions under instrumentation.
+  # Compare the same matrix entries, down to the last bit.
+  set.seed(3)
+  D <- crossprod(matrix(rnorm(400), 20))
+  input <- tempfile(fileext = ".rds")
+  on.exit(unlink(input), add = TRUE)
+  saveRDS(D, input)
   code <- paste(
     "suppressMessages(library(eigencore));",
-    "set.seed(3); D <- crossprod(matrix(rnorm(400), 20));",
+    "D <- readRDS(commandArgs(trailingOnly = TRUE)[1L]);",
     "S <- Matrix::sparseMatrix(i = c(1, 2, 3), j = c(1, 2, 3), x = c(1, -0, 2.5), dims = c(3, 3));",
     "cat(operator_identity(as_operator(D))$revision,",
     "operator_identity(as_operator(S))$revision,",
@@ -83,7 +90,7 @@ test_that("C45: identity is identical across separate R sessions", {
   )
   run <- function() {
     out <- suppressWarnings(system2(
-      rscript, c("-e", shQuote(code)), stdout = TRUE, stderr = FALSE,
+      rscript, c("-e", shQuote(code), shQuote(input)), stdout = TRUE, stderr = FALSE,
       env = paste0("R_LIBS=", paste(.libPaths(), collapse = .Platform$path.sep))
     ))
     if (!is.null(attr(out, "status"))) return(NULL)
@@ -93,8 +100,6 @@ test_that("C45: identity is identical across separate R sessions", {
   second <- run()
   skip_if(is.null(first) || is.null(second), "child R session unavailable")
   expect_identical(first, second)
-  set.seed(3)
-  D <- crossprod(matrix(rnorm(400), 20))
   S <- Matrix::sparseMatrix(i = c(1, 2, 3), j = c(1, 2, 3), x = c(1, -0, 2.5), dims = c(3, 3))
   here <- paste(
     operator_identity(as_operator(D))$revision,
