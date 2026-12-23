@@ -20,8 +20,11 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
   # heuristic approximates exp(+/- t A). Neither gives a verdict on
   # multiplicity, aliases, or ordering in the original spectrum.
   taylor <- kind != "largest_magnitude"
+  # A power can place many arguments in the same angular sector.
+  # Leave more expansion columns for larger wanted windows.
+  width <- if (!taylor && k >= 7L) 36L else 32L
   list(polynomial = if (taylor) "taylor" else "power",
-       degree = if (taylor) 12L else 7L, width = 32L, cycles = 8L,
+       degree = if (taylor) 12L else 7L, width = width, cycles = 8L,
        scale = switch(kind, largest_real = 6, smallest_real = -6, 1) / rms)
 }
 

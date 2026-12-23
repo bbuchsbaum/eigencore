@@ -20,6 +20,11 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
     plan_solver(P, k = 4L, left_vectors = "none", ...)$controls$polynomial_trial
   }
   expect_identical(trial()$polynomial, "taylor")
+  magnitude <- eigen_problem(A, target = largest_magnitude())
+  width <- function(k) {
+    plan_solver(magnitude, k = k, left_vectors = "none")$controls$polynomial_trial$width
+  }
+  expect_gt(width(8L), width(4L))
   expect_null(trial(method = auto(max_subspace = 28L)))
   expect_null(trial(maxit = 1L))
   expect_null(trial(certify = FALSE))
