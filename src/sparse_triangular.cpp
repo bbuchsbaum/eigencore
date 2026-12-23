@@ -67,6 +67,29 @@ bool closed_columns(Triangular& A, std::vector<int>& roots,
   return true;
 }
 
+// If the absolute bound fails, recover cancellation on the diagonal of
+// B^2. For each path j -> i -> j both factors are in B. The triangle
+// inequality overcounts these terms by exactly twice the smaller total
+// of the positive and negative products. Bound roundoff in the original
+// units, even when the subtraction leaves almost nothing.
+double signed_return_bound(const Triangular& A, const std::vector<double>& mass,
+                           int j, int width, double sum) {
+  if (width > 64) return sum;
+  double pos = 0, neg = 0;
+  for (int p = A.ptr[j]; p < A.ptr[j + 1]; ++p) {
+    const int i = A.row[p];
+    if (mass[i] == 0.0) continue;
+    const int* end = A.row + A.ptr[i + 1];
+    const int* back = std::lower_bound(A.row + A.ptr[i], end, j);
+    if (back == end || *back != j) continue;
+    const double product = A.x[p] * A.x[back - A.row];
+    if (product > 0) pos += product;
+    else neg -= product;
+  }
+  const double pad = 16.0 * (width + 1.0) * (DBL_EPSILON * sum + DBL_MIN);
+  return std::min(sum, std::max(0., sum - 2 * std::min(pos, neg)) + pad);
+}
+
 // For j in B, mass[j] bounds its column sum, including C. If that
 // bound is inconclusive, rho(B)^2 <= || |B|^2 ||_1 gives a second try.
 // Zero weights on D remove C from the outer sum. Pad both positive sums
@@ -83,6 +106,8 @@ double complement_bound(const Triangular& A, const std::vector<double>& mass,
     for (int p = A.ptr[j]; p < A.ptr[j + 1]; ++p) {
       sum += std::abs(A.x[p]) * mass[A.row[p]];
     }
+    if (sum >= cutoff * cutoff)
+      sum = signed_return_bound(A, mass, j, width, sum);
     second = std::max(second, sum);
     if (second >= cutoff * cutoff) return first;
   }

@@ -333,3 +333,34 @@ test_that("an unsuccessful substitution uses the frozen Arnoldi fallback", {
   expect_true(fit$certificate$target_completeness %in% c("probed", "repaired"))
   expect_lt(max(abs(sort(Mod(fit$values)) - c(sqrt(20), sqrt(20), 6, 7))), 1e-8)
 })
+
+test_that("only opposite-signed return paths tighten the complement bound", {
+  # The first pair is closed. The second feeds the first and has
+  # column sums of at least 4.5, above the requested modulus sqrt(20).
+  # Its eigenvalues are 3 +/- 1.5i, or 4.5 and 1.5 after one sign change.
+  n <- 543L
+  A <- Matrix::sparseMatrix(
+    i = c(1, 2, 1, 2, 3, 4, 3, 4, 1), j = c(1, 1, 2, 2, 3, 3, 4, 4, 3),
+    x = c(4, 2, -2, 4, 3, 1.5, -1.5, 3, 0.25), dims = c(n, n)
+  )
+  set.seed(52412)
+  p <- sample.int(n)
+  for (s in 2^c(-180, 0, 180)) {
+    M <- s * A[p, p]
+    ans <- eig_partial(M, 2L, largest_magnitude(), left_vectors = "none")
+    proof <- ans$certificate$completeness
+    expect_true(ans$certificate$passed)
+    expect_identical(proof$method, "closed_block_bound")
+    expect_equal(sort(ans$values / s), c(4 - 2i, 4 + 2i))
+    expect_gte(proof$complement_bound / s, Mod(3 + 1.5i))
+    expect_lt(proof$complement_bound / s, sqrt(20))
+    expect_equal(solve(ans$plan)$values, ans$values)
+  }
+  A[3, 4] <- 1.5
+  M <- A[p, p]
+  P <- eigen_problem(M, target = largest_magnitude())
+  expect_null(eigencore:::sparse_closed_blocks(P, 2L, 1L))
+  ans <- eig_partial(M, 2L, largest_magnitude(), left_vectors = "none")
+  expect_true(ans$certificate$passed)
+  expect_equal(Mod(ans$values), c(4.5, sqrt(20)))
+})
