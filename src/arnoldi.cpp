@@ -876,9 +876,10 @@ static SEXP native_krylov_schur_impl(void* impl,
     if (info < 0) {
       error("LAPACK dtrsen failed for native Krylov-Schur Arnoldi with info=%d", info);
     }
-    // info == 1: reordering stopped early (ill-conditioned swap); T and Q are
-    // still a valid Schur decomposition, so keep the leading block as is.
-    p = std::max(1, std::min(msel, max_keep));
+    // A failed swap leaves a valid but only partly ordered Schur form.
+    // On a complete complement retain all roots in that case. Truncating
+    // at msel could hide a wanted root from an exhaustive search.
+    p = info == 1 && m == n_eff ? m : std::max(1, std::min(msel, max_keep));
     if (p < m && T[p + static_cast<int64_t>(p - 1) * m] != 0.0) {
       p = (p + 1 <= max_keep) ? p + 1 : p - 1;
     }

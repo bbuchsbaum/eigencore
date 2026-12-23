@@ -160,6 +160,7 @@ test_that("a dense ring at the edge is repaired or declined, never certified wro
       expect_match(cert$completeness$reason, "boundary unresolved")
     }
     expect_false(is.null(cert$completeness$crowding_gap))
+    expect_gte(cert$completeness$crowding_gap, 0)
   }
 })
 
@@ -186,10 +187,34 @@ test_that("boundary helpers: edge spacing and probe agreement (P27)", {
                                       collapse = 1e-12, scale = 2),
                stats::median(c(0.1, 0.2)) / 2)
   expect_true(is.na(ns$nonsym_edge_spacing(c(1, 1), 5, 1e-12, 1)))
-  a <- list(key = c(1, 0.9), res = c(1e-10, 1e-10), converged_values = c(TRUE, TRUE))
-  b <- list(key = c(0.95, 0.9), res = c(1e-10, 1e-10), converged_values = c(TRUE, TRUE))
+  a <- list(key = c(1, 0.9), theta = c(1i, .9), res = c(1e-10, 1e-10),
+            converged_values = c(TRUE, TRUE))
+  b <- list(key = c(0.95, 0.9), theta = c(.95i, .9), res = c(1e-10, 1e-10),
+            converged_values = c(TRUE, TRUE))
   expect_true(ns$nonsym_probe_agree(a, a, resolution = 1e-4, margin = 0))
+  other <- a
+  other$theta[1] <- -1i
+  expect_true(ns$nonsym_probe_agree(a, other, resolution = 1e-4, margin = 0))
+  other$theta[1] <- 1
+  expect_false(ns$nonsym_probe_agree(a, other, resolution = 1e-4, margin = 0))
+  other <- a
+  other$theta[2] <- .9i
+  expect_false(ns$nonsym_probe_agree(a, other, 1e-4, 0, wanted = 2L))
+  other <- lapply(a, rev)
+  expect_true(ns$nonsym_probe_agree(a, other, 1e-4, 0, wanted = 2L))
+  expect_false(ns$nonsym_probe_agree(a, a, 1e-4, 0, wanted = 3L))
   expect_false(ns$nonsym_probe_agree(a, b, resolution = 1e-4, margin = 0))
   expect_false(ns$nonsym_probe_agree(a, list(key = 1, res = 1, converged_values = FALSE),
                                      resolution = 1e-4, margin = 0))
+})
+
+test_that("the dense complement limit respects explicit memory controls", {
+  ctl <- eigencore:::nonsym_completeness_controls
+  old <- options(eigencore.nonsym_probe_exhaust_limit = NULL)
+  on.exit(options(old))
+  expect_equal(ctl(1024L, 6L, dense = TRUE)$exhaust_limit, 1024L)
+  expect_equal(ctl(1025L, 6L, dense = TRUE)$exhaust_limit, 400L)
+  expect_equal(ctl(600L, 6L, dense = FALSE)$exhaust_limit, 400L)
+  options(eigencore.nonsym_probe_exhaust_limit = 150L)
+  expect_equal(ctl(600L, 6L, dense = TRUE)$exhaust_limit, 150L)
 })

@@ -63,7 +63,7 @@
 # general-pencil route probes B^-1 A, the operator its Arnoldi run used.
 
 #' @keywords internal
-nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL) {
+nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL, dense = FALSE) {
   # Keep the full search on small complements. A k-vector solution spans
   # at most 2k real directions. At moderate n, a narrower first probe
   # reduces the cost of the projected Schur form. A crowded boundary
@@ -104,10 +104,12 @@ nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL) {
     },
     escalations = as_count(getOption("eigencore.nonsym_probe_escalations"), 2L, 0L),
     # Complements up to this dimension are spanned completely when the
-    # boundary stays unresolved.
-    exhaust_limit = as_count(getOption("eigencore.nonsym_probe_exhaust_limit"), 400L, 0L),
-    # Smallest median relative spacing of the distinct preference keys at a
-    # crowded edge that the probe accepts as resolved.
+    # boundary stays unresolved. On a materialized dense matrix up to
+    # 1024 rows each full basis costs at most 8 MiB plus the residual.
+    exhaust_limit = as_count(getOption("eigencore.nonsym_probe_exhaust_limit"),
+                             if (dense && n <= 1024L) 1024L else 400L, 0L),
+    # Relative resolution for one key. Distinguishing two independently
+    # estimated keys requires separation by more than two such radii.
     resolution = {
       value <- suppressWarnings(as.numeric(
         getOption("eigencore.nonsym_probe_resolution", 1e-4)))
@@ -149,29 +151,35 @@ nonsym_edge_spacing <- function(keys, take, collapse, scale) {
 }
 
 # Do two independent clean probes resolve the boundary? Each must have
-# converged a complement value, and their most preferred converged keys must
-# agree to within the probes' resolution (the larger of their Ritz residuals
-# and `resolution`, the probe tolerance times the spectrum scale) plus the
+# converged the requested window of complement values, and the preferred
+# roots must agree up to conjugation within the probes' resolution (the
+# larger of their summed Ritz residuals and `resolution`, the probe
+# tolerance times the spectrum scale) plus the
 # margin. Krylov-Schur on a crowded edge (a dense ring, or the edge of a
 # random matrix's disk) converges eigenvalues in an order set by their
 # angular isolation rather than by the small key differences the target
 # ranks by, so independent starts then settle on different values there.
 #' @keywords internal
-nonsym_probe_agree <- function(a, b, resolution, margin) {
+nonsym_probe_agree <- function(a, b, resolution, margin, wanted = 1L) {
   top <- function(v) {
     keep <- which(v$converged_values)
-    if (!length(keep)) {
-      return(NULL)
-    }
-    best <- keep[[which.max(v$key[keep])]]
-    list(key = v$key[[best]], res = v$res[[best]])
+    if (length(keep) < wanted) return(integer())
+    keep[order(v$key[keep], decreasing = TRUE)[seq_len(wanted)]]
   }
-  ta <- top(a)
-  tb <- top(b)
-  if (is.null(ta) || is.null(tb)) {
-    return(FALSE)
+  idx <- top(a)
+  free <- top(b)
+  if (!length(idx) || !length(free)) return(FALSE)
+  # Closeness in modulus (or real part) alone can mask disagreement on
+  # different parts of a ring. Match each occurrence only once.
+  for (i in idx) {
+    bound <- pmax(resolution, a$res[i] + b$res[free]) + margin
+    distance <- pmin(Mod(a$theta[i] - b$theta[free]),
+                     Mod(a$theta[i] - Conj(b$theta[free])))
+    eligible <- which(abs(a$key[i] - b$key[free]) <= bound & distance <= bound)
+    if (!length(eligible)) return(FALSE)
+    free <- free[-eligible[which.min(distance[eligible])]]
   }
-  abs(ta$key - tb$key) <= max(resolution, ta$res + tb$res) + margin
+  TRUE
 }
 
 # Targets the probe can rank (the native Krylov-Schur target codes).
@@ -431,7 +439,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
   started <- work_clock()
   k <- length(values)
   if (is.null(controls)) {
-    controls <- nonsym_completeness_controls(op$dim[[1L]], k, kind)
+    controls <- nonsym_completeness_controls(
+      op$dim[[1L]], k, kind, dense = is.matrix(source_or_null(op)))
   }
   record <- list(
     method = "deflated_krylov_schur_probe",
@@ -468,6 +477,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       break
     }
     Q <- basis$Q
+    nc <- op$dim[[1L]] - ncol(Q)
+    can_exhaust <- nc <= controls$exhaust_limit &&
+      nc <= nonsym_probe_subspace_cap(op$dim[[1L]], nc)
     record$invariance_defect <- basis$coupling
     edge <- min(nonsym_completeness_key(values, kind))
     record$edge <- edge
@@ -564,6 +576,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       if (screened && !screen_merge && !isTRUE(probe$exhausted) &&
           (any(verdict$suspect) || any(verdict$ambiguous) ||
            !isTRUE(probe$converged))) {
+        # On a stalled screen the full complement avoids up to a thousand
+        # restarts that can repeatedly converge the same angular sector.
+        if (!isTRUE(probe$converged) && can_exhaust) subspace <- nc
         probe <- run_probe(tol, wanted = wanted, subspace = subspace, stream = stream)
         verdict <- assess(probe)
         screened <- FALSE
@@ -572,7 +587,14 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
            screen_merge = screen_merge, wanted = wanted, subspace = subspace,
            stream = stream)
     }
-    pass <- probe_pass(controls$wanted, controls$subspace, stream = round)
+    # After finding a missed root on a small dense matrix, look for all
+    # remaining intruders together. Successive narrow repairs can otherwise
+    # consume the round budget one conjugate pair at a time.
+    pass <- if (repaired && can_exhaust && is.matrix(source_or_null(op))) {
+      probe_pass(min(nc, max(k, controls$wanted)), nc, stream = round)
+    } else {
+      probe_pass(controls$wanted, controls$subspace, stream = round)
+    }
     # P27: boundary resolution. A clean, converged, non-exhaustive probe
     # whose best converged complement value is within crowded_gap (relative)
     # of the edge is confirmed by an independent probe (fresh start stream);
@@ -583,7 +605,6 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     clean_pass <- function(ps) {
       !any(ps$verdict$suspect) && isTRUE(ps$probe$converged)
     }
-    nc <- op$dim[[1L]] - ncol(Q)
     unresolved <- FALSE
     if (clean_pass(pass) && !isTRUE(pass$probe$exhausted)) {
       v <- pass$verdict
@@ -619,6 +640,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
           if (isTRUE(nxt$probe$exhausted) ||
               nonsym_probe_agree(
                 prev$verdict, nxt$verdict,
+                wanted = prev$wanted,
                 resolution = max(prev$probe$tolerance, nxt$probe$tolerance) * scale,
                 margin = max(prev$verdict$margin, nxt$verdict$margin))) {
             pass <- nxt
@@ -633,14 +655,17 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         # agree while missing the same eigenvalue just beyond the edge.
         if (!unresolved && clean_pass(pass) && !isTRUE(pass$probe$exhausted)) {
           v <- pass$verdict
+          # Only collapse ties at the solve's margin. A single loosely
+          # converged probe root must not merge well-resolved distinct
+          # roots throughout the window and inflate their median spacing.
           spacing <- nonsym_edge_spacing(
             c(nonsym_completeness_key(values, kind), v$key[v$converged_values]),
             take = k + pass$wanted,
-            collapse = v$margin + max(c(0, v$res[v$converged_values])),
+            collapse = v$margin,
             scale = scale)
           record$edge_spacing <- spacing
           record$crowding_gap <- min(record$crowding_gap, edge_gap(v))
-          if ((is.finite(spacing) && spacing < controls$resolution) ||
+          if ((is.finite(spacing) && spacing < 2 * controls$resolution) ||
               edge_gap(v) < controls$resolution) {
             unresolved <- TRUE
           }
@@ -648,7 +673,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         # An unresolved boundary on a small complement: span all of it (the
         # complement Ritz values are then its whole spectrum, from a
         # backward-stable Schur form), which settles the edge either way.
-        if (unresolved && nc <= controls$exhaust_limit && nc <= cap) {
+        if (unresolved && can_exhaust) {
           full <- probe_pass(min(pass$wanted, nc), nc,
                              stream = round + 1009L * passes)
           passes <- passes + 1L
@@ -671,6 +696,15 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     margin <- verdict$margin
     suspect <- verdict$suspect
     confirmed <- verdict$confirmed
+    if (isTRUE(probe$exhausted)) {
+      # Measure the gap below the edge. An intruder above the edge is
+      # recorded separately and must not give a negative spacing.
+      below <- verdict$key[verdict$key < edge - margin - verdict$res]
+      scale <- max(c(Mod(values), Mod(theta), 1e-300))
+      gap <- if (length(below)) (edge - max(below)) / scale else Inf
+      record$crowding_gap <- min(record$crowding_gap %||% Inf, gap)
+      record$boundary_resolved <- TRUE
+    }
     record$margin <- margin
     record$probe_tolerance <- if (screened) loose_tol else tol
     record$most_preferred_complement <- if (length(theta)) {
