@@ -3420,8 +3420,9 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   double backward = trial.residual / (norm_a + std::abs(trial.theta));
   NativeBlockRestartHistory hist;
   hist.capacity = hist.length = 1;
-  hist.restart = hist.locked_before = &zero;
-  hist.m_active = &trial.steps;
+  hist.restart = &trial.corrections;
+  hist.locked_before = &zero;
+  hist.m_active = &trial.active;
   hist.selected_count = &one;
   hist.locked_after = hist.nconv_wanted = &success;
   hist.max_residual = &trial.residual;
@@ -3429,14 +3430,14 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   trial.stage.ritz_final_polish = trial.factor_seconds + trial.solve_seconds;
   SEXP result = PROTECT(block_thick_lanczos_pack_result(
       n, 1, trial.x.data(), &trial.theta, &trial.residual, &success, success,
-      trial.steps, calls - success, calls, success, 0, trial.steps, success, 0, 1,
+      trial.steps, calls - success, calls, success, trial.corrections, trial.active, success, 0, 1,
       trial.workspace.allocation_count, trial.workspace.bytes_allocated, &trial.stage,
       &hist, calls));
   const char* names[] = {"accepted",       "steps",          "residual_checks",
                          "probe_columns",  "factorizations", "inverse_steps",
                          "factor_seconds", "solve_seconds",  "factored",
                          "sign",           "shift",          "bump",
-                         "deflator_norm2", "factor_norm2",   ""};
+                         "deflator_norm2", "factor_norm2",   "single_steps", "corrections", ""};
   SEXP detail = PROTECT(mkNamed(VECSXP, names));
   SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
   SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
@@ -3452,6 +3453,8 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   SET_VECTOR_ELT(detail, 11, ScalarReal(trial.bump));
   SET_VECTOR_ELT(detail, 12, ScalarReal(trial.x2));
   SET_VECTOR_ELT(detail, 13, ScalarReal(trial.frob2));
+  SET_VECTOR_ELT(detail, 14, ScalarInteger(trial.single_steps));
+  SET_VECTOR_ELT(detail, 15, ScalarInteger(trial.corrections));
   setAttrib(result, install("edge_trial"), detail);
   UNPROTECT(2);
   return result;

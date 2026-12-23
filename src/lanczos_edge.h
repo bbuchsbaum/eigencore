@@ -1,6 +1,8 @@
 #ifndef EIGENCORE_LANCZOS_EDGE_H
 #define EIGENCORE_LANCZOS_EDGE_H
 
+#include "lanczos_panels.h"
+
 // Included after the dense operator and the thick-restart result packer.
 // Only the automatic, exactly symmetric, one-pair route uses this trial.
 // Loss of Lanczos orthogonality can give misleading projected gaps and
@@ -90,6 +92,7 @@ struct Search {
   NativeBlockStageSeconds stage;
   std::vector<double> x, ax;
   int steps = 0, checks = 0, probe = 0, factors = 0, solves = 0;
+  int single_steps = 0, corrections = 0, active = 0;
   double theta = 0, residual = R_PosInf;
   double sign = 0, shift = 0, bump = 0, x2 = 0, frob2 = 0;
   double factor_seconds = 0, solve_seconds = 0;
@@ -197,11 +200,29 @@ struct Search {
     if (!normalize(n, V.get(), trl_norm2(start, n))) return false;
     Projection proj(limit);
     std::vector<double> d(limit), e(limit);
-    for (int m = 1; m <= limit; ++m) {
-      steps = m;
+    Panels panels;
+    for (int m = 1; steps < limit; ++m) {
+      active = m;
+      ++steps;
       double* v = V.get() + static_cast<size_t>(m - 1) * n;
       double* next = v + n;
-      apply(v, next);
+      // Two original products expose exact low-rank breakdowns and
+      // very isolated edges before allocating a packed triangle.
+      if (steps == 3 && tol >= 1e-10 && tol <= 1e-6 && (use_factor || kind != 3) &&
+          !separated_dense_edge(spread, kind, d[1], e[1], v - n, n)) {
+        const auto pack = native_timer_now();
+        if (panels.prepare(n, op.dense.values, norm_a, workspace))
+          op.calls_until_pack = 0;
+        stage.apply += native_timer_elapsed(pack);
+      }
+      if (panels.data) {
+        const auto multiply = native_timer_now();
+        panels.apply(n, v, next);
+        stage.apply += native_timer_elapsed(multiply);
+        ++single_steps;
+      } else {
+        apply(v, next);
+      }
       const auto t = native_timer_now();
       const double a = krylov::dot(n, v, next);
       d[m - 1] = a;
@@ -215,18 +236,20 @@ struct Search {
         return false;
       stage.recurrence += native_timer_elapsed(t);
       if (m < 2 && stop) return false;
-      if (!stop && m < limit && (m < 6 || (m - 6) % 4 != 0)) continue;
+      if (!stop && steps < limit && (m < 6 || (m - 6) % 4 != 0)) continue;
       eigencore_check_interrupt();
       const auto projected = native_timer_now();
       if (!proj.update(kind, m, d.data(), e.data())) return false;
       stage.projected_eigensolve += native_timer_elapsed(projected);
       stage.projected_solve = stage.projected_eigensolve;
-      const bool ready =
-          use_factor && !factors && m >= 10 && proj.estimate < .1 * proj.gap;
-      if (!stop && !ready && m < limit &&
-          proj.estimate > tol * std::max(1.4 * std::abs(proj.theta),
-                                         .8 * (std::abs(proj.theta) + norm_a)))
-        continue;
+      const bool ready = use_factor && !factors && !corrections && m >= 10 &&
+                         proj.estimate < .12 * proj.gap;
+      const double goal = tol * std::max(1.4 * std::abs(proj.theta),
+                                         .8 * (std::abs(proj.theta) + norm_a));
+      const bool anchor =
+          panels.data && !corrections &&
+          proj.estimate <= 5e-6 * std::max(norm_a, std::abs(proj.theta));
+      if (!stop && !ready && !anchor && steps < limit && proj.estimate > goal) continue;
       const auto combination = native_timer_now();
       std::fill(x.begin(), x.end(), 0.);
       krylov::combine(n, m, 1, V.get(), proj.z.data(), x.data());
@@ -234,10 +257,27 @@ struct Search {
       stage.ritz_vector_form += native_timer_elapsed(combination);
       if (accurate(x.data())) return confirm();
       if (stop) return false;
-      if (ready && residual < .1 * proj.gap &&
-          !separated_dense_edge(spread, kind, theta, residual, x.data(), n) &&
-          refine(proj.gap))
-        return true;
+      if (ready && residual < .12 * proj.gap &&
+          !separated_dense_edge(spread, kind, theta, residual, x.data(), n)) {
+        if (refine(proj.gap)) return true;
+        if (panels.data) return false;
+      }
+      if (panels.data && (anchor || proj.estimate <= goal)) {
+        // Restart from the true Rayleigh quotient and residual on A.
+        // Single precision now affects the small correction, not the
+        // leading direction. Return to ordinary Lanczos on stagnation
+        // or an unresolved edge. Leave room for a full correction step.
+        if (corrections || steps + 1 >= limit || !(residual < .05 * proj.gap) ||
+            !(proj.gap > 1e-4 * std::max(norm_a, std::abs(theta))))
+          return false;
+        ++corrections;
+        std::copy_n(x.data(), n, V.get());
+        std::copy_n(ax.data(), n, V.get() + n);
+        if (!normalize(n, V.get() + n, residual)) return false;
+        d[0] = theta;
+        e[0] = residual;
+        m = 1;
+      }
     }
     return false;
   }

@@ -93,3 +93,49 @@ test_that("only the automatic symmetric route may start a dense edge trial", {
   expect_equal(limited$restart$edge_trial$factorizations, 0)
   expect_identical(limited$certificate$target_completeness, "probed")
 })
+
+test_that("a probe alone cannot excuse stopping at the second of two close roots", {
+  old <- options(eigencore.completeness_inertia_seconds = 0,
+                 eigencore.completeness_inertia_ratio = 0)
+  on.exit(options(old))
+  # The previous automatic solve passed the residual test on the wrong
+  # root for both cases. A Householder similarity preserves the spectrum.
+  for (n in c(1031L, 1529L)) {
+    both <- n == 1031L
+    seed <- if (both) 241264L else 357792L
+    set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion",
+             sample.kind = "Rejection")
+    d <- runif(n, if (both) -.95 else -1.1, .965)
+    if (both) d[1:3] <- c(1, -1 + 1.1e-7, 1 - 5.5e-8) else d[1:2] <- c(1, 1 - 5e-8)
+    u <- qr.Q(qr(matrix(rnorm(n), n), tol = 0))
+    z <- d * u
+    M <- tcrossprod(u, 2 * z - 2 * u %*% crossprod(u, z))
+    A <- diag(d) - (M + t(M))
+    fit <- eig_partial(A, 1L, if (both) largest_magnitude() else largest(),
+                       seed = seed + 667L, allow_dense_fallback = "never")
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "probed")
+    expect_equal(fit$values, 1, tolerance = 1e-10)
+    expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 1e-9)
+    expect_equal(fit$certificate$tolerance, 1e-8)
+  }
+})
+
+test_that("packed edge products respect scale, panel tails and the memory budget", {
+  set.seed(841)
+  n <- 1061L
+  f <- edge_fixture(c(1, .995, runif(n - 2, -.9, .93)))
+  for (s in 2^c(-210, 0, 190)) {
+    fit <- eig_partial(s * f$A, 1L, largest(), seed = 158L, allow_dense_fallback = "never")
+    a <- fit$restart$edge_trial
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "inertia_verified")
+    expect_equal(fit$values / s, 1, tolerance = 1e-11)
+    expect_gt(abs(sum(fit$vectors * f$first)), 1 - 1e-9)
+    residual <- sqrt(sum((f$A %*% fit$vectors - (fit$values / s) * fit$vectors)^2))
+    expect_lt(abs(residual - fit$certificate$residuals / s), 1e-13)
+    expect_lte(a$single_steps, a$steps - 2L)
+    expect_lte(fit$operator_bytes_allocated, 24 * 2^20)
+    expect_equal(work(fit)$operator_columns, fit$matvecs)
+  }
+})

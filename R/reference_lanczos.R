@@ -336,13 +336,20 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
     }
   }
   trial <- NULL
+  search_tol <- tol
   if (isTRUE(dense_edge) && k == 1L && block == 1L && target_kind %in% 1:3 &&
       n >= 512L && n <= 32768L && m_max <= 192L && is.matrix(source) &&
       is.double(source) && isTRUE(dense_exact_symmetric_flag(op)) &&
       isTRUE(norm_A >= 1e-90 && norm_A <= 1e90)) {
+    factor <- inertia_edge_factor_allowed(n, target_kind)
+    # Without an eigenvalue count a converged vector can still contain
+    # a mixture of two close roots. Resolve its residual more tightly
+    # before asking an independent probe to confirm the requested end.
+    # This also applies to a retry with the ordinary solver.
+    if (!factor) search_tol <- min(tol, max(128 * .Machine$double.eps, tol / 64))
     trial <- .Call(eigencore_lanczos_dense_edge, source, start, as.integer(m_max),
-                   as.integer(target_kind), tol, norm_A, dense_lanczos_spread(op, source),
-                   inertia_edge_factor_allowed(n, target_kind))
+                   as.integer(target_kind), search_tol, norm_A,
+                   dense_lanczos_spread(op, source), factor)
   }
   edge <- attr(trial, "edge_trial", exact = TRUE)
   iter <- if (isTRUE(edge$accepted)) {
@@ -375,7 +382,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       as.integer(m_max),
       as.integer(block),
       as.integer(target_kind),
-      as.numeric(tol),
+      as.numeric(search_tol),
       as.integer(max_restarts),
       as.numeric(norm_A),
       start,
@@ -412,10 +419,11 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
     # The trial returns no usable pair. Charge its work to the ordinary
     # solver, which used the same starting vector.
     for (field in c("matvecs", "operator_columns", "operator_block_calls",
-                    "iterations", "operator_allocations", "operator_bytes_allocated",
+                    "iterations", "restarts", "operator_allocations", "operator_bytes_allocated",
                     "stage_seconds")) {
       iter[[field]] <- iter[[field]] + trial[[field]]
     }
+    iter$restart_history$restart <- iter$restart_history$restart + trial$restarts
   }
   # The kernel returns pairs in lock order (e.g. 9, 7, 9 when a repeated
   # value locks late); present them in target order (C44). Locked pairs are
