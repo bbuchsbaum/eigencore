@@ -140,6 +140,37 @@ test_that("packed edge products respect scale, panel tails and the memory budget
   }
 })
 
+test_that("four Lanczos steps include every partial eight-column panel", {
+  # Give the last coordinate substantial weight. Stop before refinement
+  # so a later solve cannot hide a missing row or a stale partial product.
+  for (n in 1024:1031) {
+    j <- seq_len(n)
+    u <- c(.8, sin(j[2:(n - 1L)]) / sqrt(n), -.9)
+    d <- seq(-1, 1, length.out = n)
+    A <- tcrossprod(u)
+    diag(A) <- diag(A) + d
+    v <- cos(j) / sqrt(n)
+    v[n] <- .5
+    # Independent Rayleigh-Ritz calculation on span(v, Av, A^2v, A^3v).
+    apply_A <- function(x) d * x + u * drop(crossprod(u, x))
+    w <- apply_A(v)
+    z <- apply_A(w)
+    Q <- qr.Q(qr(cbind(v, w, z, apply_A(z))))
+    H <- crossprod(Q, d * Q) + crossprod(crossprod(u, Q))
+    ref <- eigen(H, symmetric = TRUE)
+    expected <- Q %*% ref$vectors[, 1L]
+    trial <- .Call(eigencore:::eigencore_lanczos_dense_edge,
+                   A, v, 4L, 1L, 1e-10, 2, NULL, FALSE)
+    edge <- attr(trial, "edge_trial")
+    expect_equal(edge$steps, 4L)
+    expect_equal(edge$single_steps, if (trial$operator_allocations > 0) 2L else 0L)
+    expect_lte(trial$operator_bytes_allocated, 24 * 2^20)
+    expect_equal(trial$values, ref$values[1L], tolerance = 2e-6)
+    sign <- if (sum(trial$vectors * expected) < 0) -1 else 1
+    expect_lt(sqrt(sum((trial$vectors - sign * expected)^2)), 2e-6)
+  }
+})
+
 test_that("medium dense magnitude solves bound both tails at either sign and scale", {
   skip_on_cran()
   set.seed(715L)

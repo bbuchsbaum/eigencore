@@ -13,29 +13,40 @@ namespace lanczos_edge {
 // The packed triangle is only a search operator. The residual, Rayleigh
 // quotient, complement and any factorization always use the original A.
 struct Panels {
-  static constexpr int width = 128;
+  static constexpr int width = 128, group = 8, rows = 4;
+  bool fused = false;
   std::unique_ptr<float[]> data;
   std::vector<float> x, y;
   double scale = 1;
   krylov::Sgemv gemv = nullptr;
 
   bool prepare(int n, const double* A, double norm, EigencoreWorkspace& workspace) {
-    // Each full panel keeps its diagonal square and up to 31 pad rows.
+    // Keep the same eligibility limit for both layouts. Each ordinary
+    // panel keeps its diagonal square and up to 31 padding rows.
     const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
     if (n < 1024 || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
       return false;
     gemv = krylov::single_product();
     if (!gemv) return false;
-    data.reset(new (std::nothrow) float[static_cast<size_t>(count)]);
+    fused = krylov::products() == krylov::Products::arm_openblas;
+    const int m = fused ? (n + group - 1) / group * group : n;
+    // With full diagonal squares the fused layout holds m/group groups
+    // of heights group, 2*group, ..., m. Its size never exceeds count.
+    const int64_t size = fused ? static_cast<int64_t>(m) * (m + group) / 2 : count;
+    data.reset(new (std::nothrow) float[static_cast<size_t>(size)]);
     if (!data) return false;
     ++workspace.allocation_count;
-    workspace.bytes_allocated += count * sizeof(float);
-    x.resize(n);
-    y.resize(n);
+    workspace.bytes_allocated += size * sizeof(float);
+    x.assign(m, 0.f);
+    y.resize(m);
     // Scale by a power of two near the largest column norm, keeping the
     // cast in range without a change to the relative spacing of the entries.
     scale = std::scalbn(1., std::ilogb(norm));
     const double inv = 1 / scale;
+    if (fused) {
+      pack_fused(n, A, inv);
+      return true;
+    }
     float* dst = data.get();
     for (int j = 0; j < n; j += width) {
       const int h = j + std::min(width, n - j), ld = krylov::packed_stride(h);
@@ -50,6 +61,15 @@ struct Panels {
 
   void apply(int n, const double* v, double* av) {
     for (int i = 0; i < n; ++i) x[i] = static_cast<float>(v[i]);
+    if (fused)
+      apply_fused(n);
+    else
+      apply_blas(n);
+    for (int i = 0; i < n; ++i) av[i] = scale * static_cast<double>(y[i]);
+  }
+
+ private:
+  void apply_blas(int n) {
     const float* part = data.get();
     const int inc = 1;
     const float one = 1, zero = 0;
@@ -63,7 +83,68 @@ struct Panels {
              &inc FCONE);
       part += ld * b;
     }
-    for (int i = 0; i < n; ++i) av[i] = scale * static_cast<double>(y[i]);
+  }
+
+  // A pair of SGEMVs reads an off-diagonal panel twice. On Apple silicon
+  // with OpenBLAS, interleave short rows of eight columns instead. Each
+  // load then feeds both products. Keep the diagonal square in full.
+  void pack_fused(int n, const double* A, double inv) {
+    float* dst = data.get();
+    for (int j = 0; j < n; j += group) {
+      const int b = std::min(group, n - j);
+      // The last group can be short. Pad its rows and columns with zeros.
+      if (b < group) std::fill_n(dst, (j + group) * group, 0.f);
+      for (int i = 0; i < j; i += rows) {
+        for (int c = 0; c < b; ++c) {
+          const double* col = A + static_cast<size_t>(j + c) * n + i;
+          for (int k = 0; k < rows; ++k)
+            dst[c * rows + k] = static_cast<float>(col[k] * inv);
+        }
+        dst += group * rows;
+      }
+      for (int c = 0; c < b; ++c) {
+        const double* col = A + static_cast<size_t>(j + c) * n + j;
+        for (int k = 0; k < b; ++k)
+          dst[c * group + k] = static_cast<float>(col[k] * inv);
+      }
+      dst += group * group;
+    }
+  }
+
+  void apply_fused(int n) {
+    const float* src = data.get();
+    for (int j = 0; j < n; j += group) {
+      float sums[group][rows] = {}, weights[group];
+      for (int c = 0; c < group; ++c) weights[c] = x[j + c];
+      // All earlier groups have initialized their part of y. Independent
+      // even and odd sums shorten the dependency chain for each row.
+      for (int i = 0; i < j; i += rows) {
+        float u[rows], even[rows], odd[rows] = {};
+        for (int k = 0; k < rows; ++k) {
+          u[k] = x[i + k];
+          even[k] = y[i + k];
+        }
+        for (int c = 0; c < group; ++c) {
+          for (int k = 0; k < rows; ++k) {
+            const float a = src[c * rows + k];
+            sums[c][k] += a * u[k];
+            if (c % 2)
+              odd[k] += a * weights[c];
+            else
+              even[k] += a * weights[c];
+          }
+        }
+        for (int k = 0; k < rows; ++k) y[i + k] = even[k] + odd[k];
+        src += rows * group;
+      }
+      for (int c = 0; c < group; ++c) {
+        float dot = 0;
+        for (float value : sums[c]) dot += value;
+        for (int k = 0; k < group; ++k) dot += weights[k] * src[c * group + k];
+        y[j + c] = dot;
+      }
+      src += group * group;
+    }
   }
 };
 
