@@ -74,7 +74,8 @@ class BuildComparison(unittest.TestCase):
 class ThreeBuildComparison(unittest.TestCase):
     def test_same_schedule_on_unseen_matrices(self):
         used = set(audit["ORIGINAL"]) | set(audit["REPLAY"])
-        for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24))):
+        for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24)),
+                             ("FOLLOWUP", (25, 26))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
