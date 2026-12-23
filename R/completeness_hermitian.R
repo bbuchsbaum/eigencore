@@ -390,14 +390,16 @@ hermitian_completeness_tie <- function(check, values, part, ctx) {
 # Count every part. Returns list(status, record, failed_part).
 #' @keywords internal
 hermitian_completeness_count <- function(problem, gate, values, residuals,
-                                         orthogonality, parts, vectors = NULL) {
+                                         orthogonality, parts, vectors = NULL,
+                                         edge_trial = NULL) {
   inflate <- 2 * (gate$delta_A %||% 0) + 2 * (gate$delta_B %||% 0) * abs(values)
   residuals <- abs(as.numeric(residuals)) + inflate
   checks <- lapply(parts, function(p) {
     check <- inertia_completeness_check(
       problem$A, values[p$idx], residuals[p$idx], orthogonality, p$target,
       Bop = gate$metric, ctx = gate$ctx,
-      vectors = if (is.null(vectors)) NULL else vectors[, p$idx, drop = FALSE]
+      vectors = if (is.null(vectors)) NULL else vectors[, p$idx, drop = FALSE],
+      edge_trial = edge_trial
     )
     hermitian_completeness_tie(check, values[p$idx], p, gate$ctx)
   })
@@ -995,7 +997,8 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
   if (isTRUE(gate$use)) {
     count <- hermitian_completeness_count(problem, gate, values, cert$residuals,
                                           cert$orthogonality, parts,
-                                          vectors = result$vectors)
+                                          vectors = result$vectors,
+                                          edge_trial = result$restart$edge_trial)
     record <- count$record
     record$gate <- gate$reason
     record$predicted_seconds <- gate$predicted_seconds

@@ -310,7 +310,9 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
         vectors = vectors,
         start = start_block,
         check_stride = method_check_stride,
-        adaptive_sparse = !warm && isTRUE(controls$adaptive_sparse)
+        adaptive_sparse = !warm && isTRUE(controls$adaptive_sparse),
+        dense_edge = !warm && isTRUE(controls$edge_trial) && isTRUE(certify) &&
+          identical(target_completeness_mode(method), "auto")
       )
     }
   } else {

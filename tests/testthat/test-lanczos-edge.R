@@ -1,0 +1,95 @@
+# A Householder similarity supplies known eigenpairs without a dense solver.
+edge_fixture <- function(d) {
+  u <- rnorm(length(d))
+  u <- u / sqrt(sum(u^2))
+  A <- 4 * sum(d * u^2) * tcrossprod(u) -
+    2 * (tcrossprod(u * d, u) + tcrossprod(u, u * d))
+  diag(A) <- diag(A) + d
+  list(A = (A + t(A)) / 2, first = c(1, numeric(length(d) - 1)) - 2 * u[1] * u)
+}
+
+test_that("edge refinement proves both tails and certifies the final vector on A", {
+  set.seed(144L)
+  f <- edge_fixture(c(1, -.998, .99, -.97, runif(527, -.96, .96)))
+  for (s in c(-1, 1)) {
+    for (target in list(if (s > 0) largest() else smallest(), largest_magnitude())) {
+      fit <- eig_partial(s * f$A, 1L, target, seed = 851L, allow_dense_fallback = "never")
+      a <- fit$restart$edge_trial
+      cert <- fit$certificate
+      proof <- cert$completeness
+      expect_true(a$accepted)
+      expect_gt(a$inverse_steps, 0)
+      expect_true(cert$passed)
+      expect_identical(cert$target_completeness, "inertia_verified")
+      expect_true(proof$reused_cholesky)
+      expect_identical(proof$proof, "deflated_cholesky")
+      expect_equal(proof$factorizations, if (target$kind == "largest_magnitude") 2 else 1)
+      expect_lt(proof$cholesky_delta, proof$margin)
+      expect_gt(proof$threshold_upper, proof$edge + proof$rho)
+      expect_lt(proof$threshold_upper, -.998)
+      expect_equal(fit$values, s, tolerance = 2e-12)
+      expect_gt(abs(sum(f$first * fit$vectors)), 1 - 1e-9)
+      r <- s * f$A %*% fit$vectors - fit$values[[1L]] * fit$vectors
+      expect_lt(sqrt(sum(r^2)), 2e-8)
+      expect_lt(abs(sqrt(sum(r^2)) - cert$residuals), 1e-13)
+      expect_equal(fit$operator_columns, a$steps + a$residual_checks + a$probe_columns)
+      expect_equal(fit$operator_columns, fit$operator_block_calls)
+      expect_equal(work(fit)$operator_columns, fit$matvecs)
+      expect_equal(work(fit)$certification_operator_columns, 1L)
+      expect_lte(a$steps, fit$plan$controls$max_subspace)
+    }
+  }
+})
+
+test_that("a failed factor is not a count and a rejected trial still counts work", {
+  set.seed(144L)
+  f <- edge_fixture(c(rep(1, 5), runif(526, -.999, .95)))
+  fit <- eig_partial(f$A, 1L, largest(), seed = 851L, allow_dense_fallback = "never")
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$values, 1, tolerance = 1e-10)
+  expect_false(fit$restart$edge_trial$factored)
+  expect_false(isTRUE(fit$certificate$completeness$reused_cholesky))
+
+  # Tight, nearly tied negative roots compete with a positive one.
+  set.seed(144L)
+  d <- c(seq(-.9999, -.999, length.out = 7), runif(524, -.995, 1))
+  A <- edge_fixture(d)$A
+  fit <- eig_partial(A, 1L, largest_magnitude(), seed = 851L, allow_dense_fallback = "never")
+  a <- fit$restart$edge_trial
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$values, d[which.max(abs(d))], tolerance = 1e-10)
+  expect_gte(fit$operator_columns, a$steps + a$residual_checks + a$probe_columns)
+  if (!a$accepted) {
+    expect_gt(fit$matvecs, a$steps + a$residual_checks + a$probe_columns)
+    expect_false(isTRUE(fit$certificate$completeness$reused_cholesky))
+  }
+})
+
+test_that("only the automatic symmetric route may start a dense edge trial", {
+  set.seed(144L)
+  A <- edge_fixture(c(1, -.998, .99, -.97, runif(527, -.96, .96)))$A
+  run <- function(...) eig_partial(A, 1L, largest(), seed = 851L, ...)
+  expect_null(run(maxit = 3L)$restart$edge_trial)
+  expect_null(run(method = auto(max_subspace = 39L))$restart$edge_trial)
+  expect_null(run(initial_subspace = matrix(rnorm(nrow(A)), ncol = 1L))$restart$edge_trial)
+  expect_null(run(certify = FALSE)$restart$edge_trial)
+  A[5, 100] <- A[5, 100] + 1e-11
+  expect_null(run()$restart$edge_trial)
+  A[5, 100] <- A[100, 5]
+  old <- options(eigencore.completeness_cholesky_min_n = Inf,
+                 eigencore.completeness_inertia_seconds = .5,
+                 eigencore.completeness_inertia_ratio = 1)
+  on.exit(options(old))
+  fit <- run(vectors = FALSE)
+  expect_true(fit$certificate$passed)
+  expect_null(fit$vectors)
+  expect_equal(fit$restart$edge_trial$factorizations, 0)
+  expect_identical(fit$certificate$completeness$inertia_method, "dense_bunch_kaufman")
+  options(eigencore.completeness_cholesky_min_n = 400L,
+          eigencore.completeness_inertia_seconds = 0,
+          eigencore.completeness_inertia_ratio = 0)
+  limited <- run()
+  expect_true(limited$certificate$passed)
+  expect_equal(limited$restart$edge_trial$factorizations, 0)
+  expect_identical(limited$certificate$target_completeness, "probed")
+})

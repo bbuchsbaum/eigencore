@@ -15,6 +15,7 @@
 #include "native_operators.h"
 #include "krylov_products.h"
 #include "krylov_sparse.h"
+#include "deflated_cholesky.h"
 
 static bool ritz_value_better(double candidate, double incumbent, int target_kind) {
   switch (target_kind) {
@@ -2915,7 +2916,8 @@ static SEXP block_thick_lanczos_pack_result(int n, int k_target, const double* V
                                             int64_t operator_allocations,
                                             int64_t operator_bytes_allocated,
                                             const NativeBlockStageSeconds* stage_seconds,
-                                            const NativeBlockRestartHistory* history) {
+                                            const NativeBlockRestartHistory* history,
+                                            int operator_block_calls = -1) {
   SEXP values_ = PROTECT(allocVector(REALSXP, k_target));
   SEXP vectors_ = PROTECT(allocMatrix(REALSXP, n, k_target));
   SEXP residuals_ = PROTECT(allocVector(REALSXP, k_target));
@@ -3027,7 +3029,8 @@ static SEXP block_thick_lanczos_pack_result(int n, int k_target, const double* V
   SET_VECTOR_ELT(out_, 13, ScalarReal(static_cast<double>(operator_bytes_allocated)));
   SET_VECTOR_ELT(out_, 14, stage_);
   SET_VECTOR_ELT(out_, 15, history_);
-  SET_VECTOR_ELT(out_, 16, ScalarInteger(matvecs));
+  SET_VECTOR_ELT(out_, 16, ScalarInteger(operator_block_calls < 0 ? matvecs
+                                                                  : operator_block_calls));
   SET_VECTOR_ELT(out_, 17, ScalarInteger(operator_columns));
   SET_VECTOR_ELT(out_, 18, ScalarInteger(certification_operator_columns));
   SEXP names_ = PROTECT(allocVector(STRSXP, 19));
@@ -3389,6 +3392,70 @@ static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
     }
   }
   return 0;
+}
+
+#include "lanczos_edge.h"
+
+extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
+                                             SEXP kind_, SEXP tol_, SEXP norm_a_,
+                                             SEXP spread_, SEXP factor_) {
+  EIGENCORE_ENTRY_BEGIN
+  const int n = nrows(A_), limit = asInteger(limit_), kind = asInteger(kind_);
+  const double tol = asReal(tol_), norm_a = asReal(norm_a_);
+  if (!isReal(A_) || !isMatrix(A_) || ncols(A_) != n || !isReal(start_) ||
+      XLENGTH(start_) != n || n < 512 || n > 32768 || limit < 2 || limit > 192 ||
+      kind < 1 || kind > 3 || !(tol > 0 && R_FINITE(tol)) ||
+      !(norm_a >= 1e-90 && norm_a <= 1e90)) {
+    error("invalid scalar Lanczos trial inputs");
+  }
+  DenseSpread spread;
+  if (isReal(spread_) && XLENGTH(spread_) == 2) {
+    spread.center = REAL(spread_)[0];
+    spread.norm = REAL(spread_)[1];
+  }
+  lanczos_edge::Search trial(REAL(A_), n, kind, tol, norm_a, spread);
+  int success = trial.run(REAL(start_), limit, asLogical(factor_) == TRUE && n <= 4096);
+  const int calls = trial.steps + trial.probe + trial.checks;
+  int zero = 0, one = 1;
+  double backward = trial.residual / (norm_a + std::abs(trial.theta));
+  NativeBlockRestartHistory hist;
+  hist.capacity = hist.length = 1;
+  hist.restart = hist.locked_before = &zero;
+  hist.m_active = &trial.steps;
+  hist.selected_count = &one;
+  hist.locked_after = hist.nconv_wanted = &success;
+  hist.max_residual = &trial.residual;
+  hist.max_backward_error = &backward;
+  trial.stage.ritz_final_polish = trial.factor_seconds + trial.solve_seconds;
+  SEXP result = PROTECT(block_thick_lanczos_pack_result(
+      n, 1, trial.x.data(), &trial.theta, &trial.residual, &success, success,
+      trial.steps, calls - success, calls, success, 0, trial.steps, success, 0, 1,
+      trial.workspace.allocation_count, trial.workspace.bytes_allocated, &trial.stage,
+      &hist, calls));
+  const char* names[] = {"accepted",       "steps",          "residual_checks",
+                         "probe_columns",  "factorizations", "inverse_steps",
+                         "factor_seconds", "solve_seconds",  "factored",
+                         "sign",           "shift",          "bump",
+                         "deflator_norm2", "factor_norm2",   ""};
+  SEXP detail = PROTECT(mkNamed(VECSXP, names));
+  SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
+  SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
+  SET_VECTOR_ELT(detail, 2, ScalarInteger(trial.checks));
+  SET_VECTOR_ELT(detail, 3, ScalarInteger(trial.probe));
+  SET_VECTOR_ELT(detail, 4, ScalarInteger(trial.factors));
+  SET_VECTOR_ELT(detail, 5, ScalarInteger(trial.solves));
+  SET_VECTOR_ELT(detail, 6, ScalarReal(trial.factor_seconds));
+  SET_VECTOR_ELT(detail, 7, ScalarReal(trial.solve_seconds));
+  SET_VECTOR_ELT(detail, 8, ScalarLogical(trial.factored));
+  SET_VECTOR_ELT(detail, 9, ScalarReal(trial.sign));
+  SET_VECTOR_ELT(detail, 10, ScalarReal(trial.shift));
+  SET_VECTOR_ELT(detail, 11, ScalarReal(trial.bump));
+  SET_VECTOR_ELT(detail, 12, ScalarReal(trial.x2));
+  SET_VECTOR_ELT(detail, 13, ScalarReal(trial.frob2));
+  setAttrib(result, install("edge_trial"), detail);
+  UNPROTECT(2);
+  return result;
+  EIGENCORE_ENTRY_END
 }
 
 extern "C" SEXP eigencore_block_thick_restart_lanczos_dense(

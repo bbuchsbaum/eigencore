@@ -434,7 +434,10 @@ plan_solver.eigencore_eigen_problem <- function(
       is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
       is.null(method_requested_max_subspace(method, problem)) &&
       is.null(problem$metric) && is.null(problem$transform)) {
-    controls <- auto_scalar_lanczos_controls(problem, k, controls)
+    controls <- auto_scalar_lanczos_controls(
+      problem, k, controls,
+      edge_trial = isTRUE(certify) && identical(target_completeness_mode(method), "auto")
+    )
   }
   if (identical(chosen, native_arnoldi_label()) ||
       identical(chosen, native_refined_arnoldi_label()) ||
@@ -1359,18 +1362,22 @@ lanczos_plan_controls <- function(problem, k, method, chosen) {
 }
 
 #' @keywords internal
-auto_scalar_lanczos_controls <- function(problem, k, controls) {
+auto_scalar_lanczos_controls <- function(problem, k, controls, edge_trial = FALSE) {
   op <- problem$A
   n <- op$dim[1L]
   if (n < 512L || !problem$target$kind %in% c("largest", "smallest", "largest_magnitude")) {
     return(controls)
   }
   if (k == 1L && is.matrix(source_or_null(op)) && isTRUE(dense_exact_symmetric_flag(op))) {
-    # A larger unrestarted search separates close leading values. Check
-    # early for a wide gap, retaining the native complement confirmation.
-    controls$max_subspace <- as.integer(min(96, controls$max_subspace + floor(2^20 / n)))
-    controls$check_stride <- 10L
+    # The scalar edge trial needs one basis and a tridiagonal projection.
+    # Keep the additional basis within 8 MiB. The ordinary thick-restart
+    # route also respects this ceiling if the trial fails.
+    trial <- isTRUE(edge_trial) && n <= 32768L
+    ceiling <- if (trial) 192L else 96L
+    controls$max_subspace <- as.integer(min(ceiling, controls$max_subspace + floor(2^20 / n)))
+    controls$check_stride <- if (trial) 4L else 10L
     controls$dense_edge <- TRUE
+    if (trial) controls$edge_trial <- TRUE
   }
   if (k >= 6L && 3 * k + 20 < n && lanczos_cheap_sparse_apply(op, n) &&
       (isTRUE(op$metadata$symmetric_storage) ||
