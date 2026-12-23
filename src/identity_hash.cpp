@@ -38,6 +38,7 @@
 #include <utility>
 #include <vector>
 #include "eigencore_common.h"
+#include <Rversion.h>
 
 
 namespace {
@@ -229,6 +230,15 @@ void hash_serialized(StreamHash& h, SEXP x) {
 // is not part of R's API (R >= 4.5 no longer exports it). The argument is
 // quoted so language objects and symbols are not evaluated.
 void hash_attributes(StreamHash& h, SEXP x) {
+#if R_VERSION >= R_Version(4, 5, 0)
+  // Most fields of a plan are bare scalars. Avoid an R evaluation for
+  // each of them while emitting the same zero attribute count. A pairlist
+  // can expose names through its tags, so keep it on the ordinary path.
+  if (Rf_isVector(x) && !ANY_ATTRIB(x)) {
+    h.word(0);
+    return;
+  }
+#endif
   SEXP quoted = PROTECT(Rf_lang2(Rf_install("quote"), x));
   SEXP call = PROTECT(Rf_lang2(Rf_install("attributes"), quoted));
   SEXP attrs = PROTECT(eigencore_unwind_protect([&] { return Rf_eval(call, R_BaseEnv); }));
