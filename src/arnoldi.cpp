@@ -1279,13 +1279,13 @@ static int arnoldi_subspace_limit(SEXP maxit_) {
   return INTEGER(maxit_)[1];
 }
 
-// After forty products, a row-contiguous layout can repay the cost of a
-// transpose. Bound the scratch copy to 16 MiB per Krylov-Schur call.
+// Long searches amortize a row-contiguous layout. Bound the scratch copy
+// to 16 MiB per Krylov-Schur call.
 // The probe and the primary search have separate bases and scratch space.
 struct ArnoldiDense {
   int n;
   const double* values;
-  int calls = 0;
+  int before_copy = 40;
   bool transposed = false;
 };
 
@@ -1298,7 +1298,7 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
   if (cols != 1 || ldx < n || ldy < n) return -1;
   const int64_t entries = static_cast<int64_t>(n) * n;
   constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
-  if (!A->transposed && n >= 384 && entries <= max_entries && ++A->calls == 41) {
+  if (!A->transposed && n >= 384 && entries <= max_entries && A->before_copy-- == 0) {
     double* rows = reinterpret_cast<double*>(R_alloc(entries, sizeof(double)));
     const int tile = 32;
     for (int i = 0; i < n; i += tile) {
@@ -1349,6 +1349,10 @@ extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP A_, SEXP start_, SEXP k_,
     error("start length must equal matrix dimension");
   }
   ArnoldiDense impl = {n, REAL(A_)};
+  // A sizeable adaptive search can use the transposed layout from the
+  // first product. Keep the delayed copy for short and fixed budgets.
+  if (n >= 512 && asInteger(k_) >= 4 && asInteger(max_subspace_) >= 32 &&
+      arnoldi_subspace_limit(maxit_) > asInteger(max_subspace_)) impl.before_copy = 0;
   return native_krylov_schur_impl(
     &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
     asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
@@ -1479,10 +1483,39 @@ extern "C" SEXP eigencore_arnoldi_ks_r_operator(SEXP dim_, SEXP apply_,
   EIGENCORE_ENTRY_END
 }
 
+// A loose complement screen can search a rounded copy. Only the real
+// span survives: R rebuilds the entire projection and measures residuals
+// against the original deflated operator before considering a verdict.
+struct ArnoldiScreen {
+  int n, ld;
+  float* rows;
+  double scale;
+  krylov::Sgemv gemv;
+};
+
+static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
+                                int64_t cols, const double* x, int64_t ldx,
+                                double alpha, double beta, double* y, int64_t ldy,
+                                EigencoreWorkspace*) {
+  auto* A = static_cast<ArnoldiScreen*>(impl);
+  const int n = A->n;
+  if (cols != 1 || op == EIGENCORE_TRANSPOSE_ADJOINT || ldx < n || ldy < n ||
+      alpha != 1 || beta != 0) return -1;
+  float* u = A->rows + A->ld * n;
+  float* v = u + n;
+  for (int i = 0; i < n; ++i) u[i] = static_cast<float>(x[i]);
+  const int inc = 1;
+  const float one = 1.f, zero = 0.f;
+  const char trans = 'T';
+  A->gemv(&trans, &n, &n, &one, A->rows, &A->ld, u, &inc, &zero, v, &inc FCONE);
+  for (int i = 0; i < n; ++i) y[i] = A->scale * static_cast<double>(v[i]);
+  return 0;
+}
+
 // Deflated Krylov-Schur for the nonsymmetric target-completeness probe
 // (R/completeness_nonsym.R): Krylov-Schur on (I - D D^T) A (I - D D^T)
 // restricted to the orthogonal complement of the orthonormal columns of D.
-// op_ is list(kind, ...): list("dense", A), list("csc", i, p, x, dim,
+// op_ is list(kind, ...): list("dense" or "dense_screen", A), list("csc", i, p, x, dim,
 // transposed) or list("r", dim, apply).
 extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
                                                SEXP max_subspace_, SEXP target_,
@@ -1490,7 +1523,8 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
                                                SEXP D_) {
   EIGENCORE_ENTRY_BEGIN
   if (TYPEOF(op_) != VECSXP || LENGTH(op_) < 2 ||
-      TYPEOF(VECTOR_ELT(op_, 0)) != STRSXP || !isReal(start_)) {
+      TYPEOF(VECTOR_ELT(op_, 0)) != STRSXP || LENGTH(VECTOR_ELT(op_, 0)) != 1 ||
+      !isReal(start_)) {
     error("invalid deflated Krylov-Schur Arnoldi inputs");
   }
   if (!isReal(D_) || !isMatrix(D_)) {
@@ -1504,12 +1538,38 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
   const int dcols = INTEGER(dimD)[1];
   const ArnoldiTarget target = arnoldi_target_or_error(target_, R_NilValue);
   const char* kind = CHAR(STRING_ELT(VECTOR_ELT(op_, 0), 0));
-  if (std::strcmp(kind, "dense") == 0) {
+  const bool screen = std::strcmp(kind, "dense_screen") == 0;
+  if (screen || std::strcmp(kind, "dense") == 0) {
     SEXP A_ = VECTOR_ELT(op_, 1);
     SEXP dimA = getAttrib(A_, R_DimSymbol);
     if (!isReal(A_) || dimA == R_NilValue || LENGTH(dimA) != 2 ||
         INTEGER(dimA)[0] != n || INTEGER(dimA)[1] != n) {
       error("A must be a square double matrix matching the start vector");
+    }
+    if (screen) {
+      // Reject unsupported providers, scales and full complements before
+      // allocating anything. The caller then runs the double probe.
+      const auto gemv = krylov::single_product();
+      double peak = 0;
+      if (!gemv || n < 512 || n > 2048 || asInteger(max_subspace_) >= n - dcols ||
+          !real_norm::finite_scale(REAL(A_), XLENGTH(A_), peak) ||
+          peak < 1e-90 || peak > 1e90) return R_NilValue;
+      const int ld = krylov::packed_stride(n);
+      const double scale = std::scalbn(1., std::ilogb(peak)), inv = 1 / scale;
+      const double* src = REAL(A_);
+      float* rows = reinterpret_cast<float*>(R_alloc((ld + 2) * n, sizeof(float)));
+      for (int i = 0; i < n; i += 32) {
+        const int end = std::min(i + 32, n);
+        for (int j = 0; j < n; ++j) {
+          for (int r = i; r < end; ++r)
+            rows[j + r * ld] = static_cast<float>(src[r + j * n] * inv);
+        }
+      }
+      ArnoldiScreen impl = {n, ld, rows, scale, gemv};
+      return native_krylov_schur_impl(
+        &impl, arnoldi_screen_apply, n, REAL(start_), asInteger(k_),
+        asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
+        REAL(D_), dcols);
     }
     ArnoldiDense impl = {n, REAL(A_)};
     return native_krylov_schur_impl(

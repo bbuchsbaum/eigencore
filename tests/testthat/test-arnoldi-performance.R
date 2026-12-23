@@ -223,3 +223,74 @@ test_that("a dual basis must also pass the original adjoint residual check", {
     }
   }
 })
+
+test_that("the loose dense screen checks all wanted roots on the original matrix", {
+  # The rounded search computed an invariant basis with zero residuals.
+  # Coupling just the sixth column to another row invalidates that verdict,
+  # even though all six eigenvalues of the compression stay unchanged.
+  Q <- diag(10)[, 1:2]
+  V <- diag(10)[, 3:10]
+  cycle <- list(V = V, iterations = 8L, schur_values = 8:1,
+                residual_estimates = rep(0, 8))
+  A <- diag(as.double(10:1))
+  check <- function(A, edge = 9) {
+    eigencore:::nonsym_check_screen(A, Q, cycle, "largest_real", 6L, 1e-4, edge, .002)
+  }
+  expect_equal(check(A)$values, 8:1)
+  expect_null(check(A, 8.01))
+  # Leave one direction outside the retained space.
+  cycle$iterations <- 7L
+  cycle$schur_values <- 8:2
+  cycle$residual_estimates <- rep(0, 7)
+  A[10L, 8L] <- .01
+  expect_null(check(A))
+  A[10L, 8L] <- 0
+  A[8L, 8L] <- 3.1
+  expect_null(check(A))
+})
+
+test_that("a rounded complement search cannot decide a close cutoff", {
+  set.seed(137)
+  n <- 529L
+  A <- matrix(rnorm(n * n) / 100, n)
+  A[lower.tri(A)] <- 0
+  diag(A) <- c(4, 3.5, 3, 2.7, 2.2, 2.1, 2, 1.9, 1.8, 1.7, runif(n - 10L, -1, 1))
+  p <- eigen_problem(A, target = largest_real())
+  width <- function(...) {
+    plan_solver(p, k = 4L, left_vectors = "none", ...)$controls$complement_screen
+  }
+  expect_identical(width(), 48L)
+  expect_null(width(method = auto(max_subspace = 28L)))
+  expect_null(width(maxit = 3L))
+  expect_null(width(certify = FALSE))
+  expect_null(plan_solver(p, k = 4L, left_vectors = "compute")$controls$complement_screen)
+  for (close in c(FALSE, TRUE)) {
+    if (close) A[5, 5] <- 2.699
+    for (s in 2^c(-150, 150)) {
+      state <- .Random.seed
+      fit <- eig_partial(A * s, 4L, largest_real(), seed = 433L, left_vectors = "none",
+                         allow_dense_fallback = "never")
+      expect_identical(.Random.seed, state)
+      expect_true(fit$certificate$passed)
+      expect_equal(fit$values / s, c(4, 3.5, 3, 2.7), tolerance = 1e-7)
+      cc <- fit$certificate$completeness
+      if (close) expect_gt(cc$boundary_passes, 1L)
+      # SGEMV may be unavailable. The ordinary double probe still runs.
+      if (!is.null(cc$mixed_screen)) {
+        expect_identical(cc$mixed_screen$accepted, !close)
+        expect_gte(cc$operator_columns, cc$mixed_screen$search_columns +
+                     cc$mixed_screen$projection_columns + 4L)
+        expect_equal(work(fit)$operator_columns, fit$matvecs)
+        expect_equal(work(fit)$operator_block_calls, fit$matvecs -
+                       cc$operator_columns + cc$operator_block_calls)
+      }
+    }
+  }
+  old <- options(eigencore.nonsym_probe_subspace = 64L)
+  on.exit(options(old))
+  A[5, 5] <- 2.2
+  cc <- eig_partial(A, 4L, largest_real(), seed = 433L,
+                    left_vectors = "none")$certificate$completeness
+  expect_identical(cc$subspace, 64L)
+  expect_null(cc$mixed_screen)
+})

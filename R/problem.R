@@ -503,6 +503,11 @@ plan_solver.eigencore_eigen_problem <- function(
       !is.null(controls$max_subspace_limit)) {
     controls$max_subspace <- min(controls$max_subspace_limit,
                                  max(32L, controls$max_subspace))
+    if (isTRUE(certify) && isTRUE(execution$vectors) &&
+        identical(execution$left_vectors, "none") && k <= 12L &&
+        problem$A$dim[1L] <= 2048L) {
+      controls$complement_screen <- if (problem$target$kind == "largest_magnitude") 80L else 48L
+    }
   }
   if (identical(chosen, native_refined_arnoldi_label()) &&
       sparse_general_candidate(problem, k, method, execution)) {
@@ -528,6 +533,7 @@ plan_solver.eigencore_eigen_problem <- function(
         trial <- sparse_arnoldi_filter(problem, k, execution)
         if (!is.null(trial)) {
           controls$polynomial_trial <- trial
+          if (problem$A$dim[1L] <= 2048L) controls$complement_screen <- 36L
           reasons <- c(reasons, "try a filtered basis before ordinary Arnoldi, with extraction and a separate complement search on the original matrix")
         }
       }

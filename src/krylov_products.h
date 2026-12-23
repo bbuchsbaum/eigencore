@@ -5,13 +5,43 @@
 #include <cstdint>
 #include <cstring>
 #include <R_ext/BLAS.h>
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #endif
 
 // Real, column-major Krylov work arrays with unit strides and disjoint
 // outputs. Keep the ordinary BLAS calls for other shapes and providers.
 namespace krylov {
+
+// R's BLAS interface guarantees DGEMV, not SGEMV. Only use the optional
+// routine when both resolve to the very same loaded library. In particular,
+// do not pair a reference BLAS with a vendor BLAS loaded by another package.
+using Sgemv = void (*)(const char*, const int*, const int*, const float*, const float*,
+                       const int*, const float*, const int*, const float*, float*,
+                       const int* FCLEN);
+
+inline Sgemv single_product() {
+#if (defined(__APPLE__) || defined(__linux__)) && !defined(EIGENCORE_REFERENCE_BLAS)
+  static const Sgemv product = []() -> Sgemv {
+    Dl_info dbl{}, sgl{};
+    void* entry = dlsym(RTLD_DEFAULT, "sgemv_");
+    if (entry && dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &dbl) &&
+        dladdr(entry, &sgl) && dbl.dli_fbase == sgl.dli_fbase) {
+      return reinterpret_cast<Sgemv>(entry);
+    }
+    return nullptr;
+  }();
+  return product;
+#else
+  return nullptr;
+#endif
+}
+
+inline int packed_stride(int h) {
+  int ld = (h + 15) & ~15;
+  if (ld % 256 == 0) ld += 16;
+  return ld;
+}
 
 enum class Products { blas, reference, arm_openblas, intel_accelerate };
 

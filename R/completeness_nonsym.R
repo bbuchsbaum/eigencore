@@ -354,6 +354,38 @@ nonsym_probe_kernel <- function(op) {
   list("r", as.integer(op$dim), closure)
 }
 
+# Use only the span from the rounded search. Rebuild the Ritz problem
+# for C = (I - QQ') A on Q's complement, and measure C X y - theta X y
+# for its eigenvectors y. A clean screen needs the entire wanted window
+# to agree and lie well inside the cutoff. Otherwise run ordinary Arnoldi.
+nonsym_check_screen <- function(A, Q, cycle, kind, wanted, tol, edge, gap) {
+  X <- cycle$V[, seq_len(cycle$iterations), drop = FALSE]
+  AX <- dense_block_apply(A, X)
+  AX <- AX - Q %*% crossprod(Q, AX)
+  H <- crossprod(X, AX)
+  eig <- eigen(H, symmetric = FALSE)
+  Y <- eig$vectors
+  YL <- t(t(Y) * eig$values)
+  res <- sqrt(colSums((AX %*% Re(Y) - X %*% Re(YL))^2 +
+                        (AX %*% Im(Y) - X %*% Im(YL))^2))
+  key <- nonsym_completeness_key(eig$values, kind)
+  raw <- cycle$schur_values
+  raw_key <- nonsym_completeness_key(raw, kind)
+  scale <- max(abs(edge), Mod(raw), Mod(eig$values))
+  if (!is.finite(scale) || scale <= 0 ||
+      any(!is.finite(res)) || any(key >= edge - gap * scale) ||
+      any(raw_key >= edge - gap * scale)) return(NULL)
+  ord <- order(key, Mod(eig$values), decreasing = TRUE)
+  top <- ord[seq_len(wanted)]
+  before <- list(theta = raw, key = raw_key, res = cycle$residual_estimates,
+                 converged_values = cycle$residual_estimates <= tol * Mod(raw))
+  after <- list(theta = eig$values, key = key, res = res,
+                converged_values = res <= tol * Mod(eig$values))
+  if (!all(after$converged_values[top])) return(NULL)
+  if (!nonsym_probe_agree(before, after, tol * scale, 0, wanted)) return(NULL)
+  list(values = eig$values, residuals = res)
+}
+
 # Deflated Krylov-Schur run on the compression of A to the complement of Q.
 # Returns the complement Ritz values (most preferred first), their Ritz
 # residuals for C, the Krylov-Schur basis of the kept complement subspace and
@@ -374,14 +406,42 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
   if (ncol(Q)) {
     for (pass in 1:2) start <- start - drop(Q %*% crossprod(Q, start))
   }
-  cycle <- .Call(
-    "eigencore_arnoldi_ks_deflated", nonsym_probe_kernel(op), as.numeric(start),
+  kernel <- nonsym_probe_kernel(op)
+  search <- function(kernel) .Call(
+    "eigencore_arnoldi_ks_deflated", kernel, as.numeric(start),
     as.integer(wanted), as.integer(m),
     arnoldi_target_code(nonsym_completeness_target(kind)),
     as.numeric(max(tol, 100 * .Machine$double.eps)),
     as.integer(if (exhausted) 1L else controls$restarts),
     Q, PACKAGE = "eigencore"
   )
+  cycle <- screen <- NULL
+  extra <- blocks <- restarts <- 0L
+  if (!is.null(controls$screen_edge) && !exhausted && identical(kernel[[1L]], "dense")) {
+    trial <- search(list("dense_screen", kernel[[2L]]))
+    if (!is.null(trial)) {
+      checked <- NULL
+      if (isTRUE(trial$converged) && trial$iterations >= wanted) {
+        extra <- trial$iterations
+        blocks <- 1L
+        checked <- tryCatch(nonsym_check_screen(
+          kernel[[2L]], Q, trial, kind, wanted, tol, controls$screen_edge,
+          controls$crowded_gap), error = function(e) NULL)
+      }
+      screen <- list(accepted = !is.null(checked), search_columns = trial$matvecs,
+                     projection_columns = extra)
+      if (isTRUE(screen$accepted)) {
+        cycle <- trial
+        cycle$schur_values <- checked$values
+        cycle$residual_estimates <- checked$residuals
+      } else {
+        extra <- extra + trial$matvecs
+        blocks <- blocks + trial$matvecs
+        restarts <- trial$krylov_schur_restarts
+      }
+    }
+  }
+  if (is.null(cycle)) cycle <- search(kernel)
   p <- cycle$iterations
   # The native Schur step already computed |b' y| / ||y|| for every
   # retained root. Keep the previous modulus ordering on tied target keys.
@@ -398,8 +458,10 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     basis = cycle$V[, seq_len(p), drop = FALSE],
     converged = isTRUE(cycle$converged) || exhausted,
     exhausted = exhausted,
-    matvecs = as.integer(cycle$matvecs),
-    restarts = as.integer(cycle$krylov_schur_restarts),
+    matvecs = as.integer(cycle$matvecs + extra),
+    block_calls = as.integer(cycle$matvecs + blocks),
+    restarts = as.integer(cycle$krylov_schur_restarts + restarts),
+    screen = screen,
     subspace = as.integer(m)
   )
 }
@@ -434,7 +496,7 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
 #' @keywords internal
 nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                       certify_fn, norm_scale = NULL,
-                                      controls = NULL) {
+                                      controls = NULL, screen_width = NULL) {
   kind <- nonsym_completeness_target_kind(target)
   started <- work_clock()
   k <- length(values)
@@ -442,6 +504,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     controls <- nonsym_completeness_controls(
       op$dim[[1L]], k, kind, dense = is.matrix(source_or_null(op)))
   }
+  if (!is.null(screen_width) &&
+      (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
+       !is.null(getOption("eigencore.completeness_max_rounds")))) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
     wanted = controls$wanted,
@@ -524,11 +589,12 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     }
     run_probe <- function(probe_tol, restarts = controls$restarts,
                           wanted = controls$wanted, subspace = controls$subspace,
-                          stream = round) {
+                          stream = round, screen = FALSE) {
       probe_controls <- controls
       probe_controls$restarts <- restarts
       probe_controls$wanted <- wanted
       probe_controls$subspace <- subspace
+      if (screen) probe_controls$screen_edge <- edge
       probe <- if (ncol(Q) >= op$dim[[1L]]) {
         # The returned subspace is the whole space: the complement is empty.
         list(theta = complex(), residuals = numeric(),
@@ -541,7 +607,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       record$subspace <<- probe$subspace
       record$restarts <<- record$restarts + probe$restarts
       record$operator_columns <<- record$operator_columns + probe$matvecs
-      record$operator_block_calls <<- record$operator_block_calls + probe$matvecs
+      record$operator_block_calls <<- record$operator_block_calls +
+        (probe$block_calls %||% probe$matvecs)
+      if (!is.null(probe$screen)) record$mixed_screen <<- probe$screen
       record$probe_converged <<- probe$converged
       record$exhausted <<- probe$exhausted
       probe
@@ -557,9 +625,12 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     # solve-tolerance re-run when needed.
     probe_pass <- function(wanted, subspace, stream) {
       screened <- loose_tol > tol
+      first <- !is.null(screen_width) && stream == 0L && screened && loose_tol >= 1e-4
+      if (first) subspace <- screen_width
       probe <- run_probe(loose_tol,
                          if (screened) min(controls$restarts, 100L) else controls$restarts,
-                         wanted = wanted, subspace = subspace, stream = stream)
+                         wanted = wanted, subspace = subspace, stream = stream,
+                         screen = first)
       verdict <- assess(probe)
       # P23: when a suspect of the screen already converged at the solve
       # tolerance (Krylov-Schur resolves the dominant complement values far
@@ -872,7 +943,8 @@ nonsym_completeness_apply <- function(op, values, vectors, certificate, k,
   check <- tryCatch(
     nonsym_completeness_check(op, values, vectors, target, tol,
                               certify_fn = certify_fn,
-                              norm_scale = norm_scale),
+                              norm_scale = norm_scale,
+                              screen_width = plan$controls$complement_screen),
     error = function(e) list(
       status = "inconclusive", repaired = FALSE,
       record = list(method = "deflated_krylov_schur_probe",
@@ -908,5 +980,15 @@ nonsym_completeness_after_arnoldi <- function(op, iter, k, target, tol, certify,
   iter$vectors <- probed$vectors
   iter$certificate <- probed$certificate
   iter$matvecs <- as.integer((iter$matvecs %||% 0L) + probed$columns)
+  # A complement projection is a block application. Preserve the older
+  # column count in matvecs, and report the two costs separately.
+  if (!is.null(probed$certificate$completeness$mixed_screen)) {
+    attempts <- nrow(iter$restart$attempt_history)
+    iter$certification_operator_columns <- attempts * k
+    iter$certification_operator_block_calls <- attempts
+    iter$operator_columns <- iter$matvecs + attempts * k
+    iter$operator_block_calls <- iter$matvecs - probed$columns +
+      probed$certificate$completeness$operator_block_calls + attempts
+  }
   iter
 }

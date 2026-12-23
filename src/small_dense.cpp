@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 #include "eigencore_common.h"
+#include "real_norm.h"
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/BLAS.h>
@@ -1108,29 +1109,6 @@ static bool dense_finite_exact(const double* A, int64_t n) {
   return true;
 }
 
-// Find the global scale before testing a relative symmetry tolerance.
-// A single differing pair can disprove symmetry, but even then a late
-// NA/Inf (or an entry setting the scale) must not escape inspection.
-static bool dense_finite_scale(const double* A, R_xlen_t len, double& scale) {
-  double peak[8] = {};
-  int bad = 0;
-  R_xlen_t i = 0;
-  for (; i <= len - 8; i += 8) {
-    for (int j = 0; j < 8; ++j) {
-      const double x = std::abs(A[i + j]);
-      bad |= !std::isfinite(x);
-      peak[j] = x > peak[j] ? x : peak[j];
-    }
-  }
-  for (; i < len; ++i) {
-    const double x = std::abs(A[i]);
-    if (!std::isfinite(x)) return false;
-    if (x > peak[0]) peak[0] = x;
-  }
-  for (double x : peak) if (x > scale) scale = x;
-  return !bad;
-}
-
 // Return c(all_finite, is_symmetric, exactly_symmetric). Relative
 // symmetry uses tol * max(abs(A)) without an absolute floor at 1.
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
@@ -1156,7 +1134,7 @@ extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
     symmetric = exact = true;
   } else {
     double scale = 0.0;
-    finite = dense_finite_scale(A, len, scale);
+    finite = real_norm::finite_scale(A, len, scale);
     if (square && finite) {
       symmetric = exact = true;
       const double threshold = tol * scale;
