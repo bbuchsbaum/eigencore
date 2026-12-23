@@ -175,20 +175,31 @@ test_that("complex matrix-free Hermitian operators solve with verified completen
     Z <- alpha * (H %*% X)
     if (is.null(Y) || beta == 0) Z else Z + beta * Y
   }, dtype = "complex", structure = hermitian())
+  # Auto can decline materialisation based on the measured solve time.
+  # Request the count explicitly so host load cannot select the probe.
+  withr::local_options(eigencore.target_completeness = "inertia")
   fit <- eig_partial(op, k = 5, seed = 11)
   expect_complex_pairs(fit, H, ev[1:5])
-  # Below the materialisation limit the count is exact.
   expect_identical(certificate(fit)$target_completeness, "inertia_verified")
+  expect_true(certificate(fit)$completeness$materialized)
+  withr::local_options(eigencore.target_completeness = "auto")
   fit <- eig_partial(op, k = 5, target = smallest(), method = lanczos(), seed = 11)
   expect_complex_pairs(fit, H, sort(ev)[1:5])
   fit <- eig_partial(op, k = 4, method = lobpcg(), seed = 11)
   expect_identical(fit$method, "reference LOBPCG prototype")
   expect_complex_pairs(fit, H, ev[1:4])
-  # Without the materialised count the probe on the embedding decides.
-  old <- options(eigencore.completeness_materialize_limit = 10L)
-  on.exit(options(old), add = TRUE)
+  # A zero budget selects the automatic probe even below the size limit.
+  withr::local_options(eigencore.completeness_inertia_seconds = 0,
+                       eigencore.completeness_inertia_ratio = 0)
   fit <- eig_partial(op, k = 5, seed = 11)
   expect_complex_pairs(fit, H, ev[1:5], completeness = c("probed", "repaired"))
+  expect_match(certificate(fit)$completeness$inertia_gate, "cost")
+  # Even an explicit count must respect the materialisation limit.
+  withr::local_options(eigencore.target_completeness = "inertia",
+                       eigencore.completeness_materialize_limit = 10L)
+  fit <- eig_partial(op, k = 5, seed = 11)
+  expect_complex_pairs(fit, H, ev[1:5], completeness = c("probed", "repaired"))
+  expect_match(certificate(fit)$completeness$inertia_gate, "materialisation limit")
 })
 
 test_that("complex_operator() brings sparse complex Hermitian matrices to native sparse routes", {
