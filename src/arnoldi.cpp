@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 #include "eigencore_common.h"
 #include <R.h>
@@ -1318,6 +1319,7 @@ static int arnoldi_subspace_limit(SEXP maxit_) {
 struct ArnoldiDense {
   int n;
   const double* values;
+  int ld = n;
   int before_copy = 40;
   bool transposed = false;
 };
@@ -1332,13 +1334,34 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
   const int64_t entries = static_cast<int64_t>(n) * n;
   constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
   if (!A->transposed && n >= 384 && entries <= max_entries && A->before_copy-- == 0) {
-    double* rows = reinterpret_cast<double*>(R_alloc(entries, sizeof(double)));
+    size_t count = static_cast<size_t>(entries);
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Keep successive dot products on 256-byte boundaries for the
+    // Accelerate transpose kernel. Near the cache limit a larger copy
+    // can cost more than the alignment saves. The local projection
+    // kernel always needs an unpadded array.
+    if (n % 32 && !krylov::use_local_vectors(n)) {
+      int ld = (n + 31) & ~31;
+      if (ld % 256 == 0) ld += 32;
+      const size_t padded = static_cast<size_t>(ld) * n + 31;
+      if (padded * sizeof(double) <= 12 * 1024 * 1024) {
+        A->ld = ld;
+        count = padded;
+      }
+    }
+#endif
+    void* buffer = R_alloc(count, sizeof(double));
+    if (A->ld != n) {
+      size_t size = count * sizeof(double);
+      if (!std::align(256, sizeof(double) * A->ld * n, buffer, size)) return -1;
+    }
+    double* rows = static_cast<double*>(buffer);
     const int tile = 32;
     for (int i = 0; i < n; i += tile) {
       const int end = std::min(n, i + tile);
       for (int j = 0; j < n; ++j) {
         for (int r = i; r < end; ++r) {
-          rows[j + r * n] = A->values[r + j * n];
+          rows[j + r * A->ld] = A->values[r + j * n];
         }
       }
     }
@@ -1346,7 +1369,7 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
     A->transposed = true;
     if (workspace) {
       ++workspace->allocation_count;
-      workspace->bytes_allocated += entries * sizeof(double);
+      workspace->bytes_allocated += count * sizeof(double);
     }
   }
   const char trans = A->transposed != (op == EIGENCORE_TRANSPOSE_ADJOINT) ? 'T' : 'N';
@@ -1360,7 +1383,7 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
     return 0;
   }
   const int inc = 1;
-  F77_CALL(dgemv)(&trans, &n, &n, &alpha, A->values, &n, x, &inc, &beta, y, &inc FCONE);
+  F77_CALL(dgemv)(&trans, &n, &n, &alpha, A->values, &A->ld, x, &inc, &beta, y, &inc FCONE);
   return 0;
 }
 

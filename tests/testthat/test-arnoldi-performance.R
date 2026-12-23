@@ -129,7 +129,10 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
         expect_gt(cycle$native_workspace_bytes, 4 * n)
         expect_lte(cycle$native_workspace_bytes, 4 * n + 12 * length(M@x))
       }
-      if (is.matrix(M) && !transpose) expect_equal(cycle$native_workspace_bytes, 8 * n * n)
+      if (is.matrix(M) && !transpose) {
+        # The aligned copy has stride 544 and room for a 31-double offset.
+        expect_true(cycle$native_workspace_bytes %in% (8 * c(n * n, 544 * n + 31)))
+      }
       expect_equal(crossprod(V), diag(ncol(V)), tolerance = 1e-11)
       expect_lt(max(abs(as.matrix(AX) - V %*% cycle$H)), 1e-11)
     }
@@ -156,6 +159,21 @@ test_that("the last Arnoldi restart returns estimates from the retained factoriz
     err <- A %*% X - sweep(X, 2L, eig$values, "*")
     expected <- sqrt(colSums(Mod(err)^2) / colSums(Mod(X)^2))
     expect_equal(sort(cycle$residual_estimates), sort(expected), tolerance = 1e-10)
+  }
+})
+
+test_that("a long Arnoldi solve respects the dense copy budget at its boundary", {
+  skip_on_cran()
+  set.seed(834L)
+  for (n in c(1448L, 1449L)) {
+    A <- matrix(rnorm(n * n), n) / sqrt(n)
+    cycle <- eigencore:::native_krylov_schur(
+      A, rnorm(n), k = 4L, m = 43L, target = largest_magnitude(),
+      tol = 1e-12, maxit = 1L
+    )
+    expect_equal(cycle$native_workspace_bytes, if (n == 1448L) 8 * n * n else 0)
+    X <- cycle$V[, seq_len(cycle$iterations), drop = FALSE]
+    expect_lt(max(abs(A %*% X - cycle$V %*% cycle$H)), 1e-11)
   }
 })
 
