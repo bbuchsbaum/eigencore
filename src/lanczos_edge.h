@@ -2,6 +2,7 @@
 #define EIGENCORE_LANCZOS_EDGE_H
 
 #include "lanczos_panels.h"
+#include "guarded_cholesky.h"
 
 // Included after the dense operator and the thick-restart result packer.
 // Only the automatic, exactly symmetric, one-pair route uses this trial.
@@ -97,6 +98,8 @@ struct Search {
   double sign = 0, shift = 0, bump = 0, x2 = 0, frob2 = 0;
   double factor_seconds = 0, solve_seconds = 0;
   bool factored = false;
+  int guarded_attempts = 0, guarded_factors = 0;
+  double diagonal_guard = 0;
 
   Search(double* A, int n, int kind, double tol, double norm_a, DenseSpread spread)
       : op{{n, n, A}, nullptr, 12},
@@ -137,6 +140,52 @@ struct Search {
     return clean && !status;
   }
 
+  // Use the guarded factor only as a preconditioner. Project its inverse
+  // onto x-perp to cancel the rank-one update. Each correction starts with
+  // a fresh double residual of the current normalized vector.
+  template<class Solve>
+  bool correct(Solve solve) {
+    std::vector<double> anchor = x, v = x, h(n), last(n), previous(n);
+    solve(anchor.data());
+    const double denom = krylov::dot(n, x.data(), anchor.data());
+    if (!(denom > 0 && R_FINITE(denom))) return false;
+    for (int i = 0; i < 8; ++i) {
+      eigencore_check_interrupt();
+      h = ax;
+      solve(h.data());
+      const double c = krylov::dot(n, x.data(), h.data()) / denom;
+      for (int j = 0; j < n; ++j) {
+        h[j] = sign * (h[j] - c * anchor[j]);
+        v[j] -= h[j];
+      }
+      // Anderson acceleration with one previous step. Minimize the norm
+      // of the affine combination of corrections, then mix the proposals
+      // with the same weight. A nearby second root can otherwise stall.
+      double weight = 0;
+      if (i) {
+        for (int j = 0; j < n; ++j) last[j] = h[j] - last[j];
+        const double d = krylov::dot(n, last.data(), last.data());
+        if (!(d > 0 && R_FINITE(d))) return false;
+        weight = krylov::dot(n, last.data(), h.data()) / d;
+        if (!R_FINITE(weight)) return false;
+      }
+      for (int j = 0; j < n; ++j) {
+        const double proposal = v[j];
+        v[j] -= weight * (proposal - previous[j]);
+        previous[j] = proposal;
+      }
+      last.swap(h);
+      if (!normalize(n, v.data(), trl_norm2(v.data(), n))) return false;
+      const double before = residual;
+      if (accurate(v.data()) && sign * theta + 2 * residual < shift) {
+        x.swap(v);
+        return true;
+      }
+      if (!(residual < 4 * before)) return false;
+    }
+    return false;
+  }
+
   // H = sign*A - shift*I + bump*x*x'. Choose the threshold just
   // inside the current Ritz value. On x-perp the update vanishes, so
   // a successful Cholesky bounds the second eigenvalue even though
@@ -150,31 +199,72 @@ struct Search {
     x2 = krylov::dot(n, x.data(), x.data());
     if (!(bump > 0) || !R_FINITE(shift) || (kind == 3 && shift >= 0)) return false;
     const int ld = deflated_cholesky::stride(n);
-    const auto t = native_timer_now();
     std::unique_ptr<double[]> H(new (std::nothrow) double[static_cast<size_t>(ld) * n]);
     if (!H) return false;
-    auto factor = [&](double direction, bool deflate) {
-      double out[3] = {};
+    auto multiply = guarded_cholesky::product(n, norm_a, tol);
+    constexpr int width = guarded_cholesky::width;
+    std::unique_ptr<float[]> scratch;
+    std::vector<double> rows;
+    if (multiply) {
+      const int count = 2 * width * ld;
+      scratch.reset(new (std::nothrow) float[count]);
+      if (scratch) {
+        rows.resize(n);
+        workspace.allocation_count += 2;
+        workspace.bytes_allocated += count * sizeof(float) + n * sizeof(double);
+      } else {
+        multiply = nullptr;
+      }
+    }
+    auto factor = [&](double direction, bool deflate, bool guarded) {
+      const auto begin = native_timer_now();
+      double out[3] = {}, guard = 0;
       ++factors;
-      deflated_cholesky::factor(n, op.dense.values, deflate ? 1 : 0, x.data(),
-                                direction, shift, deflate ? bump : 0, H.get(), ld, out);
+      if (guarded) {
+        ++guarded_attempts;
+        deflated_cholesky::form(n, op.dense.values, deflate ? 1 : 0, x.data(),
+                                direction, shift, deflate ? bump : 0, H.get(), ld);
+        const int info = guarded_cholesky::factor(
+            n, H.get(), ld, multiply, scratch.get(), rows.data(), guard);
+        deflated_cholesky::inspect(n, H.get(), ld, info, out);
+      } else {
+        deflated_cholesky::factor(n, op.dense.values, deflate ? 1 : 0, x.data(),
+                                  direction, shift, deflate ? bump : 0, H.get(), ld, out);
+      }
+      factor_seconds += native_timer_elapsed(begin);
+      if (out[0] != 0 || !(out[2] > 0)) return false;
+      if (guarded) {
+        ++guarded_factors;
+        diagonal_guard = std::max(diagonal_guard, guard);
+      }
       frob2 = std::max(frob2, out[1]);
-      return out[0] == 0 && out[2] > 0;
+      return true;
     };
-    // For magnitude the opposite tail must be empty. Check that one
-    // first, so we can reuse the same workspace for both triangles.
-    factored = (kind != 3 || factor(-sign, false)) && factor(sign, true);
-    factor_seconds = native_timer_elapsed(t);
-    if (!factored) return false;
-    // z = H^-1 x is parallel to (sign*A - shift*I)^-1 x.
-    // For subsequent right-hand sides, use Sherman-Morrison scaled
-    // by 1 - bump*x'z to avoid division by a small denominator.
+    // Both sides of a magnitude request need a count. Each guarded
+    // failure retries that side only, starting from the original matrix.
+    if (kind == 3 && !(multiply && factor(-sign, false, true)) &&
+        !factor(-sign, false, false)) return false;
     auto solve = [&](double* y) {
       const auto start = native_timer_now();
       substitute(n, H.get(), ld, y);
       solve_seconds += native_timer_elapsed(start);
       ++solves;
     };
+    if (multiply && factor(sign, true, true)) {
+      if (correct(solve)) {
+        factored = true;
+        return true;
+      }
+      // A small gap can slow the correction. Keep the same shift and
+      // deflator for the ordinary double solve. Restore the original pair.
+      --guarded_factors;
+      accurate(x.data());
+    }
+    factored = factor(sign, true, false);
+    if (!factored) return false;
+    // z = H^-1 x is parallel to (sign*A - shift*I)^-1 x.
+    // For subsequent right-hand sides, use Sherman-Morrison scaled
+    // by 1 - bump*x'z to avoid division by a small denominator.
     std::vector<double> z = x;
     solve(z.data());
     const double weight = 1 - bump * krylov::dot(n, x.data(), z.data());

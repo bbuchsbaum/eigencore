@@ -20,8 +20,8 @@ inline int stride(int n) {
   return ld;
 }
 
-inline void factor(int n, const double* A, int k, const double* X, double sign,
-                   double s, double gamma, double* H, int ld, double* out) {
+inline void form(int n, const double* A, int k, const double* X, double sign,
+                 double s, double gamma, double* H, int ld) {
   const double* x = (k == 1 && gamma > 0.0) ? X : nullptr;
   for (int j = 0; j < n; ++j) {
     const size_t col = static_cast<size_t>(j) * static_cast<size_t>(ld);
@@ -44,11 +44,9 @@ inline void factor(int n, const double* A, int k, const double* X, double sign,
     const size_t ii = static_cast<size_t>(i) * (static_cast<size_t>(ld) + 1);
     H[ii] -= s;
   }
-  int info = 0;
-  F77_CALL(dpotrf)(&uplo, &n, H, &ld, &info FCONE);
-  if (info < 0) {
-    error("LAPACK dpotrf failed with info=%d", info);
-  }
+}
+
+inline void inspect(int n, const double* H, int ld, int info, double* out) {
   out[0] = static_cast<double>(info);
   if (info == 0) {
     double squares[8] = {};
@@ -74,6 +72,18 @@ inline void factor(int n, const double* A, int k, const double* X, double sign,
     out[1] = frob2;
     out[2] = min_diag;
   }
+}
+
+inline void factor(int n, const double* A, int k, const double* X, double sign,
+                   double s, double gamma, double* H, int ld, double* out) {
+  form(n, A, k, X, sign, s, gamma, H, ld);
+  const char uplo = 'L';
+  int info = 0;
+  F77_CALL(dpotrf)(&uplo, &n, H, &ld, &info FCONE);
+  if (info < 0) {
+    error("LAPACK dpotrf failed with info=%d", info);
+  }
+  inspect(n, H, ld, info, out);
 }
 
 }  // namespace deflated_cholesky

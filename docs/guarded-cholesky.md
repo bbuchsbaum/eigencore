@@ -1,0 +1,83 @@
+# Checking one extreme eigenpair with a guarded Cholesky factor
+
+The single-vector Lanczos path can use one factor to refine its vector
+and bound the next eigenvalue. For a largest-magnitude request it must
+also exclude roots at the opposite end. The two tests use the same shift.
+Only the chosen end gets a rank-one update.
+
+[The native search](../src/lanczos_edge.h) tries the guarded calculation
+on Apple silicon with OpenBLAS for 768 to 3,072 rows, within its existing
+factorization budget. The tolerance must lie between 1e-10 and 1e-6 and
+the operator norm estimate between 1e-6 and 1e6. The fast path requires
+round-to-nearest arithmetic and both GEMM routines in the same library.
+It changes no BLAS settings. Each unsuccessful test retries that end in
+double precision. All other providers use the ordinary double factor.
+
+## Why the count still holds
+
+Write the test matrix as $H = M - sI + bxx^T$, with $M = A$ or $-A$.
+The opposite tail uses $b=0$. For any unit vector perpendicular to $x$
+the rank-one term vanishes. If $H$ is positive definite to within an
+error $\delta$, at most one eigenvalue of $M$ lies below $s-\delta$.
+When $b=0$ the same argument covers every vector and excludes the whole
+tail. The final residual on the original matrix must locate the returned
+root strictly below this threshold in the chosen ordering.
+
+[The block update](../src/guarded_cholesky.h) factors each diagonal
+block and solves for its rectangular panel $B$ in double precision. It
+forms a fresh single-precision product with zero accumulation coefficient.
+For the lower triangle reflected symmetrically, write the result as
+$BB^T+E$. With $w\le96$ panel columns, $u=2^{-24}$ and
+$\gamma_j=ju/(1-ju)$, the [standard dot product bound](https://eprints.maths.manchester.ac.uk/2849/1/paper_eprint.pdf#page=16)
+gives $|E|\le\gamma_{w+2}|B||B|^T$ apart from underflow. Two of the
+roundings cover conversion of the operands.
+
+For each row the implementation subtracts an additional diagonal amount
+
+$$
+D_{ii}=1.01(w+2)u\sum_k |B_{ik}|\sum_j |B_{jk}|+10^{-21}.
+$$
+
+The factor 1.01 covers the denominator and double summations. The panel
+column sums must be below $10^8$. Even if single-precision subnormals
+flush to zero, at most $3072\cdot96$ products per row can each lose two
+input terms of size at most $10^8\cdot2^{-126}$ and subnormal intermediate
+results. The additive allowance covers their sum. Thus $D+E$ is
+symmetric diagonally dominant with nonnegative diagonal. It is positive
+semidefinite, so the updated trailing matrix is smaller in the
+positive semidefinite order. Every local allowance embeds in the original
+matrix on its trailing indices. Their sum preserves the same inequality.
+
+[The inertia check](../R/completeness_inertia.R) retains the double
+formation and triangular factor bounds. It adds an allowance for rounding
+the two double subtractions per update. For $p=\lceil n/96\rceil$, the
+additional bound is
+
+$$
+2\gamma^{(64)}_{2p}\big[
+ \sqrt n(\|A\|_1+|s|+d) + b\|x\|_2^2 + 2\|L\|_F^2
+\big],
+$$
+
+where the double bound uses R's machine epsilon, $d$ is the sum of the
+largest diagonal allowances across panels and $L$ is the computed factor.
+The first two terms cover the input and allowances. The panel products
+are bounded in sum by twice the squared Frobenius norm of the factor
+because the panels occupy disjoint parts of $L$. For two tails the check
+uses the larger bounds. The proof requires the final margin to exceed the
+combined error. Otherwise the ordinary count runs.
+
+## Refinement and diagnostics
+
+The guarded factor is a preconditioner. Each correction uses the original
+double residual. Projecting the inverse onto the complement of the
+preliminary vector cancels its rank-one update. Anderson acceleration
+uses the previous correction to improve convergence at close roots. A
+stalled correction retries the ordinary double factor and inverse iteration.
+
+The restart record reports guarded attempts, retained guarded factors,
+total factorizations, inverse solves and fresh residual checks. When the
+certificate reuses a guarded factor, it also records the diagonal allowance
+and the additional double update bound. The [regression test](../tests/testthat/test-lanczos-edge.R)
+uses a known cosine basis and nearly tied opposite ends to check the
+selected vector, cutoff, fallback and work counts.

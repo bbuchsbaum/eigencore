@@ -307,6 +307,11 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
       record$count_upper <- k
       record$cholesky_delta <- chol$delta
       if (isTRUE(chol$reused)) record$reused_cholesky <- TRUE
+      if (isTRUE(chol$guarded > 0L)) {
+        record$guarded_factors <- chol$guarded
+        record$diagonal_guard <- edge_trial$diagonal_guard
+        record$update_delta <- chol$update_delta
+      }
       return(finish("inertia_verified"))
     }
     record$cholesky_fallback <- chol$reason
@@ -472,15 +477,33 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
   # E and rho for the lower count. For LM, the opposite tail was bounded
   # with an unmodified triangle. factor_norm2 is the larger of the two.
   a <- edge_trial
+  guarded <- a$guarded_factors %||% 0L
+  attempted <- a$guarded_attempts %||% 0L
   if (k == 1L && isTRUE(a$accepted) && isTRUE(a$factored) &&
-      isTRUE(a$factorizations == length(signs)) &&
+      isTRUE(guarded >= 0L && guarded <= attempted && attempted <= length(signs)) &&
+      isTRUE(a$factorizations == length(signs) + attempted - guarded) &&
       isTRUE(a$sign %in% signs) && isTRUE(a$sign * values == E) &&
       isTRUE(!both || a$shift < 0) && isTRUE(a$bump > 0) &&
       isTRUE(a$deflator_norm2 > 0) && isTRUE(a$factor_norm2 > 0)) {
     m <- a$shift - E - rho
     delta <- delta_for(a$shift, a$bump, a$factor_norm2, a$deflator_norm2)
+    update_delta <- 0
+    if (guarded > 0L) {
+      # Each rounded panel product plus its diagonal allowance dominates
+      # the exact product in the positive semidefinite order (see
+      # src/guarded_cholesky.h). In addition to the double triangular
+      # solves and diagonal factors, bound two double subtractions per
+      # update. The sum of panel product norms is at most twice ||L||_F^2.
+      # diagonal_guard sums the largest allowance in each panel.
+      if (!isTRUE(a$diagonal_guard > 0) || !isTRUE(a$update_width > 0)) return(NULL)
+      terms <- sqrt(n) * (ctx$normA + abs(a$shift) + a$diagonal_guard) +
+        a$bump * a$deflator_norm2 + 2 * a$factor_norm2
+      update_delta <- 2 * g(2 * ceiling(n / a$update_width)) * terms
+      delta <- delta + update_delta
+    }
     if (is.finite(m) && is.finite(delta) && m > delta) {
-      return(list(verified = TRUE, reused = TRUE, factorizations = length(signs),
+      return(list(verified = TRUE, reused = TRUE, factorizations = a$factorizations,
+                  guarded = guarded, update_delta = update_delta,
                   margin = m, delta = delta, threshold = a$shift - delta))
     }
   }

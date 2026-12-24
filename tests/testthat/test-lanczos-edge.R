@@ -215,3 +215,44 @@ test_that("the dense two-column probe matches an independent operator including 
   expect_false(dense$intruder)
   expect_equal(abs(diag(crossprod(dense$Y, implicit$Y))), rep(1, 12L), tolerance = 1e-9)
 })
+
+test_that("a guarded update counts both tails and includes any double retry", {
+  skip_on_cran()
+  # A cosine basis gives known, delocalized eigenvectors. The short last
+  # panel and a close opposite tail exercise the lower-triangle boundary.
+  n <- 801L
+  j <- seq_len(n)
+  Q <- sqrt(2 / n) * cos((pi / n) * (j - .5) %o% (j - 1L))
+  Q[, 1L] <- 1 / sqrt(n)
+  set.seed(10927L)
+  bulk <- runif(n - 3L, -.76, .76)
+  for (gap in c(.05, 1e-5)) {
+    d <- c(1, -1 + gap, .8, bulk)
+    A <- tcrossprod(Q, t(d * t(Q)))
+    A <- (A + t(A)) / 2
+    fit <- eig_partial(A, 1L, largest_magnitude(), seed = 5432L,
+                       allow_dense_fallback = "never")
+    a <- fit$restart$edge_trial
+    proof <- fit$certificate$completeness
+    expect_true(fit$certificate$passed)
+    expect_equal(fit$values, 1, tolerance = 1e-11)
+    expect_gt(abs(sum(fit$vectors * Q[, 1L])), 1 - 1e-9)
+    expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 2e-8)
+    expect_identical(fit$certificate$target_completeness, "inertia_verified")
+    expect_true(proof$reused_cholesky)
+    expect_lt(proof$cholesky_delta, proof$margin)
+    expect_gt(proof$threshold_upper, -1)
+    expect_lt(proof$threshold_upper, -1 + gap)
+    expect_equal(proof$factorizations, a$factorizations)
+    expect_equal(a$factorizations, 2L + a$guarded_attempts - a$guarded_factors)
+    expect_equal(fit$operator_columns, a$steps + a$residual_checks + a$probe_columns)
+    if (a$guarded_attempts > 0L) {
+      expect_equal(a$guarded_attempts, 2L)
+      expect_equal(a$guarded_factors, if (gap > .01) 2L else 1L)
+      expect_equal(proof$guarded_factors, a$guarded_factors)
+      expect_gt(proof$diagonal_guard, 0)
+      expect_gt(proof$update_delta, 0)
+      expect_gt(proof$cholesky_delta, proof$update_delta)
+    }
+  }
+})

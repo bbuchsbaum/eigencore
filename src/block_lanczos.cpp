@@ -3437,7 +3437,8 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
                          "probe_columns",  "factorizations", "inverse_steps",
                          "factor_seconds", "solve_seconds",  "factored",
                          "sign",           "shift",          "bump",
-                         "deflator_norm2", "factor_norm2",   "single_steps", "corrections", ""};
+                         "deflator_norm2", "factor_norm2",   "single_steps", "corrections",
+                         "guarded_attempts", "guarded_factors", "diagonal_guard", "update_width", ""};
   SEXP detail = PROTECT(mkNamed(VECSXP, names));
   SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
   SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
@@ -3455,6 +3456,10 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   SET_VECTOR_ELT(detail, 13, ScalarReal(trial.frob2));
   SET_VECTOR_ELT(detail, 14, ScalarInteger(trial.single_steps));
   SET_VECTOR_ELT(detail, 15, ScalarInteger(trial.corrections));
+  SET_VECTOR_ELT(detail, 16, ScalarInteger(trial.guarded_attempts));
+  SET_VECTOR_ELT(detail, 17, ScalarInteger(trial.guarded_factors));
+  SET_VECTOR_ELT(detail, 18, ScalarReal(trial.diagonal_guard));
+  SET_VECTOR_ELT(detail, 19, ScalarInteger(guarded_cholesky::width));
   setAttrib(result, install("edge_trial"), detail);
   UNPROTECT(2);
   return result;
