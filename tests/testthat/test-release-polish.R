@@ -199,6 +199,33 @@ test_that("P25: the structure check reports exact symmetry for the dense Lanczos
   expect_equal(values(fit1), values(fit2), tolerance = 1e-10)
 })
 
+test_that("dense symmetry survives memo eviction but never follows a replaced source", {
+  flag <- eigencore:::dense_exact_symmetric_flag
+  A <- diag(3L)
+  op <- as_operator(A)
+  A[2, 1] <- 1e-12
+  almost <- as_operator(A)
+  # The norm memo drops all its entries when it fills. A solve may start
+  # at that boundary, or long after construction of a reusable plan.
+  other <- as_operator(diag(2L))
+  for (i in seq_len(513L)) {
+    eigencore:::operator_memoised_value(other, paste0("eviction.", i), TRUE)
+  }
+  expect_true(flag(op))
+  expect_false(flag(almost))
+  saved <- unserialize(serialize(op, NULL))
+  expect_true(flag(saved))
+  saved$cache$dense_exact_symmetric <- NULL
+  expect_true(is.na(flag(saved)))
+  changed <- op
+  changed$metadata$source <- A
+  expect_true(is.na(flag(changed)))
+  changed <- op
+  changed$apply <- almost$apply
+  expect_true(is.na(flag(changed)))
+  expect_true(flag(op))
+})
+
 test_that("P26: the parallel work threshold sets team sizes, never results", {
   skip_if_not(isTRUE(eigencore:::native_thread_info()[["openmp"]] == 1L),
               "built without OpenMP")

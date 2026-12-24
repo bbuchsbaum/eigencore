@@ -183,20 +183,21 @@ as_operator.matrix <- function(x, ...) {
     name = "dense_matrix",
     metadata = list(source = x, native = TRUE)
   )
-  # P25: the same pass decided exact symmetry; memoised for the dense Lanczos
-  # kernel (dsymv), so it does not rescan the matrix.
-  operator_memoised_value(op, "dense_exact_symmetric", isTRUE(flags[[3L]]))
+  # Exact symmetry controls the dense Lanczos route. Keep this construction
+  # fact with the operator. The session memo can clear between plan and solve.
+  op$cache$dense_exact_symmetric <- isTRUE(flags[[3L]])
   op
 }
 
 # Exact-symmetry flag of a dense double operator source for the native dense
-# Lanczos kernel: the memoised result of the construction-time structure
-# check, or NA (the kernel then checks itself). The memo is keyed to the
-# operator's construction-time metadata, so a replaced source never inherits
-# a stale flag.
+# Lanczos kernel. A derived operator, an old plan without the flag, or a
+# replaced source must let the kernel check the matrix itself.
 #' @keywords internal
 dense_exact_symmetric_flag <- function(op) {
-  flag <- operator_memoised_value(op, "dense_exact_symmetric", NA)
+  cache <- op$cache
+  if (!operator_identity_cache_matches(op, cache) ||
+      !identical(op$apply, cache$wrapped_apply)) return(NA)
+  flag <- cache$dense_exact_symmetric
   if (is.logical(flag) && length(flag) == 1L) flag else NA
 }
 
