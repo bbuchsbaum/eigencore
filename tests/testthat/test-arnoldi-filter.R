@@ -84,6 +84,20 @@ test_that("projection on A distinguishes aliases of the search polynomial", {
   }
 })
 
+test_that("two probes agree on a tied ring behind thirteenth-power aliases", {
+  set.seed(8345)
+  z <- 2 * exp(1i * (.027 + 2 * pi * (0:3) / 13))
+  next_ring <- 1.9995 * exp(1i * seq(.27, 2.74, length.out = 8L))
+  bulk <- runif(256, .6, 1.15) * exp(1i * runif(256, .18, 2.82))
+  A <- filter_blocks(c(z, next_ring, bulk))
+  fit <- eig_partial(A, 8L, largest_magnitude(), tol = 1e-8, seed = 350L,
+                     left_vectors = "none", allow_dense_fallback = "never")
+  expect_true(fit$certificate$passed)
+  dist <- Mod(outer(c(z, Conj(z)), fit$values, "-"))
+  expect_true(all(rowSums(dist < 1e-7) == 1L))
+  expect_true(all(colSums(dist < 1e-7) == 1L))
+})
+
 test_that("a failed Taylor trial charges residual, merge and norm checks separately", {
   # A borderline trial can fail its initial residual test, or pass that
   # test and fail the unfiltered probe. Count the actual calls on this BLAS.

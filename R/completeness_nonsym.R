@@ -182,6 +182,32 @@ nonsym_probe_agree <- function(a, b, resolution, margin, wanted = 1L) {
   TRUE
 }
 
+# Two probes can resolve exactly the same group of roots in different
+# orders when the requested check ends inside a modulus tie. Compare more
+# roots in that case, including every occurrence at the cutoff. Require
+# a separated lower root in each retained space, tight residuals even on a
+# loose probe, and the same number of roots in the expanded windows.
+nonsym_tied_probe_agree <- function(a, b, wanted, resolution, margin) {
+  scale <- max(Mod(a$theta), Mod(b$theta), 0)
+  if (!is.finite(scale) || scale <= 0 || !is.finite(margin) || margin <= 0 ||
+      !is.finite(resolution)) return(FALSE)
+  tie <- min(margin, 256 * .Machine$double.eps * scale)
+  tight <- min(margin, sqrt(.Machine$double.eps) * scale)
+  window <- function(v) {
+    if (length(v$key) <= wanted || any(!is.finite(v$res))) return(0L)
+    ordered <- order(v$key, decreasing = TRUE)
+    cut <- v$key[ordered[wanted]]
+    group <- v$key >= cut - tie
+    if (sum(group) <= wanted || all(group) ||
+        !all(v$converged_values[group]) || any(v$res[group] > tight) ||
+        any(v$key[!group] + v$res[!group] >= cut - max(resolution, margin))) return(0L)
+    sum(group)
+  }
+  count <- window(a)
+  count > wanted && count == window(b) &&
+    nonsym_probe_agree(a, b, resolution = 0, margin = tight, wanted = count)
+}
+
 # Targets the probe can rank (the native Krylov-Schur target codes).
 #' @keywords internal
 nonsym_completeness_target_kind <- function(target) {
@@ -525,7 +551,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
        !is.null(getOption("eigencore.completeness_max_rounds")))) screen_width <- NULL
   # Grouping consecutive powers also works for an unrounded search.
-  panel_probe <- !is.null(screen_width) && kind == "largest_magnitude"
+  automatic_magnitude <- !is.null(screen_width) && kind == "largest_magnitude"
   if (isTRUE(guard_gap <= controls$crowded_gap)) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
@@ -615,7 +641,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       probe_controls$restarts <- restarts
       probe_controls$wanted <- wanted
       probe_controls$subspace <- subspace
-      probe_controls$panel_probe <- panel_probe && probe_tol > tol && probe_tol >= 1e-4
+      probe_controls$panel_probe <- automatic_magnitude && probe_tol > tol && probe_tol >= 1e-4
       if (screen) probe_controls$screen_edge <- edge
       probe <- if (ncol(Q) >= op$dim[[1L]]) {
         # The returned subspace is the whole space: the complement is empty.
@@ -638,6 +664,20 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       }
       record$probe_converged <<- probe$converged
       record$exhausted <<- probe$exhausted
+      probe
+    }
+    # A small dense complement can be checked in full. If the tight
+    # search stalls too, spend the remaining work on that decomposition
+    # before attempting a merge with a poorly resolved basis.
+    tight_probe <- function(wanted, subspace, stream) {
+      full_retry <- automatic_magnitude && can_exhaust && subspace < nc &&
+        is.matrix(source_or_null(op))
+      limit <- if (full_retry) min(controls$restarts, 100L) else controls$restarts
+      probe <- run_probe(tol, restarts = limit, wanted = wanted,
+                         subspace = subspace, stream = stream)
+      if (full_retry && !isTRUE(probe$converged) && !isTRUE(probe$exhausted)) {
+        probe <- run_probe(tol, wanted = wanted, subspace = nc, stream = stream)
+      }
       probe
     }
     # Screen at a loose tolerance with a short restart budget (a clean
@@ -676,7 +716,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         # On a stalled screen the full complement avoids up to a thousand
         # restarts that can repeatedly converge the same angular sector.
         if (!isTRUE(probe$converged) && can_exhaust) subspace <- nc
-        probe <- run_probe(tol, wanted = wanted, subspace = subspace, stream = stream)
+        probe <- tight_probe(wanted, subspace, stream)
         verdict <- assess(probe)
         screened <- FALSE
       }
@@ -734,12 +774,13 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
             if (any(nxt$verdict$suspect)) pass <- nxt else unresolved <- TRUE
             break
           }
+          resolution <- max(prev$probe$tolerance, nxt$probe$tolerance) * scale
+          allowance <- max(prev$verdict$margin, nxt$verdict$margin)
           if (isTRUE(nxt$probe$exhausted) ||
-              nonsym_probe_agree(
-                prev$verdict, nxt$verdict,
-                wanted = prev$wanted,
-                resolution = max(prev$probe$tolerance, nxt$probe$tolerance) * scale,
-                margin = max(prev$verdict$margin, nxt$verdict$margin))) {
+              nonsym_probe_agree(prev$verdict, nxt$verdict, resolution, allowance,
+                                 wanted = prev$wanted) ||
+              (automatic_magnitude && nonsym_tied_probe_agree(
+                prev$verdict, nxt$verdict, prev$wanted, resolution, allowance))) {
             pass <- nxt
             break
           }
@@ -853,8 +894,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         screen_merge) {
       # The screen-basis merge fell short: fall back to the solve-tolerance
       # probe and its merge, as without the shortcut.
-      probe <- run_probe(tol, wanted = pass$wanted, subspace = pass$subspace,
-                         stream = round)
+      probe <- tight_probe(pass$wanted, pass$subspace, round)
       verdict <- assess(probe)
       margin <- verdict$margin
       confirmed <- verdict$confirmed

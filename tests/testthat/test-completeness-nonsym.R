@@ -208,6 +208,61 @@ test_that("boundary helpers: edge spacing and probe agreement (P27)", {
                                      resolution = 1e-4, margin = 0))
 })
 
+test_that("probe agreement can include a complete tie but never part of one", {
+  group <- function(theta) {
+    n <- length(theta)
+    list(theta = theta, key = Mod(theta), res = rep(1e-12, n),
+         converged_values = rep(TRUE, n))
+  }
+  a <- group(c(1i, -1i, 1, -1, .8))
+  b <- group(c(1, -1, 1i, -1i, .75))
+  match_group <- function(x) {
+    eigencore:::nonsym_tied_probe_agree(a, x, 2L, 1e-4, 2e-8)
+  }
+  # The partial windows are disjoint. Comparing all four identifies
+  # the same roots even though their order is arbitrary.
+  expect_false(eigencore:::nonsym_probe_agree(a, b, 1e-4, 2e-8, 2L))
+  expect_true(match_group(b))
+  expect_false(match_group(group(c(1, -1, 1i, .75))))
+  expect_false(match_group(group(c(1, -1, 1, -1, .75))))
+  expect_false(match_group(group(c(1, -1, 1i, -1i))))
+  expect_false(match_group(group(c(1, -1, 1i, -1i, 1 - 1e-5))))
+  expect_false(match_group(group(c(1, -1, 1i, -1i * (1 - 1e-7), .75))))
+  wrong <- exp(1i * (pi / 2 - 1e-6))
+  expect_false(match_group(group(c(1, -1, wrong, Conj(wrong), .75))))
+  partial <- b
+  partial$converged_values[3L] <- FALSE
+  expect_false(match_group(partial))
+  loose <- b
+  loose$res[1L] <- 1e-5
+  expect_false(match_group(loose))
+  loose$res[1L] <- NA_real_
+  expect_false(match_group(loose))
+})
+
+test_that("a stalled tight complement search can recover a crowded dense ring", {
+  skip_on_cran()
+  ring <- nonsym_ring_matrix(727L, 103L, 4e-4, 99268L)
+  fit <- eig_partial(ring$A, 12L, largest_magnitude(), seed = 9L,
+                     left_vectors = "none", allow_dense_fallback = "never")
+  expect_true(fit$certificate$passed)
+  expected <- ring$values[order(-Mod(ring$values))[1:12]]
+  distance <- Mod(outer(expected, fit$values, "-"))
+  expect_true(all(rowSums(distance < 1e-7) == 1L))
+  expect_true(all(colSums(distance < 1e-7) == 1L))
+  check <- fit$certificate$completeness
+  expect_equal(fit$matvecs, sum(fit$restart$attempt_history$matvecs) + check$operator_columns)
+  # A merge rechecks the whole result. Legacy matvecs includes that
+  # block, whereas typed work reports all residual blocks separately.
+  attempts <- nrow(fit$restart$attempt_history)
+  checks <- attempts + check$merge_certifications
+  # A real dense operator applies the real and imaginary columns
+  # together for each complex residual block.
+  expect_equal(work(fit)$certification_operator_block_calls, checks)
+  expect_equal(work(fit)$certification_operator_columns, 2L * 12L * checks)
+  expect_equal(work(fit)$operator_columns, fit$matvecs - 12L * check$merge_certifications)
+})
+
 test_that("the dense complement limit respects explicit memory controls", {
   ctl <- eigencore:::nonsym_completeness_controls
   old <- options(eigencore.nonsym_probe_exhaust_limit = NULL)
