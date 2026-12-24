@@ -47,11 +47,12 @@ def comparison_panels(draws):
             for sample in draws for prefix, reps in (("main", 6), ("prior", 6), ("focus", 7))}
 
 
+EXTREMES = comparison_panels((27, 28))
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
-PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP}
+PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES}
 
 
 @lru_cache(maxsize=None)
@@ -185,6 +186,8 @@ def main():
     parser.add_argument("--confirmation", action="store_true",
                         help="Use fresh draws 14 and 15 and require the rank 6-12 study")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--extremes", action="store_const", dest="study", const=EXTREMES,
+                       help="Check the three builds and competitors on draws 27 and 28")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,
                        help="Check the three builds and competitors on draws 25 and 26")
     group.add_argument("--validation", action="store_const", dest="study", const=VALIDATION,
