@@ -48,11 +48,12 @@ def comparison_panels(draws):
 
 
 EXTREMES = comparison_panels((27, 28))
+EDGE = comparison_panels((29, 30))
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
-PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES}
+PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES, **EDGE}
 
 
 @lru_cache(maxsize=None)
@@ -188,6 +189,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--extremes", action="store_const", dest="study", const=EXTREMES,
                        help="Check the three builds and competitors on draws 27 and 28")
+    group.add_argument("--edge", action="store_const", dest="study", const=EDGE,
+                       help="Check the three builds and competitors on draws 29 and 30")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,
                        help="Check the three builds and competitors on draws 25 and 26")
     group.add_argument("--validation", action="store_const", dest="study", const=VALIDATION,

@@ -49,14 +49,14 @@ if [ "$#" -eq 0 ]; then
 fi
 for panel in "$@"; do
     case "$panel" in
-        main9|main10|main14|main15|main21|main22|main23|main24|main2[5-8]) paired "$panel" 18 "${panel#main}" ;;
-        prior14|prior15|prior21|prior22|prior23|prior24|prior2[5-8])
+        main9|main10|main14|main15|main21|main22|main23|main24|main2[5-9]|main30) paired "$panel" 18 "${panel#main}" ;;
+        prior14|prior15|prior21|prior22|prior23|prior24|prior2[5-9]|prior30)
             measure "$panel" 18 benchmarks/compare-eigen-builds.R \
                 "${PREVIOUS_LIB:?Set PREVIOUS_LIB to the previous candidate library}" \
                 "$R_LIBS" "$inputs" "$dest/$panel.csv" "${panel#prior}" 6 ;;
         main-transition) paired "$panel" 12 18 ;;
         main-applications) paired "$panel" 5 applications ;;
-        focus9|focus10|focus14|focus15|focus21|focus22|focus23|focus24|focus2[5-8])
+        focus9|focus10|focus14|focus15|focus21|focus22|focus23|focus24|focus2[5-9]|focus30)
             measure "$panel" 18 "$driver" --profile=focus --sample="${panel#focus}" \
                 --load-inputs="$inputs" --settings=extended --reps=7 ;;
         transition)
