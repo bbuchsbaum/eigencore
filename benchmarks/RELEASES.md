@@ -1,5 +1,61 @@
 # eigencore benchmark results
 
+## 2.0.0 real-part targets and matrix sizes, 24 December 2026
+
+**Eigencore won 17 of the 24 original cases, up from four in the draft.**
+It beat the draft on all 24, averaging 1.74× its speed. On two new draws
+it won 16 of 24 with Accelerate and nine with OpenBLAS. The difference
+between libraries came entirely from the dense single-vector cases.
+
+| Problem | [Draft](eigen-2.0.0.csv) | [Original, Accelerate](eigen-2.0.0-real-original.csv) | Original vs upstream | [New, Accelerate](eigen-2.0.0-real.csv) | [New, OpenBLAS](eigen-2.0.0-real-openblas.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 · 1.37× | 98.25× | 4/4 · 1.45× | 4/4 · 1.47× |
+| General nonsymmetric | 1/8 | 5/8 · 1.16× | 2.79× | 4/8 · 1.00× | 4/8 · 0.99× |
+| Leading dense eigenvector | 1/12 | 8/12 · 1.17× | 4.53× | 8/12 · 1.13× | 1/12 · 0.55× |
+| **Three groups** | 4/24 | 17/24 · 1.20× | 6.43× | 16/24 · 1.13× | 9/24 · 0.79× |
+| Sparse symmetric, 20–60 vectors | 12/12 | 11/12 · 1.34× | 1.98× | 12/12 · 1.35× | 9/12 · 1.10× |
+
+Wins compare with the fastest qualifying setting of RSpectra or, for
+symmetric problems, PRIMME. Each setting had to return the requested set
+in all seven rounds. The ratios are geometric means of competitor time
+divided by eigencore time, using the median for each matrix. Above one
+favors eigencore. The upstream column compares with `8847ab2`. Default
+RSpectra qualified on 23 new target cases. Eigencore beat it on 19 with
+Accelerate and ten with OpenBLAS. The [OpenBLAS replay](eigen-2.0.0-real-replay.csv)
+on draws 29 and 30 gave 11/24 against the fastest qualifying settings.
+
+![Speed ratios on draws 31 and 32. OpenBLAS trails on five of the six single-vector problems. Both libraries lead on triangular blocks and at higher sparse ranks.](eigen-2.0.0-real.png)
+
+### Eight sizes per problem
+
+These 80 additional matrices vary in dimension and, for general problems,
+the requested number of eigenpairs. The real-part cases cover both ends
+of the spectrum. We report these results separately.
+
+| Problem | [Accelerate](eigen-2.0.0-real-sizes.csv) | [OpenBLAS](eigen-2.0.0-real-sizes-openblas.csv) |
+|---|---:|---:|
+| Triangular nonsymmetric | 13/16 · 1.27× | 12/16 · 1.28× |
+| General, largest magnitude | 8/16 · 0.99× | 8/16 · 0.97× |
+| General, extreme real part | 14/16 · 1.47× | 14/16 · 1.48× |
+| Leading dense, covariance and indefinite | 19/24 · 1.23× | 0/24 · 0.56× |
+| Leading dense, decaying spectrum | 0/8 · 0.43× | 0/8 · 0.40× |
+| **All sizes** | 54/80 · 1.11× | 34/80 · 0.86× |
+
+The real-part solver beat the previous build (`6ec0df4`) in 15/16
+Accelerate cases and 11/16 OpenBLAS cases. The OpenBLAS dense solver
+improved on 28/32 cases but still lost all 32 external comparisons.
+On the separate draws 31 and 32 the factorization took 67% of total
+time on medium covariance matrices and 77% on indefinite magnitude
+requests. Decaying spectra required no factorization and still lost
+to PRIMME.
+
+All 5,776 timed eigencore solves passed the residual and requested-set
+checks. Every win in the three target groups survived dropping any one
+round and reselecting the fastest eligible competitor. CPU time gave the
+same totals on the original matrices and in the size study, and 14 and
+eight wins on the two new draws. Results apply to one thread on one
+Apple M3 Max. See the [protocol, two amendments and reproduction steps](../docs/plans/2.0.0-integration.md#real-part-targets-and-matrix-sizes).
+
 ## 2.0.0 extreme eigenpairs, 24 December 2026
 
 **On the original matrices, eigencore won 17 of 24 comparisons
