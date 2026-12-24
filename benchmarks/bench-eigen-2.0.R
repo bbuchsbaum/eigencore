@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:30))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:40))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -140,12 +140,32 @@ if (profile == "focus") {
     })
   }
   # Keep dimensions fixed when drawing fresh matrices for the same task.
-  if (sample_id %in% c(9:10, 14:15, 21:30)) {
+  if (sample_id %in% c(9:10, 14:15, 21:32)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
       x
     })
+  }
+  # Separate size study for the three original gaps. Each requested
+  # nonsymmetric rank occurs at two sizes and both real-part directions.
+  # The LAPACK reference can add one root to complete a conjugate pair.
+  if (sample_id %in% 33:40) {
+    j <- sample_id - 33L
+    k <- c(4L, 7L, 9L, 11L, 11L, 9L, 7L, 4L)[j + 1L]
+    cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
+                     "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
+    cases$directed4$n <- 5341L + 1117L * j
+    cases$directed6$n <- 9239L + 1907L * j
+    for (id in c("sparse_mod", "sparse_real", "dense_mod", "dense_real")) {
+      cases[[id]]$n <- if (startsWith(id, "sparse")) 631L + 199L * j else 527L + 170L * j
+      cases[[id]]$k <- k
+    }
+    cases$sparse_real$which <- if (j %% 2L) "LR" else "SR"
+    cases$dense_real$which <- if (j %% 2L) "SR" else "LR"
+    for (id in c("cov_mid", "indefinite", "lower", "decay")) {
+      cases[[id]]$n <- 777L + 211L * j
+    }
   }
   # Hold size and expected degree fixed while varying target and rank.
   # Each cell uses a different matrix. Keep this study separate from the

@@ -24,7 +24,9 @@ panel <- function(x, id) {
   stopifnot(all(d$n[7:9] == c(823, 1939, 3271)))
   d
 }
-draws <- if ("focus29" %in% x$panel) {
+draws <- if ("focus31" %in% x$panel) {
+  31:32
+} else if ("focus29" %in% x$panel) {
   29:30
 } else if ("focus27" %in% x$panel) {
   27:28

@@ -42,18 +42,21 @@ ORIGINAL = {
 }
 
 
-def comparison_panels(draws):
-    return {f"{prefix}{sample}": (sample, reps, FOCUS)
+def comparison_panels(draws, cases=FOCUS):
+    return {f"{prefix}{sample}": (sample, reps, cases)
             for sample in draws for prefix, reps in (("main", 6), ("prior", 6), ("focus", 7))}
 
 
 EXTREMES = comparison_panels((27, 28))
 EDGE = comparison_panels((29, 30))
+REAL = comparison_panels((31, 32))
+SIZES = comparison_panels(range(33, 41), GENERAL + ("cov_mid", "indefinite", "lower", "decay"))
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
-PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES, **EDGE}
+PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
+          **EDGE, **REAL, **SIZES}
 
 
 @lru_cache(maxsize=None)
@@ -191,6 +194,10 @@ def main():
                        help="Check the three builds and competitors on draws 27 and 28")
     group.add_argument("--edge", action="store_const", dest="study", const=EDGE,
                        help="Check the three builds and competitors on draws 29 and 30")
+    group.add_argument("--real", action="store_const", dest="study", const=REAL,
+                       help="Check the three builds and competitors on draws 31 and 32")
+    group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
+                       help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,
                        help="Check the three builds and competitors on draws 25 and 26")
     group.add_argument("--validation", action="store_const", dest="study", const=VALIDATION,

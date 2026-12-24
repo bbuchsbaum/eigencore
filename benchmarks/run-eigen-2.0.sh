@@ -49,15 +49,20 @@ if [ "$#" -eq 0 ]; then
 fi
 for panel in "$@"; do
     case "$panel" in
-        main9|main10|main14|main15|main21|main22|main23|main24|main2[5-9]|main30) paired "$panel" 18 "${panel#main}" ;;
-        prior14|prior15|prior21|prior22|prior23|prior24|prior2[5-9]|prior30)
-            measure "$panel" 18 benchmarks/compare-eigen-builds.R \
+        main9|main10|main14|main15|main2[1-9]|main3[0-2]) paired "$panel" 18 "${panel#main}" ;;
+        main3[3-9]|main40) paired "$panel" 10 "${panel#main}" ;;
+        prior14|prior15|prior2[1-9]|prior3[0-9]|prior40)
+            n=18
+            if [ "${panel#prior}" -ge 33 ]; then n=10; fi
+            measure "$panel" "$n" benchmarks/compare-eigen-builds.R \
                 "${PREVIOUS_LIB:?Set PREVIOUS_LIB to the previous candidate library}" \
                 "$R_LIBS" "$inputs" "$dest/$panel.csv" "${panel#prior}" 6 ;;
         main-transition) paired "$panel" 12 18 ;;
         main-applications) paired "$panel" 5 applications ;;
-        focus9|focus10|focus14|focus15|focus21|focus22|focus23|focus24|focus2[5-9]|focus30)
-            measure "$panel" 18 "$driver" --profile=focus --sample="${panel#focus}" \
+        focus9|focus10|focus14|focus15|focus2[1-9]|focus3[0-9]|focus40)
+            n=18
+            if [ "${panel#focus}" -ge 33 ]; then n=10; fi
+            measure "$panel" "$n" "$driver" --profile=focus --sample="${panel#focus}" \
                 --load-inputs="$inputs" --settings=extended --reps=7 ;;
         transition)
             measure "$panel" 12 "$driver" --profile=focus --sample=18 \

@@ -76,7 +76,7 @@ class ThreeBuildComparison(unittest.TestCase):
         used = set(audit["ORIGINAL"]) | set(audit["REPLAY"])
         for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24)),
                              ("FOLLOWUP", (25, 26)), ("EXTREMES", (27, 28)),
-                             ("EDGE", (29, 30))):
+                             ("EDGE", (29, 30)), ("REAL", (31, 32))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
@@ -90,6 +90,18 @@ class ThreeBuildComparison(unittest.TestCase):
                 self.assertEqual(reps * sum(map(len, methods)), 216 if paired else 798)
                 if paired:
                     self.assertEqual(methods[0], ["upstream", "eigencore"])
+
+    def test_size_study_keeps_both_builds_and_every_external_setting(self):
+        self.assertEqual(len(audit["SIZES"]), 24)
+        for sample in range(33, 41):
+            for prefix in ("main", "prior", "focus"):
+                name = f"{prefix}{sample}"
+                draw, reps, cases = audit["SIZES"][name]
+                self.assertEqual(draw, sample)
+                self.assertEqual(cases, audit["GENERAL"] + ("cov_mid", "indefinite", "lower", "decay"))
+                extended = prefix == "focus"
+                timed = reps * sum(len(audit["schedule"](name, case, extended)) for case in cases)
+                self.assertEqual(timed, 462 if extended else 120)
 
     def test_reselect_after_omitting_a_round_without_readmitting_failures(self):
         def rounds(*times):
