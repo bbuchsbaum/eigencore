@@ -551,7 +551,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
        !is.null(getOption("eigencore.completeness_max_rounds")))) screen_width <- NULL
   # Grouping consecutive powers also works for an unrounded search.
-  automatic_magnitude <- !is.null(screen_width) && kind == "largest_magnitude"
+  automatic_panel <- !is.null(screen_width) &&
+    kind %in% c("largest_magnitude", "largest_real", "smallest_real")
+  automatic_magnitude <- automatic_panel && kind == "largest_magnitude"
   if (isTRUE(guard_gap <= controls$crowded_gap)) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
@@ -641,7 +643,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       probe_controls$restarts <- restarts
       probe_controls$wanted <- wanted
       probe_controls$subspace <- subspace
-      probe_controls$panel_probe <- automatic_magnitude && probe_tol > tol && probe_tol >= 1e-4
+      probe_controls$panel_probe <- automatic_panel && probe_tol > tol && probe_tol >= 1e-4
       if (screen) probe_controls$screen_edge <- edge
       probe <- if (ncol(Q) >= op$dim[[1L]]) {
         # The returned subspace is the whole space: the complement is empty.

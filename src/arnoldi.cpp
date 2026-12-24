@@ -418,6 +418,12 @@ struct ArnoldiTarget {
   int count;
 };
 
+static bool arnoldi_panel_target(const ArnoldiTarget& target) {
+  return target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE ||
+         target.code == ARNOLDI_TARGET_LARGEST_REAL ||
+         target.code == ARNOLDI_TARGET_SMALLEST_REAL;
+}
+
 static inline double arnoldi_target_key(const ArnoldiTarget& target, double re, double im) {
   switch (target.code) {
   case ARNOLDI_TARGET_NEAREST_SET: {
@@ -774,7 +780,7 @@ static SEXP native_krylov_schur_impl(void* impl,
                               : (m_limit > m && k >= 4 && k <= 12 && tol >= 1e-12);
   bool panels = allow_panels && eligible && n >= 512 && n <= 2048 &&
     m >= 28 && m_limit <= 96 && m_limit < n_eff &&
-    target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE &&
+    arnoldi_panel_target(target) &&
     (m + extra + 1) * width <= m * m && arnoldi_panel::available();
   int grouped = 0, discarded = 0;
   int max_keep = (m < n_eff) ? m - 1 : m;
@@ -1517,7 +1523,7 @@ extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP A_, SEXP start_, SEXP k_,
   return native_krylov_schur_impl(
     &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_), m, target,
     asReal(tol_), asInteger(maxit_), nullptr, 0, limit, nullptr,
-    adaptive && target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE
+    adaptive && arnoldi_panel_target(target)
   );
   EIGENCORE_ENTRY_END
 }
