@@ -4,11 +4,13 @@ import csv
 import io
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 
 
 summary = runpy.run_path(str(Path(__file__).with_name("summarize-eigen-2.0.py")))
 audit = runpy.run_path(str(Path(__file__).with_name("audit-eigen-2.0.py")))
+interface = runpy.run_path(str(Path(__file__).with_name("audit-eigs-sym-2.0.py")))
 
 
 def matched_rows():
@@ -76,6 +78,10 @@ class ThreeBuildComparison(unittest.TestCase):
         check = audit["check_clock"]
         check("focus31", {}, "historical")
         check("prior33", {"cpu_clock": "getrusage"}, "paired")
+        for panel in ("focus41", "prior42", "main43", "focus48"):
+            check(panel, {"cpu_clock": "getrusage"}, "dense")
+            with self.assertRaisesRegex(ValueError, "clock"):
+                check(panel, {"cpu_clock": "proc.time"}, "dense")
         for row in ({}, {"cpu_clock": "proc.time"}):
             with self.assertRaisesRegex(ValueError, "clock"):
                 check("focus40", row, "external")
@@ -87,7 +93,7 @@ class ThreeBuildComparison(unittest.TestCase):
         used = set(audit["ORIGINAL"]) | set(audit["REPLAY"])
         for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24)),
                              ("FOLLOWUP", (25, 26)), ("EXTREMES", (27, 28)),
-                             ("EDGE", (29, 30)), ("REAL", (31, 32))):
+                             ("EDGE", (29, 30)), ("REAL", (31, 32)), ("DENSE_SETUP", (41, 42))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
@@ -114,6 +120,18 @@ class ThreeBuildComparison(unittest.TestCase):
                 timed = reps * sum(len(audit["schedule"](name, case, extended)) for case in cases)
                 self.assertEqual(timed, 462 if extended else 120)
 
+    def test_decay_study_keeps_every_exponent_and_external_setting(self):
+        self.assertEqual(len(audit["DECAY"]), 18)
+        for sample in range(43, 49):
+            for prefix in ("main", "prior", "focus"):
+                name = f"{prefix}{sample}"
+                draw, reps, cases = audit["DECAY"][name]
+                self.assertEqual(draw, sample)
+                self.assertEqual(cases, ("power085", "power115", "power165"))
+                external = prefix == "focus"
+                timed = reps * sum(len(audit["schedule"](name, case, external)) for case in cases)
+                self.assertEqual(timed, 126 if external else 36)
+
     def test_reselect_after_omitting_a_round_without_readmitting_failures(self):
         def rounds(*times):
             return dict(enumerate(times, 1))
@@ -139,6 +157,42 @@ class ThreeBuildComparison(unittest.TestCase):
                 check(builds, "eigencore", bad, "external")
         with self.assertRaisesRegex(ValueError, "same binary"):
             check({"upstream": "a" * 32}, "previous", "a" * 32, "paired")
+
+
+class InterfaceComparison(unittest.TestCase):
+    def test_all_orders_layouts_and_certificates_are_required(self):
+        with TemporaryDirectory() as directory:
+            inputs = Path(directory)
+            rows = []
+            base = next(matched_rows())
+            for pos, case in enumerate(audit["DENSE"], 7):
+                path = inputs / f"draw-41-{case}.rds"
+                path.write_text(case)
+                seed = 3718219 + 10000019 * 41 + 71 * pos
+                for j, layout in enumerate(("full", "lower", "upper")):
+                    for rep, order in enumerate(("012", "120", "201", "210", "021", "102"), 1):
+                        for index in order:
+                            rows.append(dict(base, case=case, layout=layout, rep=rep,
+                                             engine=interface["methods"][int(index)], binary=index * 32,
+                                             input_md5=audit["fingerprint"](path), sample_id=41,
+                                             k="1", count="1", planned_reps="6", matrix_seed=seed,
+                                             solve_seed=seed + 10000 + rep, cpu_clock="getrusage",
+                                             requested_tol=1e-8, cpu_ms=1, triangle_hash=str(j) * 32))
+
+            def verify(trials):
+                return list(interface["verify"](trials, inputs, 41, {}, {}))
+
+            self.assertEqual(len(verify(rows)), 72)
+            for bad in (rows[:-1], rows + rows[:1], [rows[1], rows[0]] + rows[2:]):
+                with self.assertRaises(ValueError):
+                    verify(bad)
+            for key, value in (("binary", "1" * 32), ("triangle_hash", "9" * 32),
+                               ("certificate", "FALSE"), ("input_md5", ""), ("set_error", 1)):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify([dict(rows[0], **{key: value})] + rows[1:])
+            # A failed competitor stays in the audit but earns no speed ratio.
+            result = verify(rows[:2] + [dict(rows[2], valid="FALSE")] + rows[3:])
+            self.assertIsNone(result[1]["speedup"])
 
 
 if __name__ == "__main__":

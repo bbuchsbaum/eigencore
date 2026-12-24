@@ -50,13 +50,15 @@ def comparison_panels(draws, cases=FOCUS):
 EXTREMES = comparison_panels((27, 28))
 EDGE = comparison_panels((29, 30))
 REAL = comparison_panels((31, 32))
+DENSE_SETUP = comparison_panels((41, 42))
+DECAY = comparison_panels(range(43, 49), ("power085", "power115", "power165"))
 SIZES = comparison_panels(range(33, 41), GENERAL + ("cov_mid", "indefinite", "lower", "decay"))
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
 PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
-          **EDGE, **REAL, **SIZES}
+          **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY}
 
 
 @lru_cache(maxsize=None)
@@ -99,7 +101,7 @@ def check_build(builds, key, binary, label):
 
 
 def check_clock(panel, row, label):
-    if panel in SIZES:
+    if panel in SIZES or panel in DENSE_SETUP or panel in DECAY:
         require(row.get("cpu_clock") == "getrusage", f"Wrong process clock for {label}")
     else:
         # Earlier comparison files predate the explicit clock field.
@@ -135,6 +137,12 @@ def check_schedule(panel, rows, inputs, builds, versions, identities, three_buil
                 require(float(r["requested_tol"]) ==
                         (1e-10 if name.startswith("RSpectra.tight") else 1e-8),
                         f"Wrong tolerance for {label}")
+                if panel in DECAY:
+                    j = sample - 43
+                    n = (771, 1033, 1525, 1967, 2297, 2653)[j]
+                    target = ("LA", "SA", "LM")[(pos - 1 + j) % 3]
+                    require((r["n"], r["k"], r["target"], r["general"]) ==
+                            (str(n), "1", target, "FALSE"), f"Wrong spectrum for {label}")
                 previous = panel.startswith("prior") and name == "upstream"
                 package = "previous" if previous else name.split(".")[0]
                 require(versions.setdefault(package, r["version"]) == r["version"],
@@ -205,6 +213,10 @@ def main():
                        help="Check the three builds and competitors on draws 29 and 30")
     group.add_argument("--real", action="store_const", dest="study", const=REAL,
                        help="Check the three builds and competitors on draws 31 and 32")
+    group.add_argument("--setup", action="store_const", dest="study", const=DENSE_SETUP,
+                       help="Check the three builds and competitors on draws 41 and 42")
+    group.add_argument("--decay", action="store_const", dest="study", const=DECAY,
+                       help="Check the three exponents at six dimensions on draws 43 through 48")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,

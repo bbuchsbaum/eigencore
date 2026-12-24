@@ -49,26 +49,27 @@ if [ "$#" -eq 0 ]; then
 fi
 for panel in "$@"; do
     case "$panel" in
-        main3[3-9]|prior3[3-9]|focus3[3-9]|main40|prior40|focus40)
+        main3[3-9]|prior3[3-9]|focus3[3-9]|main4[0-8]|prior4[0-8]|focus4[0-8])
             if [ ! -f "${EIGENCORE_BENCH_CLOCK:-}" ]; then
                 echo "Set EIGENCORE_BENCH_CLOCK to the process-clock library. See docs/plans/2.0.0-integration.md." >&2
                 exit 2
             fi ;;
     esac
     case "$panel" in
-        main9|main10|main14|main15|main2[1-9]|main3[0-2]) paired "$panel" 18 "${panel#main}" ;;
+        main9|main10|main14|main15|main2[1-9]|main3[0-2]|main4[1-2]) paired "$panel" 18 "${panel#main}" ;;
         main3[3-9]|main40) paired "$panel" 10 "${panel#main}" ;;
-        prior14|prior15|prior2[1-9]|prior3[0-9]|prior40)
+        main4[3-8]) paired "$panel" 3 "${panel#main}" ;;
+        prior14|prior15|prior2[1-9]|prior3[0-9]|prior4[0-8])
             n=18
-            if [ "${panel#prior}" -ge 33 ]; then n=10; fi
+            case "${panel#prior}" in 3[3-9]|40) n=10 ;; 4[3-8]) n=3 ;; esac
             measure "$panel" "$n" benchmarks/compare-eigen-builds.R \
                 "${PREVIOUS_LIB:?Set PREVIOUS_LIB to the previous candidate library}" \
                 "$R_LIBS" "$inputs" "$dest/$panel.csv" "${panel#prior}" 6 ;;
         main-transition) paired "$panel" 12 18 ;;
         main-applications) paired "$panel" 5 applications ;;
-        focus9|focus10|focus14|focus15|focus2[1-9]|focus3[0-9]|focus40)
+        focus9|focus10|focus14|focus15|focus2[1-9]|focus3[0-9]|focus4[0-8])
             n=18
-            if [ "${panel#focus}" -ge 33 ]; then n=10; fi
+            case "${panel#focus}" in 3[3-9]|40) n=10 ;; 4[3-8]) n=3 ;; esac
             measure "$panel" "$n" "$driver" --profile=focus --sample="${panel#focus}" \
                 --load-inputs="$inputs" --settings=extended --reps=7 ;;
         transition)

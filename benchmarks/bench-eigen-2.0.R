@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:40))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:48))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -140,7 +140,7 @@ if (profile == "focus") {
     })
   }
   # Keep dimensions fixed when drawing fresh matrices for the same task.
-  if (sample_id %in% c(9:10, 14:15, 21:32)) {
+  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
@@ -166,6 +166,18 @@ if (profile == "focus") {
     for (id in c("cov_mid", "indefinite", "lower", "decay")) {
       cases[[id]]$n <- 777L + 211L * j
     }
+  }
+  # Vary decay on independent orthogonal similarities. Rotate the three
+  # requests so that each exponent gets each target at two dimensions.
+  if (sample_id %in% 43:48) {
+    j <- sample_id - 43L
+    n <- c(771L, 1033L, 1525L, 1967L, 2297L, 2653L)[j + 1L]
+    cases <- setNames(lapply(0:2, function(i) {
+      target <- c("LA", "SA", "LM")[(i + j) %% 3L + 1L]
+      sign <- if (target == "SA" || (target == "LM" && j %% 2L)) -1 else 1
+      list(family = "power", n = n, k = 1L, which = target, sign = sign,
+           exponent = c(.85, 1.15, 1.65)[i + 1L])
+    }), c("power085", "power115", "power165"))
   }
   # Hold size and expected degree fixed while varying target and rank.
   # Each cell uses a different matrix. Keep this study separate from the
@@ -310,8 +322,11 @@ make_case <- function(id, z) {
   } else if (id %in% c("power", "cluster")) {
     Q <- qr.Q(qr(matrix(rnorm(n * n), n)))
     top <- c(1, 1, 1, 1 - 1e-6 * (1:3), 0.9, 0.9, 0.85, 0.8)
-    full <- if (id == "power") seq_len(n)^(-if (confirm) 1.08 else if (held) 1.15 else 1) else
-      c(top, runif(n - length(top), 0, 0.7))
+    full <- if (!is.null(z$exponent)) {
+      z$sign * seq_len(n)^(-z$exponent)
+    } else if (id == "power") {
+      seq_len(n)^(-if (confirm) 1.08 else if (held) 1.15 else 1)
+    } else c(top, runif(n - length(top), 0, 0.7))
     A <- Q %*% (full * t(Q))
     A <- (A + t(A)) / 2
   } else if (id == "sparse_edge") {
@@ -597,7 +612,7 @@ audit <- function(z, result) {
 # On the smallest problems proc.time() can round a successful solve to
 # zero. Use process user + system time in microseconds for every size-study
 # method. Resolve the symbol on the warm-up, outside both timed regions.
-size_study <- sample_id %in% 33:40
+size_study <- sample_id %in% 33:48
 size_cpu <- local({
   clock <- NULL
   function() {
@@ -693,6 +708,10 @@ read_case <- function(id, directory = load_inputs) {
     3718219L + 10000019L * sample_id + 71L * index
   # is.finite() on implicit zeros would materialize a dense logical matrix.
   entries <- if (inherits(z$A, "sparseMatrix")) z$A@x else z$A
+  if (sample_id %in% 43:48) {
+    stopifnot(identical(z$exponent, spec$exponent), identical(z$sign, spec$sign),
+              identical(z$ref, spec$sign))
+  }
   stopifnot(!is.na(z$input_md5), identical(z$id, id), z$n > 0L,
             profile == "applications" || z$n == spec$n,
             identical(dim(z$A), c(z$n, z$n)), z$which == spec$which, z$seed == seed,
