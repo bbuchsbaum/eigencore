@@ -22,9 +22,9 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
   taylor <- kind != "largest_magnitude"
   # A power can place many arguments in the same angular sector.
   # Leave more expansion columns for larger wanted windows.
-  width <- if (!taylor && k >= 7L) 36L else 32L
+  width <- if (taylor) 32L else if (k >= 7L) 36L else 28L
   list(polynomial = if (taylor) "taylor" else "power",
-       degree = if (taylor) 12L else 7L, width = width, cycles = 8L,
+       degree = if (taylor) 12L else 13L, width = width, cycles = 8L,
        scale = switch(kind, largest_real = 6, smallest_real = -6, 1) / rms)
 }
 
@@ -33,10 +33,13 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
 # matrix. The extracted residual is always measured anew on A.
 sparse_arnoldi_trial_space <- function(op, start, k, filter, tol) {
   At <- native_arnoldi_kernel_transpose(native_arnoldi_kernel(op))
+  # The transformed residual only stops trial-space construction.
+  # Enforce the requested tolerance on A, including on aliased roots.
+  trial_tol <- if (filter$polynomial == "power") tol else tol / 10
   cycle <- .Call(
     eigencore_arnoldi_ks_filter, At@i, At@p, At@x, At@Dim, filter$scale,
     start, k, filter$width, filter$degree, filter$polynomial == "taylor",
-    max(100 * .Machine$double.eps, tol / 10), filter$cycles
+    max(100 * .Machine$double.eps, trial_tol), filter$cycles
   )
   m <- cycle$iterations
   cycle$schur_values <- NULL

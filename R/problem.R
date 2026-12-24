@@ -506,7 +506,13 @@ plan_solver.eigencore_eigen_problem <- function(
     if (isTRUE(certify) && isTRUE(execution$vectors) &&
         identical(execution$left_vectors, "none") && k <= 12L &&
         problem$A$dim[1L] <= 2048L) {
-      controls$complement_screen <- if (problem$target$kind == "largest_magnitude") 56L else 48L
+      if (problem$target$kind == "largest_magnitude") {
+        controls$max_subspace <- min(controls$max_subspace_limit,
+                                     max(36L, controls$max_subspace))
+        controls$complement_screen <- 56L
+      } else {
+        controls$complement_screen <- 48L
+      }
     }
   }
   if (identical(chosen, native_refined_arnoldi_label()) &&

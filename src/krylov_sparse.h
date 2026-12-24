@@ -11,16 +11,15 @@ namespace krylov {
 // Arnoldi usually stores A^T. An exactly symmetric Lanczos input is
 // already its own transpose. In either case, pack groups of short rows
 // by length once per solve, retaining the summation order within a row.
-struct ShortRows {
+template<int lanes, int tail>
+struct PackedRows {
   CSCOperator* matrix;
   bool transposed;
-  static constexpr int tail = 17;
   int ends[tail + 1] = {};
   int* order = nullptr;
   int calls = 0;
   double* values = nullptr;
   int* indices = nullptr;
-  static constexpr int lanes = 16;
 
   void group(int n, EigencoreWorkspace* workspace) {
     const int* p = matrix->col_ptr;
@@ -89,11 +88,12 @@ struct ShortRows {
   }
 };
 
-inline int apply_csc(void* impl, EigencoreTranspose op,
+template <class Rows>
+inline int apply_rows(void* impl, EigencoreTranspose op,
                      int64_t block_cols, const double* X,
                      int64_t ldx, double alpha, double beta,
                      double* Y, int64_t ldy, EigencoreWorkspace* workspace) {
-  auto* rows = static_cast<ShortRows*>(impl);
+  auto* rows = static_cast<Rows*>(impl);
   CSCOperator* mat = rows->matrix;
   const int n = static_cast<int>(mat->cols);
   if (rows->transposed) {
@@ -124,6 +124,13 @@ inline int apply_csc(void* impl, EigencoreTranspose op,
   }
   return eigencore_csc_apply(mat, op, block_cols, X, ldx, alpha, beta, Y, ldy, workspace);
 }
+
+// Shorter packets leave fewer scalar rows in the small, irregular
+// matrices used by Arnoldi. The two layouts have the same memory cap.
+using ShortRows = PackedRows<16, 17>;
+using ArnoldiRows = PackedRows<8, 21>;
+constexpr auto apply_csc = apply_rows<ShortRows>;
+constexpr auto apply_arnoldi_csc = apply_rows<ArnoldiRows>;
 
 }  // namespace krylov
 #endif

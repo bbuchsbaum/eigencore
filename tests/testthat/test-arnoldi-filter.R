@@ -64,22 +64,24 @@ test_that("the retained trial space preserves residuals on the unscaled operator
   }
 })
 
-test_that("projection on A distinguishes roots that have the same seventh power", {
-  set.seed(842)
-  z <- 2 * exp(2i * pi * (1:3) / 7)
-  A <- filter_blocks(c(z, 1.91 + .1i, runif(252, -.9, .9) + .11i))
-  fit <- eig_partial(A, 6L, largest_magnitude(), seed = 88L, left_vectors = "none",
-                     allow_dense_fallback = "never")
-  expect_true(fit$certificate$passed)
-  ref <- c(z, Conj(z))
-  dist <- Mod(outer(ref, fit$values, "-"))
-  expect_true(all(rowSums(dist < 1e-7) == 1L))
-  expect_true(all(colSums(dist < 1e-7) == 1L))
-  tr <- fit$restart$polynomial_trial
-  expect_identical(tr$polynomial, "power")
-  expect_equal(tr$attempt$matvecs, tr$degree * tr$filtered_products + tr$projection_columns)
-  expect_equal(work(fit)$operator_columns, fit$matvecs)
-  expect_lt(work(fit)$operator_block_calls, fit$matvecs)
+test_that("projection on A distinguishes aliases of the search polynomial", {
+  for (degree in c(7L, 13L)) {
+    set.seed(842)
+    z <- 2 * exp(2i * pi * (1:3) / degree)
+    A <- filter_blocks(c(z, 1.91 + .1i, runif(252, -.9, .9) + .11i))
+    fit <- eig_partial(A, 6L, largest_magnitude(), seed = 88L, left_vectors = "none",
+                       allow_dense_fallback = "never")
+    expect_true(fit$certificate$passed)
+    ref <- c(z, Conj(z))
+    dist <- Mod(outer(ref, fit$values, "-"))
+    expect_true(all(rowSums(dist < 1e-7) == 1L))
+    expect_true(all(colSums(dist < 1e-7) == 1L))
+    tr <- fit$restart$polynomial_trial
+    expect_identical(tr$polynomial, "power")
+    expect_equal(tr$attempt$matvecs, tr$degree * tr$filtered_products + tr$projection_columns)
+    expect_equal(work(fit)$operator_columns, fit$matvecs)
+    expect_lt(work(fit)$operator_block_calls, fit$matvecs)
+  }
 })
 
 test_that("a failed Taylor trial charges residual, merge and norm checks separately", {

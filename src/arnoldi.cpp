@@ -594,6 +594,8 @@ struct ArnoldiKrylovSchurResult {
   double restart_seconds;
 };
 
+#include "arnoldi_panel.h"
+
 // A polynomial search retains a basis X, but its projected matrix is
 // unrelated to the residuals we need. Form A X = X T + Q R with the
 // original sparse matrix. The restart buffer holds the product and then
@@ -635,7 +637,8 @@ static SEXP native_krylov_schur_impl(void* impl,
                                      const double* D = nullptr,
                                      int dcols = 0,
                                      int subspace_limit = 0,
-                                     CSCOperator* original_t = nullptr) {
+                                     CSCOperator* original_t = nullptr,
+                                     bool allow_panels = false) {
   if (n64 < 1 || max_subspace < 1 || k < 1) {
     error("native Krylov-Schur Arnoldi requires positive dimensions");
   }
@@ -763,6 +766,17 @@ static SEXP native_krylov_schur_impl(void* impl,
 
   EigencoreWorkspace workspace = {0, 0, nullptr, 0};
   ArnoldiKrylovSchurResult state = {0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0};
+  // Restrict grouped expansions to adaptive dense searches and loose
+  // complement probes. A fixed primary budget must not spend extra products.
+  // T, Q and Y each have m*m entries, enough for the panel coefficients.
+  constexpr int width = arnoldi_panel::width;
+  const bool eligible = dcols ? (joint && tol >= 1e-4)
+                              : (m_limit > m && k >= 4 && k <= 12 && tol >= 1e-12);
+  bool panels = allow_panels && eligible && n >= 512 && n <= 2048 &&
+    m >= 28 && m_limit <= 96 && m_limit < n_eff &&
+    target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE &&
+    (m + extra + 1) * width <= m * m && arnoldi_panel::available();
+  int grouped = 0, discarded = 0;
   int max_keep = (m < n_eff) ? m - 1 : m;
   int restarts_at_size = 0;
   int l = 0;
@@ -773,7 +787,32 @@ static SEXP native_krylov_schur_impl(void* impl,
   for (int iter = 0; iter < max_iterations; ++iter) {
     eigencore_check_interrupt();
     // 1. Expand A V_j = V_{j+1} S_j from size l to size m.
-    for (int j = l; j < m; ++j) {
+    int j = l;
+    for (; panels && j + width <= m; j += width) {
+      eigencore_check_interrupt();
+      double scales[width];
+      double* base = V - n_sz * extra;
+      const int q = j + 1 + extra;
+      const int before = state.matvecs;
+      auto begin = native_timer_now();
+      const bool finite = arnoldi_panel::powers(
+        impl, apply, n, extra, base, base + n_sz * q, scales, &workspace, state.matvecs, scale);
+      state.apply_seconds += native_timer_elapsed(begin);
+      begin = native_timer_now();
+      if (!finite || !arnoldi_panel::orthogonalize(n, q, base, T, Q, Y, Wbuf)) {
+        // Keep the valid prefix. Retry the current column with DGKS and
+        // charge every discarded product. No further speculative panels.
+        discarded = state.matvecs - before;
+        panels = false;
+        state.orthogonalization_seconds += native_timer_elapsed(begin);
+        break;
+      }
+      arnoldi_panel::extend(j, l, extra, scales, Q, S, lds, scale);
+      state.orthogonalization_seconds += native_timer_elapsed(begin);
+      state.reorthogonalization_passes += width;
+      grouped += width;
+    }
+    for (; j < m; ++j) {
       eigencore_check_interrupt();
       auto stage_start = native_timer_now();
       arnoldi_apply_column(impl, apply, n, V + static_cast<int64_t>(j) * n, w,
@@ -1038,7 +1077,7 @@ static SEXP native_krylov_schur_impl(void* impl,
   SET_STRING_ELT(stage_names_, 3, mkChar("restart"));
   setAttrib(stage_, R_NamesSymbol, stage_names_);
 
-  const int n_out = 15;
+  const int n_out = allow_panels ? 17 : 15;
   SEXP out_ = PROTECT(allocVector(VECSXP, n_out));
   SEXP names_ = PROTECT(allocVector(STRSXP, n_out));
   int slot = 0;
@@ -1062,6 +1101,10 @@ static SEXP native_krylov_schur_impl(void* impl,
   put("breakdowns", ScalarInteger(state.breakdowns));
   put("subspace_growths", ScalarInteger(state.growths));
   put("stage_seconds", stage_);
+  if (allow_panels) {
+    put("panel_columns", ScalarInteger(grouped));
+    put("discarded_columns", ScalarInteger(discarded));
+  }
   setAttrib(out_, R_NamesSymbol, names_);
   UNPROTECT(8);
   return out_;
@@ -1467,12 +1510,14 @@ extern "C" SEXP eigencore_arnoldi_ks_dense(SEXP A_, SEXP start_, SEXP k_,
   ArnoldiDense impl = {n, REAL(A_)};
   // A sizeable adaptive search can use the transposed layout from the
   // first product. Keep the delayed copy for short and fixed budgets.
-  if (n >= 512 && asInteger(k_) >= 4 && asInteger(max_subspace_) >= 32 &&
-      arnoldi_subspace_limit(maxit_) > asInteger(max_subspace_)) impl.before_copy = 0;
+  const int m = asInteger(max_subspace_), limit = arnoldi_subspace_limit(maxit_);
+  const ArnoldiTarget target = arnoldi_target_or_error(target_, target_values_);
+  const bool adaptive = n >= 512 && asInteger(k_) >= 4 && m >= 32 && limit > m;
+  if (adaptive) impl.before_copy = 0;
   return native_krylov_schur_impl(
-    &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
-    asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
-    asReal(tol_), asInteger(maxit_), nullptr, 0, arnoldi_subspace_limit(maxit_)
+    &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_), m, target,
+    asReal(tol_), asInteger(maxit_), nullptr, 0, limit, nullptr,
+    adaptive && target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE
   );
   EIGENCORE_ENTRY_END
 }
@@ -1500,9 +1545,9 @@ extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
   }
   const bool transposed = asLogical(transposed_) == TRUE;
   CSCOperator impl = {nrow, ncol, INTEGER(i_), INTEGER(p_), REAL(x_)};
-  krylov::ShortRows rows{&impl, transposed};
+  krylov::ArnoldiRows rows{&impl, transposed};
   return native_krylov_schur_impl(
-    &rows, krylov::apply_csc,
+    &rows, krylov::apply_arnoldi_csc,
     nrow, REAL(start_), asInteger(k_),
     asInteger(max_subspace_), arnoldi_target_or_error(target_, target_values_),
     asReal(tol_), asInteger(maxit_), nullptr, 0, arnoldi_subspace_limit(maxit_)
@@ -1514,7 +1559,7 @@ extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
 // polynomial is applied one product at a time, never assembled. Its
 // roots and residuals are discarded before extraction on the original A.
 struct SparseArnoldiFilter {
-  krylov::ShortRows rows;
+  krylov::ArnoldiRows rows;
   int degree;
   bool taylor;
   double* scratch;
@@ -1531,7 +1576,7 @@ static int arnoldi_filtered_apply(void* impl, EigencoreTranspose op, int64_t col
   const double* prev = x;
   for (int j = filter->degree; j > 0; --j) {
     double* next = (j % 2) ? y : filter->scratch;
-    int rc = krylov::apply_csc(&filter->rows, op, 1, prev, n, 1.0, 0.0,
+    int rc = krylov::apply_arnoldi_csc(&filter->rows, op, 1, prev, n, 1.0, 0.0,
                                next, n, workspace);
     if (rc) return rc;
     // Horner evaluation of sum_{j=0}^d M^j / j!, where M is the
@@ -1644,7 +1689,8 @@ static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
 // (R/completeness_nonsym.R): Krylov-Schur on (I - D D^T) A (I - D D^T)
 // restricted to the orthogonal complement of the orthonormal columns of D.
 // op_ is list(kind, ...): list("dense" or "dense_screen", A), list("csc", i, p, x, dim,
-// transposed) or list("r", dim, apply).
+// transposed) or list("r", dim, apply). A materialized kernel can
+// append TRUE to allow grouped expansions during a loose magnitude probe.
 extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
                                                SEXP max_subspace_, SEXP target_,
                                                SEXP tol_, SEXP maxit_,
@@ -1674,6 +1720,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
         INTEGER(dimA)[0] != n || INTEGER(dimA)[1] != n) {
       error("A must be a square double matrix matching the start vector");
     }
+    const bool panel = LENGTH(op_) >= 3 && asLogical(VECTOR_ELT(op_, 2)) == TRUE;
     if (screen) {
       // Reject unsupported providers, scales and full complements before
       // allocating anything. The caller then runs the double probe.
@@ -1692,13 +1739,16 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       return native_krylov_schur_impl(
         &impl, arnoldi_screen_apply, n, REAL(start_), asInteger(k_),
         asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-        REAL(D_), dcols);
+        REAL(D_), dcols, 0, nullptr, panel);
     }
     ArnoldiDense impl = {n, REAL(A_)};
+    if (n >= 512 && n <= 2048 && asInteger(max_subspace_) >= 32 &&
+        target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE &&
+        asInteger(maxit_) > 1 && asReal(tol_) >= 1e-4) impl.before_copy = 0;
     return native_krylov_schur_impl(
       &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
       asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-      REAL(D_), dcols);
+      REAL(D_), dcols, 0, nullptr, panel);
   }
   if (std::strcmp(kind, "csc") == 0 && LENGTH(op_) >= 6) {
     SEXP i_ = VECTOR_ELT(op_, 1);
@@ -1715,11 +1765,12 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     }
     const bool transposed = asLogical(VECTOR_ELT(op_, 5)) == TRUE;
     CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
-    krylov::ShortRows rows{&impl, transposed};
+    krylov::ArnoldiRows rows{&impl, transposed};
+    const bool panel = LENGTH(op_) >= 7 && asLogical(VECTOR_ELT(op_, 6)) == TRUE;
     return native_krylov_schur_impl(
-      &rows, krylov::apply_csc,
+      &rows, krylov::apply_arnoldi_csc,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,
-      asReal(tol_), asInteger(maxit_), REAL(D_), dcols);
+      asReal(tol_), asInteger(maxit_), REAL(D_), dcols, 0, nullptr, panel);
   }
   if (std::strcmp(kind, "r") == 0 && LENGTH(op_) >= 3) {
     SEXP dim_ = VECTOR_ELT(op_, 1);

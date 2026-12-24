@@ -25,6 +25,15 @@ test_that("the wider dense search is confined to unbounded automatic plans", {
   fixed <- plan_solver(P, k = 6L, method = auto(max_subspace = 22L))$controls
   expect_identical(fixed$max_subspace, 22L)
   expect_null(fixed$max_subspace_limit)
+
+  mag <- eigen_problem(A, target = largest_magnitude())
+  width <- function(...) {
+    plan_solver(mag, k = 6L, left_vectors = "none", ...)$controls$max_subspace
+  }
+  expect_identical(width(), 36L)
+  expect_identical(width(certify = FALSE), 32L)
+  expect_identical(width(maxit = 1L), 20L)
+  expect_identical(width(method = auto(max_subspace = 22L)), 22L)
 })
 
 test_that("the real complement basis keeps the missing half of a conjugate pair", {
@@ -99,6 +108,70 @@ test_that("restarted complement solves preserve the projected matrix equation", 
   }
 })
 
+test_that("adaptive dense magnitude searches retain the Arnoldi relation through growth", {
+  set.seed(52019)
+  n <- 517L
+  A <- diag(n)[c(2:n, 1L), ]
+  start <- rnorm(n)
+  run <- function(A, limit) {
+    .Call(eigencore:::eigencore_arnoldi_ks_dense, A, start, 6L, 36L, 2L,
+          NULL, 1e-10, c(14L, limit))
+  }
+  # A cyclic permutation has no preferred modulus and stalls the first width.
+  for (scale in c(2^-550, 2^550)) {
+    z <- run(A * scale, 80L)
+    expect_gt(z$subspace_growths, 0L)
+    expect_lte(z$panel_columns + z$discarded_columns, z$matvecs)
+    expect_lt(max(abs(crossprod(z$V) - diag(ncol(z$V)))), 1e-11)
+    AX <- A %*% z$V[, seq_len(z$iterations), drop = FALSE]
+    expect_lt(max(abs(AX - z$V %*% (z$H / scale))), 1e-11)
+  }
+  fixed <- run(A, 36L)
+  expect_null(fixed$panel_columns)
+  expect_null(fixed$discarded_columns)
+  shifted <- run(A + 10 * diag(n), 80L)
+  expect_identical(shifted$panel_columns, 0L)
+  if (z$panel_columns > 0L) expect_gt(shifted$discarded_columns, 0L)
+})
+
+test_that("grouped complement columns and rejected work preserve ordinary Arnoldi", {
+  set.seed(13124L)
+  n <- 599L
+  A <- Matrix::rsparsematrix(n, n, 6 / n) / sqrt(6)
+  D <- qr.Q(qr(matrix(rnorm(n * 4L), n)))
+  start <- rnorm(n)
+  probe <- function(B, grouped, tol = 1e-4) {
+    At <- Matrix::t(B)
+    kernel <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, grouped)
+    .Call(eigencore:::eigencore_arnoldi_ks_deflated,
+          kernel, start, 6L, 36L, 2L, tol, 4L, D)
+  }
+  for (scale in c(2^-550, 1, 2^550)) {
+    cycle <- probe(A * scale, TRUE)
+    V <- cycle$V
+    X <- V[, seq_len(cycle$iterations), drop = FALSE]
+    AX <- as.matrix(A %*% X)
+    PX <- AX - D %*% crossprod(D, AX)
+    expect_gt(cycle$krylov_schur_restarts, 0L)
+    expect_lt(max(abs(crossprod(D, V))), 1e-11)
+    expect_lt(max(abs(crossprod(X) - diag(ncol(X)))), 1e-11)
+    expect_lt(max(abs(PX - V %*% (cycle$H / scale))), 1e-11)
+    expect_lte(cycle$panel_columns + cycle$discarded_columns, cycle$matvecs)
+  }
+  # The first two powers of the shifted matrix are almost parallel.
+  # A rejected group must be charged and retried from the same vector.
+  B <- A + 10 * Matrix::Diagonal(n)
+  ordinary <- probe(B, FALSE)
+  retry <- probe(B, TRUE)
+  expect_identical(retry$panel_columns, 0L)
+  expect_equal(retry$matvecs, ordinary$matvecs + retry$discarded_columns)
+  expect_equal(retry$schur_values, ordinary$schur_values, tolerance = 1e-10)
+  if (cycle$panel_columns > 0L) expect_gt(retry$discarded_columns, 0L)
+  tight <- probe(A, TRUE, 1e-10)
+  expect_identical(tight$panel_columns, 0L)
+  expect_identical(tight$discarded_columns, 0L)
+})
+
 test_that("dense Arnoldi and its rounded screen cover every short row strip", {
   skip_on_cran()
   set.seed(10311)
@@ -139,7 +212,7 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
   # The dense version runs long enough to switch storage during the cycle.
   set.seed(1123)
   n <- 539L
-  counts <- c(39L, 21L, 19L, (seq_len(n - 3L) - 1L) %% 17L)
+  counts <- c(39L, 25L, 21L, (seq_len(n - 3L) - 1L) %% 21L)
   A <- Matrix::sparseMatrix(
     i = rep(seq_len(n), counts),
     j = unlist(lapply(counts, function(d) sample.int(n, d))),

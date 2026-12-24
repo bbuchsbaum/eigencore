@@ -407,6 +407,9 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     for (pass in 1:2) start <- start - drop(Q %*% crossprod(Q, start))
   }
   kernel <- nonsym_probe_kernel(op)
+  if (isTRUE(controls$panel_probe) && !exhausted && kernel[[1L]] %in% c("dense", "csc")) {
+    kernel[[length(kernel) + 1L]] <- TRUE
+  }
   search <- function(kernel) .Call(
     "eigencore_arnoldi_ks_deflated", kernel, as.numeric(start),
     as.integer(wanted), as.integer(m),
@@ -418,7 +421,9 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
   cycle <- screen <- NULL
   extra <- blocks <- restarts <- 0L
   if (!is.null(controls$screen_edge) && !exhausted && identical(kernel[[1L]], "dense")) {
-    trial <- search(list("dense_screen", kernel[[2L]]))
+    rounded <- kernel
+    rounded[[1L]] <- "dense_screen"
+    trial <- search(rounded)
     if (!is.null(trial)) {
       checked <- NULL
       if (isTRUE(trial$converged) && trial$iterations >= wanted) {
@@ -441,7 +446,13 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
       }
     }
   }
-  if (is.null(cycle)) cycle <- search(kernel)
+  if (is.null(cycle)) {
+    cycle <- search(kernel)
+    if (!is.null(screen) && !is.null(trial$panel_columns)) {
+      cycle$panel_columns <- cycle$panel_columns + trial$panel_columns
+      cycle$discarded_columns <- cycle$discarded_columns + trial$discarded_columns
+    }
+  }
   p <- cycle$iterations
   # The native Schur step already computed |b' y| / ||y|| for every
   # retained root. Keep the previous modulus ordering on tied target keys.
@@ -462,6 +473,8 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     block_calls = as.integer(cycle$matvecs + blocks),
     restarts = as.integer(cycle$krylov_schur_restarts + restarts),
     screen = screen,
+    panel_columns = cycle$panel_columns,
+    discarded_columns = cycle$discarded_columns,
     subspace = as.integer(m)
   )
 }
@@ -509,9 +522,11 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
   # Schur form already suggests one, start in double precision. Only the
   # independent complement searches below decide which roots are present.
   if (!is.null(screen_width) &&
-      (isTRUE(guard_gap <= controls$crowded_gap) ||
-       any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
+      (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
        !is.null(getOption("eigencore.completeness_max_rounds")))) screen_width <- NULL
+  # Grouping consecutive powers also works for an unrounded search.
+  panel_probe <- !is.null(screen_width) && kind == "largest_magnitude"
+  if (isTRUE(guard_gap <= controls$crowded_gap)) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
     wanted = controls$wanted,
@@ -600,6 +615,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       probe_controls$restarts <- restarts
       probe_controls$wanted <- wanted
       probe_controls$subspace <- subspace
+      probe_controls$panel_probe <- panel_probe && probe_tol > tol && probe_tol >= 1e-4
       if (screen) probe_controls$screen_edge <- edge
       probe <- if (ncol(Q) >= op$dim[[1L]]) {
         # The returned subspace is the whole space: the complement is empty.
@@ -616,6 +632,10 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       record$operator_block_calls <<- record$operator_block_calls +
         (probe$block_calls %||% probe$matvecs)
       if (!is.null(probe$screen)) record$mixed_screen <<- probe$screen
+      if (!is.null(probe$panel_columns)) {
+        record$panel_columns <<- (record$panel_columns %||% 0L) + probe$panel_columns
+        record$discarded_columns <<- (record$discarded_columns %||% 0L) + probe$discarded_columns
+      }
       record$probe_converged <<- probe$converged
       record$exhausted <<- probe$exhausted
       probe
