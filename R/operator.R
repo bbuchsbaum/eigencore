@@ -168,7 +168,12 @@ as_operator.matrix <- function(x, ...) {
   if (screen_finite && !flags[[1L]]) {
     stop("Matrix input contains NA, NaN, or Inf entries.", call. = FALSE)
   }
-  symmetric <- flags[[2L]]
+  dense_double_operator(x, flags[[2L]], flags[[3L]])
+}
+
+# Keep the prechecked constructor internal. as_operator() must always screen
+# its input, even if a caller passes extra arguments through the generic.
+dense_double_operator <- function(x, symmetric, exact) {
   dim_x <- dim(x)
   op <- linear_operator(
     dim = dim_x,
@@ -185,7 +190,7 @@ as_operator.matrix <- function(x, ...) {
   )
   # Exact symmetry controls the dense Lanczos route. Keep this construction
   # fact with the operator. The session memo can clear between plan and solve.
-  op$cache$dense_exact_symmetric <- isTRUE(flags[[3L]])
+  op$cache$dense_exact_symmetric <- isTRUE(exact)
   op
 }
 

@@ -101,7 +101,7 @@ eigs <- function(A, k, which = "LM", sigma = NULL, opts = list(), ...,
 eigs_sym <- function(A, k, which = "LM", sigma = NULL, opts = list(),
                      lower = TRUE, ..., n = NULL, args = NULL) {
   A <- compat_function_operator(A, n = n, args = args, structure = hermitian())
-  A <- compat_symmetric_from_triangle(A, lower = lower)
+  A <- compat_symmetric_input(A, lower = lower)
   controls <- compat_eigen_opts(opts, allow_initvec = is.null(sigma),
                                 dots = list(...))
   retvec <- !isFALSE(opts$retvec)
@@ -336,10 +336,16 @@ compat_vector_count <- function(x, k, name) {
 }
 
 #' @keywords internal
-compat_symmetric_from_triangle <- function(A, lower) {
+compat_symmetric_input <- function(A, lower) {
   if (is.matrix(A)) {
     if (nrow(A) != ncol(A)) {
       stop("A must be square.", call. = FALSE)
+    }
+    if (is.double(A) && !is.object(A)) {
+      # The selected triangle already establishes both finiteness and
+      # exact symmetry. Preserve ordinary dispatch for classed matrices.
+      x <- .Call("eigencore_dense_from_triangle", A, isTRUE(lower), PACKAGE = "eigencore")
+      return(dense_double_operator(x, TRUE, TRUE))
     }
     if (is.double(A) &&
         isTRUE(.Call("eigencore_dense_is_symmetric", A, 0, PACKAGE = "eigencore"))) {

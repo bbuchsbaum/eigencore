@@ -137,6 +137,7 @@ extern "C" SEXP eigencore_cholmod_ldl(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_cholmod_analyze(SEXP);
 extern "C" SEXP eigencore_cholmod_spd_ldl(SEXP, SEXP);
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP, SEXP);
+extern "C" SEXP eigencore_dense_from_triangle(SEXP, SEXP);
 extern "C" SEXP eigencore_dense_symmetric_eigen(SEXP, SEXP);
 extern "C" SEXP eigencore_dense_symmetric_eigen_dsyev(SEXP);
 extern "C" SEXP eigencore_dense_symmetric_eigen_dsyevd(SEXP);
@@ -297,6 +298,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_cholmod_analyze", (DL_FUNC) &eigencore_cholmod_analyze, 1},
   {"eigencore_cholmod_spd_ldl", (DL_FUNC) &eigencore_cholmod_spd_ldl, 2},
   {"eigencore_dense_finite_symmetric", (DL_FUNC) &eigencore_dense_finite_symmetric, 2},
+  {"eigencore_dense_from_triangle", (DL_FUNC) &eigencore_dense_from_triangle, 2},
   {"eigencore_dense_symmetric_eigen", (DL_FUNC) &eigencore_dense_symmetric_eigen, 2},
   {"eigencore_dense_symmetric_eigen_dsyev", (DL_FUNC) &eigencore_dense_symmetric_eigen_dsyev, 1},
   {"eigencore_dense_symmetric_eigen_dsyevd", (DL_FUNC) &eigencore_dense_symmetric_eigen_dsyevd, 1},

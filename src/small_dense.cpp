@@ -1127,6 +1127,44 @@ static bool dense_finite_exact(const double* A, int64_t n) {
   return true;
 }
 
+// eigs_sym() reads just the selected triangle, including the diagonal.
+// Reuse an already symmetric input. Otherwise preserve its attributes
+// and mirror the selected entries in one private copy. Either path
+// produces a finite, exactly symmetric matrix for the operator.
+extern "C" SEXP eigencore_dense_from_triangle(SEXP A_, SEXP lower_) {
+  EIGENCORE_ENTRY_BEGIN
+  if (!isReal(A_) || !isMatrix(A_) || nrows(A_) != ncols(A_))
+    error("Expected a square double matrix.");
+  const int64_t n = nrows(A_);
+  const bool lower = asLogical(lower_) == TRUE;
+  if (dense_finite_exact(REAL(A_), n)) return A_;
+  SEXP out = PROTECT(duplicate(A_));
+  double* x = REAL(out);
+  constexpr int64_t tile = 64;
+  for (int64_t jb = 0; jb < n; jb += tile) {
+    eigencore_check_interrupt();
+    const int64_t end = std::min(jb + tile, n);
+    for (int64_t j = jb; j < end; ++j)
+      if (!R_FINITE(x[j + j * n]))
+        error("Matrix input contains NA, NaN, or Inf entries.");
+    for (int64_t ib = 0; ib <= jb; ib += tile) {
+      for (int64_t j = jb; j < end; ++j) {
+        const int64_t stop = std::min(ib + tile, j);
+        for (int64_t i = ib; i < stop; ++i) {
+          const int64_t a = i + j * n, b = j + i * n;
+          const double v = x[lower ? b : a];
+          if (!std::isfinite(v))
+            error("Matrix input contains NA, NaN, or Inf entries.");
+          x[lower ? a : b] = v;
+        }
+      }
+    }
+  }
+  UNPROTECT(1);
+  return out;
+  EIGENCORE_ENTRY_END
+}
+
 // Return c(all_finite, is_symmetric, exactly_symmetric). Relative
 // symmetry uses tol * max(abs(A)) without an absolute floor at 1.
 extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {

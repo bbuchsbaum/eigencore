@@ -68,6 +68,37 @@ test_that("eigs_sym honours sigma, lower, ordering, and opts", {
   expect_error(eigs_sym(M, 2, sigma = 1, which = "LA"), "only which = 'LM'")
 })
 
+test_that("eigs_sym screens the selected triangle and preserves the plan source", {
+  set.seed(307)
+  n <- 131L
+  S <- crossprod(matrix(rnorm(n * n), n))
+  dimnames(S) <- list(paste0("r", seq_len(n)), paste0("c", seq_len(n)))
+  expected <- eigen(S, symmetric = TRUE, only.values = TRUE)$values[1:2]
+  for (lower in c(TRUE, FALSE)) {
+    M <- S
+    ignored <- if (lower) upper.tri(M) else lower.tri(M)
+    M[ignored] <- rep_len(c(NA_real_, NaN, Inf, -Inf), sum(ignored))
+    original <- serialize(M, NULL)
+    fit <- eigs_sym(M, 2L, which = "LA", lower = lower)
+    op <- fit$diagnostics$plan$problem$A
+    expect_identical(serialize(M, NULL), original)
+    expect_identical(op$metadata$source, S)
+    expect_identical(operator_identity(op), operator_identity(as_operator(S)))
+    expect_true(eigencore:::dense_exact_symmetric_flag(op))
+    expect_true(fit$certificate$passed)
+    expect_equal(fit$values, expected, tolerance = 1e-8)
+    expect_error(eigs_sym(M, 2L, lower = !lower), "NA, NaN, or Inf")
+    M[n, n] <- NA_real_
+    expect_error(eigs_sym(M, 2L, lower = lower), "NA, NaN, or Inf")
+  }
+  # Relative symmetry would accept this discrepancy. The triangle
+  # convention must still decide which entry to copy.
+  M <- S
+  M[1, n] <- M[1, n] + 1e-12
+  expect_identical(eigs_sym(M, 1L)$diagnostics$plan$problem$A$metadata$source, S)
+  expect_identical(eigs_sym(S, 1L)$diagnostics$plan$problem$A$metadata$source, S)
+})
+
 test_that("eigs_sym defaults to largest magnitude like RSpectra", {
   A <- diag(c(-10, 1, 2, 3, 5))
   expect_equal(eigs_sym(A, 2)$values, c(5, -10))
