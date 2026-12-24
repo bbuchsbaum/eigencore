@@ -174,3 +174,29 @@ test_that("a successful filtered search certifies the original matrix", {
     expect_lt(max(abs(fit$restart$refined_residual_estimates - residuals)), 1e-12)
   }
 })
+
+test_that("a sparse real edge keeps all six pairs across coupled diagonal blocks", {
+  set.seed(1385)
+  wanted <- seq(2, 1.7, length.out = 6L) + 1i * seq(.1, .72, length.out = 6L)
+  z <- c(wanted, 1.6995 + .81i, runif(255, -1, 1) + .64i)
+  A <- filter_blocks(z)
+  # Coupling above the diagonal blocks preserves their spectrum.
+  n <- nrow(A)
+  A <- A + Matrix::sparseMatrix(i = seq_len(n - 4L), j = 5:n,
+                                x = runif(n - 4L, -.12, .12), dims = c(n, n))
+  for (sign in c(1, -1)) {
+    target <- if (sign == 1) largest_real() else smallest_real()
+    fit <- eig_partial(sign * A, 12L, target, seed = 79L, left_vectors = "none",
+                       allow_dense_fallback = "never")
+    tr <- fit$restart$polynomial_trial
+    expect_true(fit$certificate$passed)
+    expect_equal(tr$attempt$matvecs, tr$degree * tr$filtered_products + tr$projection_columns)
+    expect_gt(fit$certificate$completeness$operator_columns, 0L)
+    roots <- sign * fit$values
+    for (positive in c(TRUE, FALSE)) {
+      half <- roots[(Im(roots) > 0) == positive]
+      expect_equal(half[order(-Re(half))], if (positive) wanted else Conj(wanted),
+                   tolerance = 1e-8)
+    }
+  }
+})

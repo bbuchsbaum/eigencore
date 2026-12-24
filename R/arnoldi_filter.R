@@ -17,15 +17,16 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
   if (length(rms) != 1L || !is.finite(rms) || rms < 1e-100 || rms > 1e100 ||
       !isTRUE(max(op$metadata$column_sum_squares) <= (4 * rms)^2)) return(NULL)
   # An odd power distinguishes opposite real roots. The real-part
-  # heuristic approximates exp(+/- t A). Neither gives a verdict on
-  # multiplicity, aliases, or ordering in the original spectrum.
+  # heuristic approximates exp(+/- t A). A longer Taylor series permits
+  # a steeper filter and fewer restarts on a broad real edge. Neither
+  # transform determines multiplicity or ordering in the original spectrum.
   taylor <- kind != "largest_magnitude"
   # A power can place many arguments in the same angular sector.
   # Leave more expansion columns for larger wanted windows.
   width <- if (taylor) 32L else if (k >= 7L) 36L else 28L
   list(polynomial = if (taylor) "taylor" else "power",
-       degree = if (taylor) 12L else 13L, width = width, cycles = 8L,
-       scale = switch(kind, largest_real = 6, smallest_real = -6, 1) / rms)
+       degree = if (taylor) 16L else 13L, width = width, cycles = 8L,
+       scale = switch(kind, largest_real = 11, smallest_real = -11, 1) / rms)
 }
 
 # For the trial basis X, decompose A X = X T + Q R. Minimizing
@@ -35,11 +36,10 @@ sparse_arnoldi_trial_space <- function(op, start, k, filter, tol) {
   At <- native_arnoldi_kernel_transpose(native_arnoldi_kernel(op))
   # The transformed residual only stops trial-space construction.
   # Enforce the requested tolerance on A, including on aliased roots.
-  trial_tol <- if (filter$polynomial == "power") tol else tol / 10
   cycle <- .Call(
     eigencore_arnoldi_ks_filter, At@i, At@p, At@x, At@Dim, filter$scale,
     start, k, filter$width, filter$degree, filter$polynomial == "taylor",
-    max(100 * .Machine$double.eps, trial_tol), filter$cycles
+    max(100 * .Machine$double.eps, tol), filter$cycles
   )
   m <- cycle$iterations
   cycle$schur_values <- NULL
