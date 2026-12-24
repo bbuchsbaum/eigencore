@@ -117,7 +117,7 @@ test_that("a centered norm proves a single dense edge only when separated", {
 })
 
 test_that("the exact dense scan covers short tiles and rejects matching infinities", {
-  for (n in c(256L, 257L, 319L, 321L)) {
+  for (n in c(256L, 257L, 319L, 321L, 512L, 519L, 521L)) {
     X <- diag(n)
     X[1L, n] <- -0
     inspect <- eigencore:::dense_finite_symmetric
@@ -131,6 +131,21 @@ test_that("the exact dense scan covers short tiles and rejects matching infiniti
     X[n, 1L] <- X[1L, n] <- 0
     X[n, n] <- NaN
     expect_false(inspect(X)[[1L]])
+  }
+})
+
+test_that("the exact scan catches an isolated difference in either row of a tile", {
+  inspect <- eigencore:::dense_finite_symmetric
+  A <- diag(521L)
+  for (i in 255:256) for (j in 505:512) {
+    A[i, j] <- -0
+    expect_identical(inspect(A), c(TRUE, TRUE, TRUE))
+    A[i, j] <- if (j %% 2L) .Machine$double.xmin else -.Machine$double.xmin
+    expect_identical(inspect(A), c(TRUE, TRUE, FALSE))
+    expect_identical(inspect(A, tol = 0), c(TRUE, FALSE, FALSE))
+    A[j, i] <- A[i, j] <- Inf
+    expect_identical(inspect(A), rep(FALSE, 3L))
+    A[j, i] <- A[i, j] <- 0
   }
 })
 
