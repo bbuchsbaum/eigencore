@@ -1,5 +1,58 @@
 # eigencore benchmark results
 
+## 2.0.0 extreme eigenpairs, 24 December 2026
+
+**On the original matrices, eigencore won 17 of 24 comparisons
+against the fastest accurate alternative, up from four in the draft.**
+It beat the draft on all 24, reducing elapsed time by 41% on average.
+On two new draws it won 14 of 24 with Accelerate and 9 of 24 with
+OpenBLAS. The largest remaining gap is a single dense eigenvector
+on OpenBLAS.
+
+| Problem | [Draft](eigen-2.0.0.csv) | [Original matrices](eigen-2.0.0-extremes-original.csv) | Original vs upstream | [New, Accelerate](eigen-2.0.0-extremes.csv) | [New, OpenBLAS](eigen-2.0.0-extremes-openblas.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 · 1.37× | 94.47× | 4/4 · 1.40× | 3/4 · 1.37× |
+| General nonsymmetric | 1/8 | 5/8 · 1.12× | 2.63× | 4/8 · 1.13× | 4/8 · 1.15× |
+| Leading dense eigenvector | 1/12 | 8/12 · 1.14× | 4.42× | 6/12 · 1.13× | 2/12 · 0.57× |
+| **Three groups** | 4/24 | 17/24 · 1.17× | 6.20× | 14/24 · 1.17× | 9/24 · 0.83× |
+| Sparse symmetric, 20–60 vectors | 12/12 | 12/12 · 1.40× | 1.98× | 12/12 · 1.44× | 10/12 · 1.16× |
+
+The draft column lists wins. The three matrix comparisons also give the
+geometric mean of competitor time divided by eigencore time. The upstream
+column uses `8847ab2` as the baseline. Each matrix has equal weight. A
+ratio above one favors eigencore. For each matrix the competitor is
+the fastest qualifying setting of RSpectra or, on symmetric problems, PRIMME. The solver must
+return the requested set in every timed round. On the new draws, default
+RSpectra qualified on 19 of the 24 target cases. Eigencore beat it on
+15 with Accelerate and eight with OpenBLAS.
+
+**Largest magnitude on general matrices.** All four cases improved over
+`20ad71c` on each BLAS, by 1.13× on Accelerate and 1.04× on OpenBLAS.
+Each provider won one dense and one sparse case against the fastest
+qualifying alternative. On the original matrices these four requests
+averaged 1.92× the speed of the draft and won one of four external
+comparisons.
+
+**Single dense eigenvectors on OpenBLAS.** All eight cases using the
+[guarded factorization](../docs/guarded-cholesky.md) improved over
+`20ad71c`, averaging 1.24× on both fresh and saved inputs. The gain across
+all 12 was 1.16×, compared with 1.15× on the [saved OpenBLAS inputs](eigen-2.0.0-extremes-replay.csv).
+Factorization still accounted for 68% of elapsed time on the 1,939-row
+covariance problems and 75% on indefinite magnitude requests. Only the
+two largest covariance cases beat the fastest external setting.
+
+![Accelerate and OpenBLAS results for 18 problems. Both lead on dense largest magnitude and on higher sparse ranks. The gap on single dense vectors is wider on OpenBLAS.](eigen-2.0.0-extremes.png)
+
+We fixed `6ec0df4` and the order before generating draws 29 and 30.
+The comparison used one thread on an Apple M3 Max, six alternating
+rounds per build comparison and seven rotating rounds for external
+settings. All 2,736 timed eigencore solves passed the accuracy and
+requested-set checks. All 17 original, 14 new Accelerate and nine new
+OpenBLAS wins survived omitting any one round. CPU time gave 15, 13
+and eight wins respectively. Two draws per problem leave substantial
+uncertainty about other inputs. A numerical probe can still miss a root.
+See the [reproduction steps and checks](../docs/plans/2.0.0-integration.md#extreme-eigenpairs-on-accelerate-and-openblas).
+
 ## 2.0.0 leading eigenpairs, 24 December 2026
 
 **On the original 24 matrices, eigencore won 16 comparisons against
@@ -83,7 +136,7 @@ requests for 24–60 vectors.
 * Across six completed comparisons, all 4,104 timed eigencore results
   passed the requested-set and accuracy checks and carried a passing
   certificate. A numerical probe can still miss a root. The
-  [reproduction and validation notes](../docs/plans/2.0.0-integration.md#repeat-the-latest-comparison)
+  [reproduction and validation notes](../docs/plans/2.0.0-integration.md#repeat-the-layout-comparison)
   identify the inputs, package revisions, test coverage and limitations.
 
 ## 2.0.0 leading eigenpairs, 23 December 2026
