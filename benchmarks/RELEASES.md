@@ -1,5 +1,91 @@
 # eigencore benchmark results
 
+## 2.0.0 leading eigenpairs, 24 December 2026
+
+**On the original 24 matrices, eigencore won 16 comparisons against
+the fastest accurate alternative, up from four.** The optimized solver
+(`20ad71c`) beat the draft (`55d02a0`) on every one of those matrices.
+The geometric mean speedup of 1.68× corresponds to 41% less time.
+On two new draws the lead was narrower. Eigencore won 11 of 24 and
+the geometric mean ratio was 1.04×.
+
+### Original matrices and new draws on Accelerate
+
+| Problem | [Draft wins](eigen-2.0.0.csv) | [Latest on original matrices](eigen-2.0.0-original.csv) | Speedup over draft | Speedup over upstream | [Latest on new matrices](eigen-2.0.0-followup.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 3/4 · 1.31× | 1.54× | 92.74× | 2/4 · 1.29× |
+| General nonsymmetric | 1/8 | 5/8 · 1.03× | 1.78× | 2.69× | 3/8 · 0.86× |
+| Dense symmetric, one vector | 1/12 | 8/12 · 1.14× | 1.67× | 4.40× | 6/12 · 1.09× |
+| **Three groups** | **4/24** | **16/24 · 1.13×** | **1.68×** | **6.21×** | **11/24 · 1.04×** |
+| Sparse symmetric, 20–60 vectors | 12/12 | 12/12 · 1.40× | 1.02× | 1.97× | 11/12 · 1.42× |
+
+A win means a shorter median elapsed time than the fastest qualifying
+setting of RSpectra or, for symmetric problems, PRIMME. A ratio above
+one favors eigencore. The two speedup columns compare revisions in
+six alternating rounds on the original matrices. Upstream is `8847ab2`.
+All ratios are geometric means with equal weight per matrix.
+
+**Against default RSpectra** eigencore won 19 of 22 comparisons on
+the original matrices (1.41×) and 14 of 20 on the new matrices (1.37×).
+The default missed the requested set in all seven rounds on two original
+and four new matrices, despite small residuals. Other settings qualified
+on all six. None of the exclusions counts as a win.
+
+**The remaining gaps depend on the requested eigenvalues.** On the new
+general problems, eigencore won three of four real-part requests (1.18×)
+and none of the four largest-magnitude requests (0.63×). The independent
+target check took a median 53% of the time on sparse magnitude problems
+and 55% on dense ones. For one symmetric vector it won both draws on
+the two larger covariance problems and the smallest-eigenvalue problem.
+It lost both on small covariance matrices, indefinite magnitude requests
+and decaying spectra. All ten sparse requests for 24–60 vectors won.
+
+### How the BLAS affects speed
+
+On Apple silicon with OpenBLAS, the new layouts beat `5453cd4` on all
+14 eligible matrices. The four dense general cases improved by 1.21×
+and the ten eligible single-vector cases by 1.14×. The largest covariance
+cases improved by 1.38×. The overall improvement on those 14 was 1.16×,
+with all 14 wins surviving omission of any one round. The same 14 cases
+on [the preceding inputs](eigen-2.0.0-openblas-replay.csv) improved
+by 1.18×. These gains measure the change within eigencore.
+
+Against the [fastest accurate alternative on OpenBLAS](eigen-2.0.0-openblas.csv),
+eigencore won 9 of the 24 new comparisons (0.68×). It won three of four
+triangular and four of eight general problems. It won both 3,271-row
+covariance problems and lost the other ten single-vector cases. In
+separate profiles, Cholesky for the eigenvalue count took 78–82% of
+the time on the 1,939-row covariance and the two indefinite problems.
+Accelerate spent 49–54% on that step. Both providers won all ten sparse
+requests for 24–60 vectors.
+
+![On the same two draws, both providers lead for dense largest real part and large covariance matrices. The middle-sized dense symmetric results depend strongly on the BLAS.](eigen-2.0.0-openblas.png)
+
+### Checks on the comparison
+
+* Draws 14 and 15 replay the original saved matrices. The solver and
+  schedule were fixed before generating 25 and 26. Treat these as two
+  new instances per problem. Repeating the same draw adds timing
+  evidence without adding independent matrices.
+* All 16 original and 11 new Accelerate wins survived omitting any
+  one round and reselecting the competitor. CPU time gave 15 and 11 wins
+  respectively. On OpenBLAS it gave eight wins on the new inputs.
+* The Mac was busy during the first runs of draws 25 and 26. On the
+  second draw, CPU time accounted for only 77% of elapsed time with
+  Accelerate and 86% with OpenBLAS across the three groups. The
+  [first Accelerate run](eigen-2.0.0-followup-load.csv) won 10 of 24
+  and the [first OpenBLAS run](eigen-2.0.0-openblas-load.csv) won eight.
+  Each complete comparison was repeated once, keeping inputs, seeds and
+  order fixed. CPU time accounted for over 99% of elapsed time across
+  those groups in each repeated external panel. The separate first
+  attempt at the original replay spanned overnight sleep. All six of
+  its panels were excluded and repeated.
+* Across six completed comparisons, all 4,104 timed eigencore results
+  passed the requested-set and accuracy checks and carried a passing
+  certificate. A numerical probe can still miss a root. The
+  [reproduction and validation notes](../docs/plans/2.0.0-integration.md#repeat-the-latest-comparison)
+  identify the inputs, package revisions, test coverage and limitations.
+
 ## 2.0.0 leading eigenpairs, 23 December 2026
 
 On the 24 matrices where the integration candidate had struggled,
