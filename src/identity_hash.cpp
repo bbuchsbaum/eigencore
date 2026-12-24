@@ -128,10 +128,22 @@ class StreamHash {
     const R_xlen_t whole = (n - i) / 4 * 4;
     const R_xlen_t end = i + whole;
     for (; i < end; i += 4) {
-      a = lane_round(a, canonical_double_bits(x[i]));
-      b = lane_round(b, canonical_double_bits(x[i + 1]));
-      c = lane_round(c, canonical_double_bits(x[i + 2]));
-      d = lane_round(d, canonical_double_bits(x[i + 3]));
+      // Check four binary64 magnitudes together. After shifting out the
+      // sign, only NaNs exceed infinity. They need R's NA distinction.
+      // Ordinary matrix entries need only the signed-zero fixup.
+      std::uint64_t words[4];
+      static_assert(sizeof(words[0]) == sizeof(double), "Expected binary64 doubles");
+      std::memcpy(words, x + i, sizeof(words));
+      bool has_nan = false;
+      for (auto w : words) has_nan |= (w << 1) > UINT64_C(0xFFE0000000000000);
+      if (has_nan) {
+        for (int k = 0; k < 4; ++k) words[k] = canonical_double_bits(x[i + k]);
+      }
+      for (auto& w : words) w = (w << 1) == 0 ? 0 : w;
+      a = lane_round(a, words[0]);
+      b = lane_round(b, words[1]);
+      c = lane_round(c, words[2]);
+      d = lane_round(d, words[3]);
     }
     v_[0] = a;
     v_[1] = b;

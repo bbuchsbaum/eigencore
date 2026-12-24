@@ -12,6 +12,15 @@ test_that("C45: identity hash is a fixed, platform-independent function of value
   expect_identical(eigencore:::identity_hash_format(), "eigencore-identity-hash-v3")
 })
 
+test_that("full double rounds retain the stored v3 tokens, including NA and signed zero", {
+  x <- c(0, -0, 1, -1, Inf, -Inf, .Machine$double.xmin, .Machine$double.xmax,
+         -2^-128, NA_real_, NaN, -NaN)
+  payload <- list(head = 0:9, x = rep(x, 5), y = rev(x), z = seq_len(45) * .25)
+  # Computed with the previous per-value canonicalization.
+  expect_identical(h(payload), "9bf08244c4fdb7c3cf1aee721aac43ab")
+  expect_identical(h(rep(x[1:9], 6)), "8db3d81f4ac7d105f653e8fcc5aca790")
+})
+
 test_that("C45: identity hash follows identical() semantics on values and structure", {
   expect_identical(h(c(0, 1)), h(c(-0, 1)))
   expect_identical(h(NaN), h(-NaN))
