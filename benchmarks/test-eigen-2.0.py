@@ -72,6 +72,17 @@ class BuildComparison(unittest.TestCase):
 
 
 class ThreeBuildComparison(unittest.TestCase):
+    def test_size_clock_is_required_and_zero_cpu_is_still_rejected(self):
+        check = audit["check_clock"]
+        check("focus31", {}, "historical")
+        check("prior33", {"cpu_clock": "getrusage"}, "paired")
+        for row in ({}, {"cpu_clock": "proc.time"}):
+            with self.assertRaisesRegex(ValueError, "clock"):
+                check("focus40", row, "external")
+        sample = dict(next(matched_rows()), cpu_ms=0, cpu_clock="getrusage")
+        with self.assertRaisesRegex(ValueError, "Unusable time"):
+            summary["verify_trial"](sample, "cpu_ms")
+
     def test_same_schedule_on_unseen_matrices(self):
         used = set(audit["ORIGINAL"]) | set(audit["REPLAY"])
         for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24)),

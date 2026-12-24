@@ -49,6 +49,13 @@ if [ "$#" -eq 0 ]; then
 fi
 for panel in "$@"; do
     case "$panel" in
+        main3[3-9]|prior3[3-9]|focus3[3-9]|main40|prior40|focus40)
+            if [ ! -f "${EIGENCORE_BENCH_CLOCK:-}" ]; then
+                echo "Set EIGENCORE_BENCH_CLOCK to the process-clock library. See docs/plans/2.0.0-integration.md." >&2
+                exit 2
+            fi ;;
+    esac
+    case "$panel" in
         main9|main10|main14|main15|main2[1-9]|main3[0-2]) paired "$panel" 18 "${panel#main}" ;;
         main3[3-9]|main40) paired "$panel" 10 "${panel#main}" ;;
         prior14|prior15|prior2[1-9]|prior3[0-9]|prior40)

@@ -594,18 +594,34 @@ audit <- function(z, result) {
     set_error = max(err), valid = as.numeric(isTRUE(ok)))
 }
 
+# On the smallest problems proc.time() can round a successful solve to
+# zero. Use process user + system time in microseconds for every size-study
+# method. Resolve the symbol on the warm-up, outside both timed regions.
+size_study <- sample_id %in% 33:40
+size_cpu <- local({
+  clock <- NULL
+  function() {
+    if (is.null(clock)) {
+      path <- Sys.getenv("EIGENCORE_BENCH_CLOCK")
+      if (!nzchar(path)) stop("Set EIGENCORE_BENCH_CLOCK to the built process-clock library.")
+      clock <<- getNativeSymbolInfo("eigencore_bench_cpu_seconds", dyn.load(path))
+    }
+    .Call(clock)
+  }
+})
+
 measure <- function(z, engine, seed, rep) {
   warnings <- character()
   invisible(gc())
   set.seed(seed)
-  cpu <- proc.time()
+  cpu <- if (size_study) size_cpu() else proc.time()
   start <- Sys.time()
   obj <- tryCatch(withCallingHandlers(solve_one(z, engine), warning = function(w) {
     warnings <<- c(warnings, conditionMessage(w))
     invokeRestart("muffleWarning")
   }), error = identity)
   elapsed <- as.numeric(difftime(Sys.time(), start, units = "secs"))
-  cpu <- sum((proc.time() - cpu)[1:2])
+  cpu <- if (size_study) size_cpu() - cpu else sum((proc.time() - cpu)[1:2])
   quality <- audit(z, obj)
   if (inherits(obj, "error")) warnings <- c(warnings, conditionMessage(obj))
   cert <- if (engine == "eigencore") isTRUE(obj$certificate$passed) else NA
@@ -646,6 +662,7 @@ measure <- function(z, engine, seed, rep) {
     sides_required = if (both) "both" else "right",
     sides_mode = sides, settings = settings, sample_id = sample_id,
     elapsed_ms = elapsed * 1000, cpu_ms = cpu * 1000,
+    cpu_clock = if (size_study) "getrusage" else "proc.time",
     reference = z$reference, count = quality[["count"]],
     max_residual = quality[["residual"]], backward = quality[["backward"]],
     orthogonality = quality[["orth"]], set_error = quality[["set_error"]],

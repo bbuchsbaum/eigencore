@@ -98,6 +98,14 @@ def check_build(builds, key, binary, label):
     require(len(set(builds.values())) == len(builds), "Two builds use the same binary")
 
 
+def check_clock(panel, row, label):
+    if panel in SIZES:
+        require(row.get("cpu_clock") == "getrusage", f"Wrong process clock for {label}")
+    else:
+        # Earlier comparison files predate the explicit clock field.
+        require(row.get("cpu_clock", "proc.time") == "proc.time", f"Wrong process clock for {label}")
+
+
 def check_schedule(panel, rows, inputs, builds, versions, identities, three_builds=False):
     sample, reps, cases = PANELS[panel]
     paired = panel.startswith(("main", "prior"))
@@ -118,6 +126,7 @@ def check_schedule(panel, rows, inputs, builds, versions, identities, three_buil
                 require(cursor < len(rows), f"Missing {label}")
                 r = rows[cursor]
                 cursor += 1
+                check_clock(panel, r, label)
                 require((r["case"], r["engine"], int(r["rep"]), int(r["planned_reps"])) ==
                         (case, name, rep, reps), f"Unexpected order or count at {label}")
                 require(r["profile"] == profile and int(r["sample_id"]) == sample and
