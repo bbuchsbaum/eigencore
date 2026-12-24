@@ -2350,18 +2350,21 @@ struct DenseSpread {
 // already contribute more than ||A-cI||_F. This can finish a scalar sweep
 // even when the whole complement is a repeated root and the short probe
 // breaks down. The returned pair still needs the original certificate.
-static bool separated_dense_edge(DenseSpread spread, int kind, double theta,
-                                 double residual, const double* v, int n) {
+static bool separated_dense_edge(DenseSpread spread, int kind, double theta, double e) {
   if (!(spread.norm > 0.0) || !R_FINITE(spread.norm)) return false;
-  const double norm = trl_norm2(v, n);
-  if (!(norm > DBL_EPSILON) || !R_FINITE(norm)) return false;
-  const double e = residual / norm;
   const double first = std::fabs(theta - spread.center) - e;
   double other = 0.0;
   if (kind == 1) other = theta - spread.center - e;
   if (kind == 2) other = spread.center - theta - e;
   if (kind == 3) other = std::fabs(theta) - std::fabs(spread.center) - e;
   return first > 0 && other > 0 && std::hypot(first, other) > 1.01 * spread.norm;
+}
+
+static bool separated_dense_edge(DenseSpread spread, int kind, double theta,
+                                 double residual, const double* v, int n) {
+  const double norm = trl_norm2(v, n);
+  return norm > DBL_EPSILON && R_FINITE(norm) &&
+         separated_dense_edge(spread, kind, theta, residual / norm);
 }
 
 static int native_block_thick_restart_lanczos_run(

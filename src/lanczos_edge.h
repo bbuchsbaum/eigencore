@@ -297,6 +297,7 @@ struct Search {
     Projection proj(limit);
     std::vector<double> d(limit), e(limit);
     Panels panels;
+    bool isolated = false;
     for (int m = 1; steps < limit; ++m) {
       active = m;
       ++steps;
@@ -332,24 +333,32 @@ struct Search {
         return false;
       stage.recurrence += native_timer_elapsed(t);
       if (m < 2 && stop) return false;
-      if (!stop && steps < limit && (m < 6 || (m - 6) % 4 != 0)) continue;
+      // A well-separated pair often needs just one or two more products,
+      // especially after a restart from the true residual. Check the small
+      // projection more often, then resume the usual stride if it stalls.
+      const bool early = isolated && m >= 2 && m < 14;
+      const bool scheduled = m >= 6 && (m - 6) % 4 == 0;
+      if (!stop && steps < limit && !early && !scheduled) continue;
       eigencore_check_interrupt();
       const auto projected = native_timer_now();
       if (!proj.update(kind, m, d.data(), e.data())) return false;
       stage.projected_eigensolve += native_timer_elapsed(projected);
       stage.projected_solve = stage.projected_eigensolve;
+      if (steps == 6)
+        isolated = separated_dense_edge(spread, kind, proj.theta, proj.estimate);
       // Until the second Ritz value settles, the projected gap can look
       // too large. Cap the residual for starting a costly factorization.
       // The final checks still use the residual on the original matrix.
       const double trial_threshold = std::min(.12 * proj.gap,
           .002 * std::max(proj.gap, std::abs(proj.theta)));
-      const bool ready = use_factor && !factors && !corrections && m >= 10 &&
+      const bool ready = use_factor && !factors && !corrections && !early && m >= 10 &&
                          proj.estimate < trial_threshold;
       const double goal = tol * std::max(1.4 * std::abs(proj.theta),
                                          .8 * (std::abs(proj.theta) + norm_a));
-      const bool anchor =
-          panels.data && !corrections &&
-          proj.estimate <= 5e-6 * std::max(norm_a, std::abs(proj.theta));
+      // For an isolated root, get close to single precision before
+      // paying for a true double product and restarting the recurrence.
+      const bool anchor = panels.data && !corrections &&
+          proj.estimate <= (early ? 1e-7 : 5e-6) * std::max(norm_a, std::abs(proj.theta));
       if (!stop && !ready && !anchor && steps < limit && proj.estimate > goal) continue;
       const auto combination = native_timer_now();
       std::fill(x.begin(), x.end(), 0.);

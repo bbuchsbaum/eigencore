@@ -41,6 +41,29 @@ test_that("edge refinement proves both tails and certifies the final vector on A
   }
 })
 
+test_that("an isolated edge finishes its short correction with a fresh residual", {
+  set.seed(7031L)
+  n <- 1037L
+  f <- edge_fixture(seq_len(n)^-1.13)
+  for (s in c(-1, 1)) {
+    target <- if (s < 0) largest_magnitude() else largest()
+    fit <- eig_partial(s * f$A, 1L, target, seed = 174L, allow_dense_fallback = "never")
+    a <- fit$restart$edge_trial
+    expect_true(a$accepted)
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$completeness$proof, "frobenius_separation")
+    expect_equal(a$factorizations, 0)
+    expect_equal(fit$values, s, tolerance = 1e-12)
+    expect_gt(abs(sum(fit$vectors * f$first)), 1 - 1e-10)
+    r <- s * f$A %*% fit$vectors - fit$values[[1L]] * fit$vectors
+    expect_lt(sqrt(sum(r^2)), 2e-8)
+    expect_lt(abs(sqrt(sum(r^2)) - fit$certificate$residuals), 1e-13)
+    expect_equal(fit$operator_columns, a$steps + a$residual_checks + a$probe_columns)
+    # With packed products the old six-step correction spent 17 columns.
+    if (a$single_steps > 0) expect_lt(fit$operator_columns, 17L)
+  }
+})
+
 test_that("a failed factor is not a count and a rejected trial still counts work", {
   set.seed(144L)
   f <- edge_fixture(c(rep(1, 5), runif(526, -.999, .95)))
