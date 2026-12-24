@@ -216,6 +216,28 @@ test_that("the dense two-column probe matches an independent operator including 
   expect_equal(abs(diag(crossprod(dense$Y, implicit$Y))), rep(1, 12L), tolerance = 1e-9)
 })
 
+test_that("the last coordinate survives every partial Cholesky tile", {
+  skip_on_cran()
+  set.seed(9166L)
+  for (n in 768:779) {
+    f <- edge_fixture(c(1, .978, runif(n - 2L, -.92, .92)))
+    # Put most of the leading vector's mass on the final diagonal entry.
+    perm <- c(2:n, 1L)
+    A <- f$A[perm, perm]
+    fit <- eig_partial(A, 1L, largest(), seed = 503L, allow_dense_fallback = "never")
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "inertia_verified")
+    expect_equal(fit$values, 1, tolerance = 1e-11)
+    expect_gt(abs(sum(fit$vectors * f$first[perm])), 1 - 1e-9)
+    expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 2e-8)
+    a <- fit$restart$edge_trial
+    if (a$guarded_attempts > 0L) {
+      expect_equal(a$guarded_factors, 1L)
+      expect_true(fit$certificate$completeness$reused_cholesky)
+    }
+  }
+})
+
 test_that("a guarded update counts both tails and includes any double retry", {
   skip_on_cran()
   # A cosine basis gives known, delocalized eigenvectors. The short last

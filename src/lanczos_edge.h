@@ -46,7 +46,13 @@ struct Projection {
 // Solve L L' x = b for one right-hand side. Update each trailing panel
 // using GEMV; only the small triangular diagonal blocks are sequential.
 inline void substitute(int n, const double* L, int ld, double* x) {
-  const int panel = 128, inc = 1;
+  // Short diagonal solves leave more work to GEMV on Apple silicon.
+#if defined(__APPLE__) && defined(__aarch64__)
+  constexpr int panel = 32;
+#else
+  constexpr int panel = 128;
+#endif
+  const int inc = 1;
   const char nt = 'N', trans = 'T';
   const double minus = -1, plus = 1;
   for (int j = 0; j < n; j += panel) {
@@ -201,19 +207,19 @@ struct Search {
     const int ld = deflated_cholesky::stride(n);
     std::unique_ptr<double[]> H(new (std::nothrow) double[static_cast<size_t>(ld) * n]);
     if (!H) return false;
-    auto multiply = guarded_cholesky::product(n, norm_a, tol);
+    bool use_guard = guarded_cholesky::available(n, norm_a, tol);
     constexpr int width = guarded_cholesky::width;
     std::unique_ptr<float[]> scratch;
     std::vector<double> rows;
-    if (multiply) {
-      const int count = 2 * width * ld;
+    if (use_guard) {
+      const int count = width * ld;
       scratch.reset(new (std::nothrow) float[count]);
       if (scratch) {
         rows.resize(n);
         workspace.allocation_count += 2;
         workspace.bytes_allocated += count * sizeof(float) + n * sizeof(double);
       } else {
-        multiply = nullptr;
+        use_guard = false;
       }
     }
     auto factor = [&](double direction, bool deflate, bool guarded) {
@@ -225,7 +231,7 @@ struct Search {
         deflated_cholesky::form(n, op.dense.values, deflate ? 1 : 0, x.data(),
                                 direction, shift, deflate ? bump : 0, H.get(), ld);
         const int info = guarded_cholesky::factor(
-            n, H.get(), ld, multiply, scratch.get(), rows.data(), guard);
+            n, H.get(), ld, scratch.get(), rows.data(), guard);
         deflated_cholesky::inspect(n, H.get(), ld, info, out);
       } else {
         deflated_cholesky::factor(n, op.dense.values, deflate ? 1 : 0, x.data(),
@@ -242,7 +248,7 @@ struct Search {
     };
     // Both sides of a magnitude request need a count. Each guarded
     // failure retries that side only, starting from the original matrix.
-    if (kind == 3 && !(multiply && factor(-sign, false, true)) &&
+    if (kind == 3 && !(use_guard && factor(-sign, false, true)) &&
         !factor(-sign, false, false)) return false;
     auto solve = [&](double* y) {
       const auto start = native_timer_now();
@@ -250,7 +256,7 @@ struct Search {
       solve_seconds += native_timer_elapsed(start);
       ++solves;
     };
-    if (multiply && factor(sign, true, true)) {
+    if (use_guard && factor(sign, true, true)) {
       if (correct(solve)) {
         factored = true;
         return true;

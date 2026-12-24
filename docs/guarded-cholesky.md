@@ -9,7 +9,8 @@ Only the chosen end gets a rank-one update.
 on Apple silicon with OpenBLAS for 768 to 3,072 rows, within its existing
 factorization budget. The tolerance must lie between 1e-10 and 1e-6 and
 the operator norm estimate between 1e-6 and 1e6. The fast path requires
-round-to-nearest arithmetic and both GEMM routines in the same library.
+round-to-nearest arithmetic and the package's double matrix-vector and
+matrix-matrix BLAS routines to come from the same library.
 It changes no BLAS settings. Each unsuccessful test retries that end in
 double precision. All other providers use the ordinary double factor.
 
@@ -25,7 +26,12 @@ root strictly below this threshold in the chosen ordering.
 
 [The block update](../src/guarded_cholesky.h) factors each diagonal
 block and solves for its rectangular panel $B$ in double precision. It
-forms a fresh single-precision product with zero accumulation coefficient.
+rounds $B$ to single precision and computes 12 rows by 6 columns of
+$BB^T$ at a time. Each dot product starts at zero. The routine subtracts
+the resulting entries directly from the lower triangle in double
+precision. This requires one 96-column float buffer for the panel.
+The last tile reads zero padding and writes only existing entries on
+or below the diagonal.
 For the lower triangle reflected symmetrically, write the result as
 $BB^T+E$. With $w\le96$ panel columns, $u=2^{-24}$ and
 $\gamma_j=ju/(1-ju)$, the [standard dot product bound](https://eprints.maths.manchester.ac.uk/2849/1/paper_eprint.pdf#page=16)
@@ -80,4 +86,7 @@ total factorizations, inverse solves and fresh residual checks. When the
 certificate reuses a guarded factor, it also records the diagonal allowance
 and the additional double update bound. The [regression test](../tests/testthat/test-lanczos-edge.R)
 uses a known cosine basis and nearly tied opposite ends to check the
-selected vector, cutoff, fallback and work counts.
+selected vector, cutoff, fallback and work counts. A separate case puts
+the leading eigenvector on the last coordinate for each possible short
+tile. The [storage check](../tests/testthat/test-lanczos-performance.R)
+counts the panel, row allowances and search workspace separately.

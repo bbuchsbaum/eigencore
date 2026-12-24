@@ -77,11 +77,11 @@ test_that("dense scalar panels handle a short last panel on a known spectrum", {
     edge <- fit$restart$edge_trial
     if (isTRUE(edge$guarded_attempts > 0L)) {
       # At n = 1411, the single-precision search packs 177 groups of
-      # eight rows. The two extra buffers hold two 1424 by 96 single
-      # panels and the separate double row allowances.
+      # eight rows. The two extra buffers hold a 1424 by 96 single
+      # panel and the double row allowances. No product buffer is needed.
       search <- if (edge$single_steps > 0L) 4 * 8^2 * sum(1:177) else 0
       expect_equal(fit$operator_allocations, 2 + (search > 0))
-      expect_equal(fit$operator_bytes_allocated, search + 4 * 2 * 1424 * 96 + 8 * n)
+      expect_equal(fit$operator_bytes_allocated, search + 4 * 1424 * 96 + 8 * n)
     } else {
       expect_equal(fit$operator_allocations, as.numeric(fit$operator_bytes_allocated > 0))
     }

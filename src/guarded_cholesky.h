@@ -7,36 +7,56 @@
 
 // One-sided definiteness test for a real, shifted triangle. Keep the
 // factor, diagonal blocks, triangular solves and running Schur complement
-// in double precision. Only the temporary panel products use SGEMM.
+// in double precision. Only the inner products of panel rows use floats.
 namespace guarded_cholesky {
-using Product = void (*)(const char*, const char*, const int*, const int*, const int*,
-                         const float*, const float*, const int*, const float*, const int*,
-                         const float*, float*, const int* FCLEN FCLEN);
-
-inline Product product(int n, double norm, double tol) {
+inline bool available(int n, double norm, double tol) {
 #if defined(__APPLE__) && defined(__aarch64__) && !defined(__FAST_MATH__)
-  // Only use the tuned provider and range. R need not supply SGEMM.
   if (n < 768 || n > 3072 || !(norm >= 1e-6 && norm <= 1e6) ||
       !(tol >= 1e-10 && tol <= 1e-6) || std::fegetround() != FE_TONEAREST ||
       krylov::products() != krylov::Products::arm_openblas)
-    return nullptr;
-  static const Product multiply = []() -> Product {
-    Dl_info blas{}, dbl{}, sgl{};
-    void* entry = dlsym(RTLD_DEFAULT, "sgemm_");
-    if (entry && dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &blas) &&
-        dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &dbl) &&
-        blas.dli_fbase == dbl.dli_fbase &&
-        dladdr(entry, &sgl) && dbl.dli_fbase == sgl.dli_fbase)
-      return reinterpret_cast<Product>(entry);
-    return nullptr;
+    return false;
+  static const bool consistent = []() {
+    Dl_info mv{}, mm{};
+    return dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) &&
+           dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) &&
+           mv.dli_fbase == mm.dli_fbase;
   }();
-  return multiply;
+  return consistent;
 #else
-  return nullptr;
+  return false;
 #endif
 }
 
 constexpr int width = 96;
+constexpr int tile_rows = 12, tile_cols = 6;
+static_assert(width >= tile_rows && tile_rows % tile_cols == 0, "Invalid Cholesky tile");
+
+// Subtract the lower triangle of B B' without materializing a rectangular
+// product. Each sum follows one row pair in order, starting at zero. Only
+// convert to double for the final subtraction. B has zero-padded rows.
+inline void update(int h, int ld, const float* __restrict__ B, double* __restrict__ H) {
+  for (int j = 0; j < h; j += tile_cols) {
+    for (int i = j / tile_rows * tile_rows; i < h; i += tile_rows) {
+      float sums[tile_cols][tile_rows] = {};
+      for (int k = 0; k < width; ++k) {
+        const float* col = B + k * ld;
+        for (int c = 0; c < tile_cols; ++c) {
+          const float x = col[j + c];
+          for (int r = 0; r < tile_rows; ++r) sums[c][r] += col[i + r] * x;
+        }
+      }
+      double* dst = H + i + j * ld;
+      if (i >= j + tile_cols && i + tile_rows <= h) {
+        for (int c = 0; c < tile_cols; ++c)
+          for (int r = 0; r < tile_rows; ++r) dst[c * ld + r] -= sums[c][r];
+      } else {
+        for (int c = 0; c < std::min(tile_cols, h - j); ++c)
+          for (int r = std::max(0, j + c - i); r < std::min(tile_rows, h - i); ++r)
+            dst[c * ld + r] -= sums[c][r];
+      }
+    }
+  }
+}
 
 // For a panel B of w columns the symmetric error E in the computed
 // lower triangle of B B' obeys |E| <= gamma_(w+2) |B| |B|' (two casts
@@ -44,12 +64,10 @@ constexpr int width = 96;
 // sums. D +/- E are positive semidefinite by diagonal dominance. Thus
 // positivity of the *smaller* updated triangle suffices for the original.
 // See inertia_deflated_cholesky_check for the remaining double errors.
-inline int factor(int n, double* H, int ld, Product multiply, float* scratch,
+inline int factor(int n, double* H, int ld, float* scratch,
                   double* rows, double& guard) {
   const char lower = 'L', right = 'R', trans = 'T', normal = 'N';
   const double one = 1.;
-  const float alpha = 1.f, zero = 0.f;
-  float* block = scratch + ld * width;
   guard = 0;
   for (int j = 0; j < n; j += width) {
     eigencore_check_interrupt();
@@ -76,6 +94,8 @@ inline int factor(int n, double* H, int ld, Product multiply, float* scratch,
         rows[r] += total * std::abs(col[r]);
         scratch[k * ld + r] = static_cast<float>(col[r]);
       }
+      // A nonempty trailing block implies w == width and h <= ld - width.
+      std::fill_n(scratch + k * ld + h, tile_rows - 1, 0.f);
     }
     // With w <= 96, 1.01 covers the gamma denominator and double
     // summation error. At most 3072 entries per row, |B_ij| < 1e8.
@@ -83,17 +103,11 @@ inline int factor(int n, double* H, int ld, Product multiply, float* scratch,
     const double coeff = (w + 2) * (0.5 * FLT_EPSILON) * 1.01;
     double* trailing = diag + w * (ld + 1);
     double largest = 0.;
-    for (int e = 0; e < h; e += width) {
-      const int c = std::min(width, h - e), m = h - e;
-      multiply(&normal, &trans, &m, &c, &w, &alpha, scratch + e, &ld, scratch + e,
-               &ld, &zero, block, &ld FCONE FCONE);
-      for (int k = 0; k < c; ++k) {
-        double* dst = trailing + e + (e + k) * ld;
-        for (int i = k; i < m; ++i) dst[i] -= block[i + k * ld];
-        const double bound = coeff * rows[e + k] + 1e-21;
-        dst[k] -= bound;
-        largest = std::max(largest, bound);
-      }
+    update(h, ld, scratch, trailing);
+    for (int k = 0; k < h; ++k) {
+      const double bound = coeff * rows[k] + 1e-21;
+      trailing[k * (ld + 1)] -= bound;
+      largest = std::max(largest, bound);
     }
     guard += largest;
   }
