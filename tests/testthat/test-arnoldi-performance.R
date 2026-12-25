@@ -136,6 +136,50 @@ test_that("adaptive dense exterior searches retain the Arnoldi relation through 
   if (z$panel_columns > 0L) expect_gt(shifted$discarded_columns, 0L)
 })
 
+test_that("a power start leaves the Arnoldi relation on the original compression", {
+  set.seed(22031L)
+  n <- 521L
+  A <- Matrix::rsparsematrix(n, n, 6 / n) / sqrt(6)
+  At <- Matrix::t(A)
+  D <- qr.Q(qr(matrix(rnorm(n * 4L), n)))
+  start <- rnorm(n)
+  project <- function(x) x - D %*% crossprod(D, x)
+  probe <- function(spec = NULL, code = 2L, m = 36L) {
+    kernel <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, FALSE)
+    if (!is.null(spec)) kernel[[8L]] <- spec
+    .Call(eigencore:::eigencore_arnoldi_ks_deflated,
+          kernel, start, 6L, m, code, 1e-8, 1L, D)
+  }
+  cycle <- probe(c(1, 8))
+  expect_true(cycle$start_used)
+  expect_identical(cycle$start_columns, 8L)
+  z <- project(start)
+  z <- z / sqrt(sum(z^2))
+  for (i in 1:8) z <- project(as.matrix(A %*% z))
+  expect_equal(cycle$start_growth, sqrt(sum(z^2)), tolerance = 1e-11)
+  V <- cycle$V
+  X <- V[, seq_len(cycle$iterations), drop = FALSE]
+  expect_lt(max(abs(crossprod(D, V))), 1e-11)
+  expect_lt(max(abs(project(as.matrix(A %*% X)) - V %*% cycle$H)), 1e-10)
+
+  # Reject an unsafe scale without changing the original basis. Both
+  # accepted and rejected powers must be included in the product count.
+  plain <- probe()
+  expect_equal(cycle$matvecs, plain$matvecs + cycle$start_columns)
+  for (edge in c(1e-8, 1e8)) {
+    retry <- probe(c(edge, 144))
+    expect_false(retry$start_used)
+    expect_identical(retry$start_columns, 4L)
+    expect_equal(retry$matvecs, plain$matvecs + retry$start_columns)
+    expect_equal(retry$V, plain$V, tolerance = 1e-12)
+  }
+  for (bad in list(1, c(0, 8), c(NA, 8), c(1, 7), c(1, 4100), c(1, Inf))) {
+    expect_error(probe(bad), "power start")
+  }
+  expect_error(probe(c(1, 8), code = 0L), "power start")
+  expect_error(probe(c(1, 8), m = 4L), "power start")
+})
+
 test_that("grouped complement columns and rejected work preserve ordinary Arnoldi", {
   set.seed(13124L)
   n <- 599L

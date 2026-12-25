@@ -273,3 +273,86 @@ test_that("the dense complement limit respects explicit memory controls", {
   options(eigencore.nonsym_probe_exhaust_limit = 150L)
   expect_equal(ctl(600L, 6L, dense = TRUE)$exhaust_limit, 150L)
 })
+
+# Mix real rotation blocks by a sparse orthogonal similarity. The first
+# four pairs give exact eigenvectors, but the fifth outranks the fourth.
+sparse_omitted_pair <- function(seed, angles, radii, scale, condition = 1) {
+  blocks <- function(z) {
+    j <- 2L * seq_along(z)
+    Matrix::sparseMatrix(i = c(j - 1L, j, j - 1L, j), j = c(j - 1L, j - 1L, j, j),
+                         x = c(Re(z), Im(z), -Im(z), Re(z)))
+  }
+  set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
+  f <- angles()
+  z <- radii() * exp(1i * f)
+  n <- 2L * length(z)
+  perm <- sample.int(n)
+  U <- blocks(exp(1i * runif(n / 2, .15, 1.4)))[, perm]
+  d <- exp(runif(n, -log(condition) / 2, log(condition) / 2))
+  L <- Matrix::Diagonal(x = d) %*% U
+  A <- L %*% blocks(z) %*% Matrix::t(U) %*% Matrix::Diagonal(x = 1 / d)
+  V <- as.matrix(L[, c(1, 3, 5, 7)]) - 1i * as.matrix(L[, c(2, 4, 6, 8)])
+  V <- sweep(V, 2, sqrt(colSums(Mod(V)^2)), "/")
+  pairs <- function(i) c(z[i], Conj(z[i])) * scale
+  list(op = as_operator(A * scale), X = cbind(V, Conj(V)), values = pairs(1:4),
+       wanted = pairs(c(1:3, 5)))
+}
+
+test_that("a stalled sparse complement cannot certify the wrong angular sector", {
+  a <- sparse_omitted_pair(
+    51432L, function() runif(404, .05, pi - .05),
+    function() c(seq(1.005, 1.003, length.out = 4)[1:3], 1, 1.0003, .993,
+                 sort(runif(398, .75, .9995), decreasing = TRUE)), 2^-70)
+  cert <- function(values, vectors) eigencore:::certify_general_eigen_operator(
+    eigencore:::arnoldi_certificate_operator(a$op), values, vectors, tol = 1e-8)
+  expect_true(cert(a$values, a$X)$passed)
+  expect_lt(min(Mod(a$values)), min(Mod(a$wanted)))
+  state <- .Random.seed
+  for (width in list(NULL, 36L)) {
+    check <- function(certify) eigencore:::nonsym_completeness_check(
+      a$op, a$values, a$X, largest_magnitude(), tol = 1e-8, certify_fn = certify,
+      screen_width = width, start_steps = if (!is.null(width)) 144L)
+    denied <- check(function(...) list(passed = FALSE))
+    expect_true(denied$status %in% c("failed", "inconclusive"))
+    fixed <- check(cert)
+    expect_identical(fixed$status, "repaired")
+    err <- Mod(outer(fixed$values, a$wanted, "-")) / max(Mod(a$wanted))
+    expect_true(all(rowSums(err < 1e-8) == 1L) && all(colSums(err < 1e-8) == 1L))
+    starts <- fixed$record$power_starts
+    expect_true(any(vapply(starts, function(s) s$steps == 4096L, logical(1))))
+    charged <- sum(vapply(starts, function(s) s$columns, integer(1)))
+    expect_gt(charged, 0L)
+    expect_gt(fixed$record$operator_columns, charged)
+    expect_identical(.Random.seed, state)
+  }
+  old <- options(eigencore.nonsym_probe_restarts = 2L)
+  on.exit(options(old))
+  limited <- check(function(...) list(passed = FALSE))
+  expect_null(limited$record$power_starts)
+  expect_true(limited$status %in% c("failed", "inconclusive"))
+})
+
+test_that("a loose modulus estimate inside the margin does not prove a tie", {
+  a <- sparse_omitted_pair(
+    61489L, function() runif(702, .05, pi - .05),
+    function() c(seq(1.002, 1.001, length.out = 4)[1:3], 1, 1.0000001, .993,
+                 seq(.99, .97, length.out = 7), sort(runif(689, .2, .84), decreasing = TRUE)),
+    2^70, condition = 2)
+  result <- eigencore:::nonsym_completeness_check(
+    a$op, a$values, a$X, largest_magnitude(), tol = 1e-8,
+    certify_fn = function(...) list(passed = FALSE), screen_width = 36L)
+  expect_true(result$status %in% c("failed", "inconclusive"))
+})
+
+test_that("power growth can veto a negative finding, including an unsafe start", {
+  v <- list(key = c(.99, 1.1), converged_values = c(TRUE, FALSE), margin = 1e-8)
+  ok <- function(g, used = TRUE) {
+    start <- list(steps = 128L, columns = 128L, used = used, growth = g)
+    eigencore:::nonsym_power_consistent(start, v, 1)
+  }
+  expect_true(ok(.99^128))
+  expect_false(ok(.999^128))
+  expect_false(ok(1e-3, FALSE))
+  expect_true(ok(1e-6, FALSE))
+  expect_false(ok(NA_real_))
+})

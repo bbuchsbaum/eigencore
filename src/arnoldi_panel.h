@@ -23,7 +23,7 @@ inline bool available() {
 // V has j+1 active columns. Its preceding d columns hold D. Generate
 // K = [C v_j, C^2 v_j, ...] with per-column scales in the unused part of
 // the basis. The scalar expansion can overwrite that part on any failure.
-inline bool powers(void* impl, EigencoreApplyFn apply, int n, int d, double* base,
+inline bool powers(void* impl, EigencoreApplyFn apply, int n, int d, const double* base,
                    double* K, double* scales, EigencoreWorkspace* workspace,
                    int& products, double scale) {
   for (int c = 0; c < width; ++c) {
@@ -58,6 +58,38 @@ inline bool powers(void* impl, EigencoreApplyFn apply, int n, int d, double* bas
     const double inv = 1. / norm;
     for (int i = 0; i < n; ++i) v[i] *= inv;
   }
+  return true;
+}
+
+// Bias a fresh complement start toward the outer circle. Only the start
+// changes. The following Schur iteration still applies C, never C^steps.
+// work has at least width + 1 columns. Leave the original start intact on
+// breakdown or excessive scaling and charge every attempted product.
+inline bool power_start(void* impl, EigencoreApplyFn apply, int n, int d,
+                        const double* D, double* start, double* work, double* coeff,
+                        EigencoreWorkspace* workspace, int& products,
+                        double edge, int steps, double& growth) {
+  double scales[width];
+  growth = 1.;
+  std::copy_n(start, n, work);
+  for (int j = 0; j < steps; j += width) {
+    if (j % 32 == 0) eigencore_check_interrupt();
+    if (!powers(impl, apply, n, d, D, work + n, scales, workspace, products, 0.)) {
+      growth = NA_REAL;
+      return false;
+    }
+    // The product of the normalizers is ||C^(j+width) start|| / edge^(j+width).
+    for (double s : scales) growth *= s / edge;
+    if (!(growth > 1e-5 && growth < 1e3)) return false;
+    std::copy_n(work + width * n, n, work);
+  }
+  // Keep a component of the original direction. For |lambda| >= edge,
+  // the magnitude of the normalized power multiplier is at least 1e-3.
+  for (int i = 0; i < n; ++i) work[i] += 1e-7 * start[i];
+  arnoldi_deflate(n, d, D, work, coeff);
+  const double norm = arnoldi_norm2(n, work);
+  if (!(norm > .75 && norm < 1.5)) return false;
+  for (int i = 0; i < n; ++i) start[i] = work[i] / norm;
   return true;
 }
 

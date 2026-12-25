@@ -25,6 +25,16 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
     plan_solver(magnitude, k = k, left_vectors = "none")$controls$polynomial_trial$width
   }
   expect_gt(width(8L), width(4L))
+  steps <- function(problem = magnitude, ...) {
+    plan_solver(problem, k = 4L, left_vectors = "none", ...)$controls$complement_power
+  }
+  expect_identical(steps(), 144L)
+  large <- Matrix::rsparsematrix(1300L, 1300L, 6 / 1300)
+  expect_identical(steps(eigen_problem(large, target = largest_magnitude())), 384L)
+  expect_null(steps(P))
+  expect_null(steps(maxit = 1L))
+  expect_null(steps(method = auto(max_subspace = 28L)))
+  expect_null(steps(certify = FALSE))
   expect_null(trial(method = auto(max_subspace = 28L)))
   expect_null(trial(maxit = 1L))
   expect_null(trial(certify = FALSE))
@@ -33,6 +43,7 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
   old <- options(eigencore.nonsym_probe_subspace = 61L)
   on.exit(options(old))
   expect_null(trial())
+  expect_null(steps())
 })
 
 test_that("the retained trial space preserves residuals on the unscaled operator", {

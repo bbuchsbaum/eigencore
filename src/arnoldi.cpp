@@ -644,7 +644,8 @@ static SEXP native_krylov_schur_impl(void* impl,
                                      int dcols = 0,
                                      int subspace_limit = 0,
                                      CSCOperator* original_t = nullptr,
-                                     bool allow_panels = false) {
+                                     bool allow_panels = false,
+                                     double start_edge = 0., int start_steps = 0) {
   if (n64 < 1 || max_subspace < 1 || k < 1) {
     error("native Krylov-Schur Arnoldi requires positive dimensions");
   }
@@ -772,6 +773,17 @@ static SEXP native_krylov_schur_impl(void* impl,
 
   EigencoreWorkspace workspace = {0, 0, nullptr, 0};
   ArnoldiKrylovSchurResult state = {0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0};
+  int start_columns = 0;
+  double start_growth = NA_REAL;
+  bool start_used = false;
+  if (start_steps) {
+    const auto tm = native_timer_now();
+    start_used = arnoldi_panel::power_start(
+      impl, apply, n, dcols, D, V, Wbuf, dcoeff, &workspace, start_columns,
+      start_edge, start_steps, start_growth);
+    state.matvecs += start_columns;
+    state.apply_seconds += native_timer_elapsed(tm);
+  }
   // Restrict grouped expansions to adaptive dense searches and loose
   // complement probes. A fixed primary budget must not spend extra products.
   // T, Q and Y each have m*m entries, enough for the panel coefficients.
@@ -1083,7 +1095,7 @@ static SEXP native_krylov_schur_impl(void* impl,
   SET_STRING_ELT(stage_names_, 3, mkChar("restart"));
   setAttrib(stage_, R_NamesSymbol, stage_names_);
 
-  const int n_out = allow_panels ? 17 : 15;
+  const int n_out = (allow_panels ? 17 : 15) + (start_steps ? 3 : 0);
   SEXP out_ = PROTECT(allocVector(VECSXP, n_out));
   SEXP names_ = PROTECT(allocVector(STRSXP, n_out));
   int slot = 0;
@@ -1110,6 +1122,11 @@ static SEXP native_krylov_schur_impl(void* impl,
   if (allow_panels) {
     put("panel_columns", ScalarInteger(grouped));
     put("discarded_columns", ScalarInteger(discarded));
+  }
+  if (start_steps) {
+    put("start_columns", ScalarInteger(start_columns));
+    put("start_growth", ScalarReal(start_growth));
+    put("start_used", ScalarLogical(start_used));
   }
   setAttrib(out_, R_NamesSymbol, names_);
   UNPROTECT(8);
@@ -1697,6 +1714,7 @@ static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
 // op_ is list(kind, ...): list("dense" or "dense_screen", A), list("csc", i, p, x, dim,
 // transposed) or list("r", dim, apply). A materialized kernel can
 // append TRUE to allow grouped expansions during a loose magnitude probe.
+// Transposed CSC kernels can then supply c(edge, steps) for a power start.
 extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
                                                SEXP max_subspace_, SEXP target_,
                                                SEXP tol_, SEXP maxit_,
@@ -1773,10 +1791,30 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
     krylov::ArnoldiRows rows{&impl, transposed};
     const bool panel = LENGTH(op_) >= 7 && asLogical(VECTOR_ELT(op_, 6)) == TRUE;
+    double edge = 0.;
+    int steps = 0;
+    if (LENGTH(op_) >= 8) {
+      SEXP spec = VECTOR_ELT(op_, 7);
+      // powers() needs a bounded deflation basis and five scratch columns.
+      if (!isReal(spec) || XLENGTH(spec) != 2 || !transposed ||
+          target.code != ARNOLDI_TARGET_LARGEST_MAGNITUDE ||
+          n < 512 || n > 2048 || dcols < 1 || dcols > 24 ||
+          asInteger(max_subspace_) < arnoldi_panel::width + 1 ||
+          asInteger(max_subspace_) >= n - dcols) {
+        error("invalid CSC complement power start");
+      }
+      edge = REAL(spec)[0];
+      const double count = REAL(spec)[1];
+      if (!(edge > 0. && std::isfinite(edge) && count > 0. && count <= 4096. &&
+            std::fmod(count, arnoldi_panel::width) == 0.)) {
+        error("invalid CSC complement power start scale or length");
+      }
+      steps = static_cast<int>(count);
+    }
     return native_krylov_schur_impl(
       &rows, krylov::apply_arnoldi_csc,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,
-      asReal(tol_), asInteger(maxit_), REAL(D_), dcols, 0, nullptr, panel);
+      asReal(tol_), asInteger(maxit_), REAL(D_), dcols, 0, nullptr, panel, edge, steps);
   }
   if (std::strcmp(kind, "r") == 0 && LENGTH(op_) >= 3) {
     SEXP dim_ = VECTOR_ELT(op_, 1);

@@ -1,0 +1,86 @@
+# Checking a sparse largest-magnitude result
+
+A small residual shows that a returned vector is close to satisfying the
+eigenvector equation. It cannot tell us whether a more preferred root is
+missing. In particular, a ring of complex roots can give two searches
+the same easy-to-resolve pairs while a larger pair lies in a crowded arc.
+
+## Starting the independent search
+
+Let $D$ be the real orthonormal basis of the returned invariant subspace,
+including the conjugate directions, $P = I-DD^T$ and $C = PAP$ restricted
+to the range of $P$. Let $r$ be the smallest returned modulus. An independent
+Gaussian draw gives a normalized complement start $q$.
+
+For eligible automatic sparse magnitude solves, the [plan](../R/problem.R)
+chooses 144 products for 512–1,024 rows and 384 for 1,025–2,048. This trades
+sparse products for fewer restarts and projected Schur factorizations.
+The [native implementation](../src/arnoldi_panel.h) forms successive
+normalized powers of $C$, projecting out $D$ every time. The product of
+their normalization factors divided by $r$ at each step is
+
+$$g_p = \|C^p q\|_2/r^p.$$
+
+If the computation stays finite and $10^{-5} < g_p < 10^3$ at each
+four-product checkpoint, the new start is proportional to
+
+$$P\left(\frac{C^p q}{\|C^p q\|_2} + 10^{-7} q\right).$$
+
+In exact arithmetic the power term multiplies any component at
+$|\lambda| \ge r$ by a factor of modulus at least $1/g_p > 10^{-3}$.
+The small original component therefore cannot cancel it. The component
+can still be small, and a nonnormal compression can amplify rounding
+errors. A breakdown or scaling failure leaves the original start intact.
+Every attempted product counts toward the work, including rejected starts.
+
+The subsequent Krylov–Schur search uses $C$ and its original spectral
+ordering. It has a separate random stream from the primary solver and its
+polynomial trial. Restoring the caller's random state is part of the check.
+The certificate records the requested steps, charged columns, use of the
+start and measured growth under `completeness$power_starts`.
+
+## When the result is uncertain
+
+The [verifier](../R/completeness_nonsym.R) also checks results from ordinary
+Arnoldi. Its extra recovery applies to automatic magnitude probes on real CSC
+matrices with 512–2,048 rows, at most 12 stored entries per row on average
+and at most 12 requested roots. Explicit probe controls disable this policy.
+
+* A loose modulus estimate inside the margin may still straddle the cutoff.
+  Its residual must resolve the tie.
+* If an eight-cycle screen stalls, sees only one real half-plane or finds
+  an unresolved candidate, a fresh solve-tolerance probe uses at least 72
+  basis columns, up to 4,096 starting products and at most 64 cycles.
+  A resolved intruder can go directly to the usual merge. A later search
+  cannot silently clear an earlier suspect.
+* For normal $C$, $g_p \le (\rho(C)/r)^p$. Growth beyond that predicted by
+  the recovered roots plus the margin can indicate an unseen root or
+  nonnormality. Either makes the result inconclusive. The native lower
+  cutoff on growth ends this comparison early. Small growth alone never
+  establishes completeness.
+* Crowded boundaries still require independent agreement. After recovery
+  the checker also measures the spacing of distinct complement moduli
+  alone, so distant returned roots cannot inflate the spacing estimate.
+
+This provides probe evidence. It gives no deterministic guarantee of
+ordering for an arbitrary nonnormal matrix. A repair must pass a new
+original-operator residual check and another complement search.
+
+## Reproducing the omissions
+
+Set `R_LIBS` to the isolated installation under test. Run
+[the stress check](../benchmarks/check-sparse-magnitude.R) from the repository
+root, with an unused output path for each run.
+
+```sh
+Rscript --vanilla benchmarks/check-sparse-magnitude.R replay.csv replay screen
+Rscript --vanilla benchmarks/check-sparse-magnitude.R ordinary.csv replay ordinary
+```
+
+The replay includes 252 original cases and 12 additional development
+regressions. The separate `confirm` study changes dimensions, ranks and seeds.
+Each matrix has a known spectrum. The check tries a deliberately incomplete
+set with repairs disabled, repeats it with real residual certification, and
+supplies a correct control. It matches complex roots once each, allows either
+member of a final conjugate pair at odd rank, and measures residuals directly.
+It reports withheld certificates separately from incorrect approvals.

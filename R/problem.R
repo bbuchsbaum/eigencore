@@ -541,6 +541,9 @@ plan_solver.eigencore_eigen_problem <- function(
           controls$polynomial_trial <- trial
           if (problem$A$dim[1L] <= 2048L) {
             controls$complement_screen <- if (trial$polynomial == "taylor") 40L else 36L
+            if (trial$polynomial == "power") {
+              controls$complement_power <- if (problem$A$dim[1L] <= 1024L) 144L else 384L
+            }
           }
           reasons <- c(reasons, "try a filtered basis before ordinary Arnoldi, with extraction and a separate complement search on the original matrix")
         }
