@@ -60,15 +60,16 @@ intervals, even if they only touch, cannot be counted separately.
 
 ## When to measure the additional vectors
 
-[The scalar Lanczos search](../src/lanczos_edge.h) considers up to four
-directions from its projection at step 10 or 14, or an earlier breakdown.
-It first estimates which directions could close the gap in the bound.
-If narrower intervals could suffice, the solver can take four more
-steps within its existing limit. These projected values serve only to
-schedule work. The solver measures each auxiliary Rayleigh quotient and
-residual on the original double matrix, including after a packed
-single-precision search. Each such product contributes to
-`edge_trial$residual_checks` and the operator work totals.
+[The scalar Lanczos search](../src/lanczos_edge.h) considers up to eight
+interior directions. It usually checks the projection at steps 10 and
+14 or at an earlier breakdown. If narrower intervals could close the
+gap, it can check every four steps through step 26 within the iteration
+limit. See [when to extend the search](dense-edge-search.md#counting-other-roots-before-factoring).
+
+The projected values only schedule work. The solver measures each
+auxiliary Rayleigh quotient and residual on the original double matrix,
+including after a packed single-precision search. Each such product
+contributes to `edge_trial$residual_checks` and the operator work totals.
 
 [The final check](../R/completeness_inertia.R) uses the actual returned
 pair and the measured auxiliary residuals. The vector norms exceed

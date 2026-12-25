@@ -1,5 +1,101 @@
 # eigencore benchmark results
 
+## 2.0.0 leading eigenpairs across sizes and densities, 25 December 2026
+
+**Eigencore won 20 of the original 24 problems, up from four in the
+draft.** On the same matrices, it beat the draft on all 24 by a
+geometric mean of 2.09×. It beat the fastest qualifying RSpectra
+setting on 22. PRIMME won both dense problems with a decaying spectrum.
+RSpectra won both sparse general problems ordered by magnitude.
+
+| Problem | [Draft wins](eigen-2.0.0.csv) | [Original, Accelerate](eigen-2.0.0-magnitude-original.csv) | Original vs upstream | [New, Accelerate](eigen-2.0.0-magnitude.csv) | [New, OpenBLAS](eigen-2.0.0-magnitude-openblas.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 · 1.44× | 103.47× | 4/4 · 1.43× | 4/4 · 1.44× |
+| General nonsymmetric | 1/8 | 6/8 · 1.39× | 3.36× | 5/8 · 1.27× | 5/8 · 1.28× |
+| Leading dense eigenvector | 1/12 | 10/12 · 1.46× | 5.67× | 10/12 · 1.46× | 2/12 · 0.65× |
+| **Three groups** | 4/24 | 20/24 · 1.43× | 7.73× | 19/24 · 1.39× | 11/24 · 0.93× |
+| Sparse symmetric, 20–60 vectors | 12/12 | 11/12 · 1.35× | 1.98× | 12/12 · 1.35× | 7/12 · 1.09× |
+
+Each entry gives wins against the fastest accurate alternative and the
+geometric mean of its median time divided by eigencore’s. Above 1× favors
+eigencore. The alternatives were RSpectra settings and, on symmetric
+matrices, PRIMME settings. A setting had to return the requested set and
+pass the vector checks in all seven rounds. Default RSpectra qualified
+on 22 of the original 24 problems. Eigencore beat it on 21. The upstream
+column compares eigencore with `8847ab2`. The last row is a separate
+study of higher ranks.
+
+On draws 57 and 58, eigencore beat the previous build `c258b33` on 23
+of 24 problems with Accelerate (1.14× overall) and 22 with OpenBLAS
+(1.10×). **The eight-win difference between libraries against external
+solvers came from dense leading vectors.** On both libraries eigencore
+won all four general real-part problems and one of four general
+magnitude problems. Checking for missing roots took about half the
+time on the sparse magnitude problems.
+
+![Speed ratios on draws 57 and 58. The largest differences between BLAS libraries are for one dense symmetric eigenvector.](eigen-2.0.0-magnitude.png)
+
+### What changes with size, rank and sparse density?
+
+Draws 59–66 vary the dimensions and the requested rank. General
+sparse matrices have three to twelve stored entries per row on average.
+The first two columns compare with `c258b33` and the last two use the
+fastest accurate alternative for each input.
+
+| Problem | [vs previous, Accelerate](eigen-2.0.0-magnitude-density.csv) | [vs previous, OpenBLAS](eigen-2.0.0-magnitude-density-openblas.csv) | vs fastest, Accelerate | vs fastest, OpenBLAS |
+|---|---:|---:|---:|---:|
+| Triangular nonsymmetric | 13/16 · 1.04× | 15/16 · 1.05× | 13/16 · 1.36× | 13/16 · 1.37× |
+| General by magnitude | 14/16 · 1.18× | 14/16 · 1.18× | 12/16 · 1.17× | 12/16 · 1.19× |
+| General by real part | 13/16 · 1.13× | 13/16 · 1.13× | 14/16 · 1.47× | 15/16 · 1.45× |
+| Leading dense eigenvector | 32/32 · 1.19× | 32/32 · 1.06× | 24/32 · 1.18× | 0/32 · 0.57× |
+| **All sizes** | 72/80 · 1.15× | 74/80 · 1.09× | 63/80 · 1.27× | 40/80 · 0.95× |
+
+With Accelerate, eigencore won all eight covariance cases and all 16
+indefinite cases. It lost all eight with a decaying spectrum. **With
+OpenBLAS, eigencore improved over the previous build on all 32 dense
+problems but lost all 32 to an external solver.** In separate runs on draws 57 and 58, factorization took 70% of
+total time for the 1,939-row covariance matrices on OpenBLAS and 37%
+on Accelerate. It took 76% and 52% for the indefinite largest-magnitude
+problems.
+
+### How much does avoiding factorization save?
+
+On draws 67–72, eigenvalue magnitudes decay as `i^(-p)`. By checking
+[up to eight more residual intervals](../docs/dense-separation.md),
+eigencore reduced the number of solves requiring factorization from
+23 to zero in [216 matched solves per library](eigen-2.0.0-magnitude-counts.csv).
+The largest gains were at `p = 0.66`. RSpectra or PRIMME still won
+every problem on each library.
+
+| Exponent | [vs previous, Accelerate](eigen-2.0.0-magnitude-power-repeat.csv) | [vs previous, OpenBLAS](eigen-2.0.0-magnitude-power-repeat-openblas.csv) | vs fastest, Accelerate | vs fastest, OpenBLAS |
+|---|---:|---:|---:|---:|
+| 0.66 | 6/6 · 1.92× | 6/6 · 2.93× | 0/6 · 0.59× | 0/6 · 0.45× |
+| 0.73 | 6/6 · 1.11× | 6/6 · 1.12× | 0/6 · 0.65× | 0/6 · 0.51× |
+| 0.76, alternating signs | 6/6 · 1.12× | 6/6 · 1.10× | 0/6 · 0.66× | 0/6 · 0.51× |
+| 0.79 | 6/6 · 1.12× | 5/6 · 1.08× | 0/6 · 0.66× | 0/6 · 0.53× |
+| 0.85 | 6/6 · 1.15× | 6/6 · 1.11× | 0/6 · 0.68× | 0/6 · 0.55× |
+| 0.99 | 6/6 · 1.13× | 6/6 · 1.10× | 0/6 · 0.65× | 0/6 · 0.53× |
+| **All six spectra** | 36/36 · 1.23× | 35/36 · 1.29× | 0/36 · 0.65× | 0/36 · 0.51× |
+
+### Accuracy and repeatability
+
+The studies used one thread on an Apple M3 Max with R 4.5.1, Matrix 1.7.3,
+RSpectra 0.16.2 and PRIMME 3.2.6. Comparisons between builds used six
+alternating rounds. All 6,460 timed results for `dbb50a0` across 23,364
+trials passed the checks. A separate stress test found no approvals of
+intentionally incomplete sets in 4,032 configurations per library. The
+verifier left 1,426 correct sets unresolved on each. These tests cannot
+exclude missed roots on other matrices.
+
+Dropping any one round and reselecting the fastest qualifying setting
+preserved all win and loss decisions for the three main groups on
+the original and new 24-problem studies. One of 80 decisions on each
+library crossed parity in the size study. For the three groups, CPU time
+gave the same win totals as elapsed time on the new inputs. The original
+replay used the coarser `proc.time()` clock for CPU time and gave
+17 wins by that measure.
+See the [protocol and platform limits](../docs/plans/2.0.0-integration.md#leading-eigenpairs-across-sizes-and-densities).
+
 ## 2.0.0 leading eigenpairs and dense spectral counts, 24 December 2026
 
 **Eigencore won 17 of the 24 original problems, up from four in the
