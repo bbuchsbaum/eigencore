@@ -245,9 +245,11 @@ test_that("a power start leaves the Arnoldi relation on the original compression
   D <- qr.Q(qr(matrix(rnorm(n * 4L), n)))
   start <- rnorm(n)
   project <- function(x) x - D %*% crossprod(D, x)
-  probe <- function(spec = NULL, code = 2L, m = 36L) {
-    kernel <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, FALSE)
-    if (!is.null(spec)) kernel[[8L]] <- spec
+  probe <- function(spec = NULL, code = 2L, m = 36L, kind = "csc") {
+    kernel <- if (kind == "csc") {
+      list("csc", At@i, At@p, At@x, At@Dim, TRUE, FALSE)
+    } else list(kind, as.matrix(A), FALSE)
+    if (!is.null(spec)) kernel[[length(kernel) + 1L]] <- spec
     .Call(eigencore:::eigencore_arnoldi_ks_deflated,
           kernel, start, 6L, m, code, 1e-8, 1L, D)
   }
@@ -279,6 +281,19 @@ test_that("a power start leaves the Arnoldi relation on the original compression
   }
   expect_error(probe(c(1, 8), code = 0L), "power start")
   expect_error(probe(c(1, 8), m = 4L), "power start")
+
+  dense <- probe(c(1, 8), kind = "dense")
+  expect_equal(dense$start_growth, sqrt(sum(z^2)), tolerance = 1e-11)
+  expect_equal(dense$matvecs, plain$matvecs + 8L)
+  X <- dense$V[, seq_len(dense$iterations), drop = FALSE]
+  expect_lt(max(abs(project(as.matrix(A %*% X)) - dense$V %*% dense$H)), 1e-10)
+  for (kind in c("dense", "dense_screen")) {
+    expect_error(probe(c(0, 8), kind = kind), "power start")
+    expect_error(probe(c(1, 8), code = 1L, kind = kind), "power start")
+    expect_error(probe(c(1, 8), m = 4L, kind = kind), "power start")
+    expect_error(probe(c(1, 8), m = n - ncol(D), kind = kind), "power start")
+    expect_error(probe(c(1, 8, 16), kind = kind), "power start")
+  }
 })
 
 test_that("grouped complement columns and rejected work preserve ordinary Arnoldi", {

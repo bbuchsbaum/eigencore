@@ -8,7 +8,7 @@ stopifnot(length(args) == 3L, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 out <- args[1L]
 study <- match.arg(args[2L], c("stress", "confirm", "validate"))
-route <- match.arg(args[3L], c("screen", "base", "ordinary"))
+route <- match.arg(args[3L], c("screen", "base", "ordinary", "dense"))
 
 # The first h - 1 conjugate pairs are wanted, the h-th is just outside
 # the cutoff and the next pair must displace it. Vary how easy the extra

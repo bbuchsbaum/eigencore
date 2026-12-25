@@ -463,11 +463,18 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     for (pass in 1:2) start <- start - drop(Q %*% crossprod(Q, start))
   }
   kernel <- nonsym_probe_kernel(op)
-  if (!is.null(controls$start_steps) && !exhausted && kernel[[1L]] == "csc") {
-    kernel[[7L]] <- isTRUE(controls$panel_probe)
-    kernel[[8L]] <- c(controls$screen_edge, controls$start_steps)
-  } else if (isTRUE(controls$panel_probe) && !exhausted && kernel[[1L]] %in% c("dense", "csc")) {
-    kernel[[length(kernel) + 1L]] <- TRUE
+  if (!exhausted && kernel[[1L]] %in% c("dense", "csc") &&
+      (isTRUE(controls$panel_probe) || !is.null(controls$start_steps))) {
+    kernel[[length(kernel) + 1L]] <- isTRUE(controls$panel_probe)
+    if (!is.null(controls$start_steps)) {
+      kernel[[length(kernel) + 1L]] <- c(controls$start_edge, controls$start_steps)
+    }
+  }
+  power_record <- function(run) {
+    if (!is.null(run$start_columns)) {
+      list(steps = controls$start_steps, columns = run$start_columns,
+           used = run$start_used, growth = run$start_growth)
+    }
   }
   search <- function(kernel) .Call(
     "eigencore_arnoldi_ks_deflated", kernel, as.numeric(start),
@@ -484,7 +491,7 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     rounded[[1L]] <- "dense_screen"
     trial <- search(rounded)
     if (!is.null(trial)) {
-      checked <- NULL
+      checked <- X <- NULL
       if (isTRUE(trial$converged) && trial$iterations >= wanted) {
         X <- nonsym_probe_basis(trial, Q)
         if (!is.null(X)) {
@@ -497,6 +504,16 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
       }
       screen <- list(accepted = !is.null(checked), search_columns = trial$matvecs,
                      projection_columns = extra)
+      if (!is.null(controls$start_steps)) {
+        # A rounded search may raise a warning but never decide that a
+        # root is missing. Do not forget the warning on a double retry.
+        screen$stalled <- is.null(X)
+        screen$suspect <- !is.null(X) && any(
+          Mod(trial$schur_values) > controls$screen_edge * (1 + 2^-23) +
+            trial$residual_estimates
+        )
+        if (!screen$accepted) screen$discarded_start <- power_record(trial)
+      }
       if (isTRUE(screen$accepted)) {
         cycle <- trial
         cycle$schur_values <- checked$values
@@ -542,10 +559,7 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     block_calls = as.integer(cycle$matvecs + blocks),
     restarts = as.integer(cycle$krylov_schur_restarts + restarts),
     screen = screen,
-    power_start = if (!is.null(cycle$start_columns)) {
-      list(steps = controls$start_steps, columns = cycle$start_columns,
-           used = cycle$start_used, growth = cycle$start_growth)
-    },
+    power_start = power_record(cycle),
     panel_columns = cycle$panel_columns,
     discarded_columns = cycle$discarded_columns,
     subspace = cycle$max_subspace
@@ -589,26 +603,35 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
   k <- length(values)
   n <- op$dim[[1L]]
   # The recovery is also needed when ordinary Arnoldi supplies the pairs.
-  # Respect caller-selected probe controls and bound the sparse work.
-  sparse_magnitude <- is.null(controls) && identical(kind, "largest_magnitude") &&
-    n >= 512L && n <= 2048L && k <= 12L &&
-    identical(native_kernel_kind(op), "csc") &&
+  # Respect caller-selected probe controls and bound the extra work.
+  defaults <- is.null(controls)
+  magnitude <- defaults && identical(kind, "largest_magnitude") &&
+    n >= 512L && n <= 2048L && k <= 12L
+  dense_magnitude <- magnitude && identical(native_kernel_kind(op), "dense")
+  sparse_magnitude <- magnitude && identical(native_kernel_kind(op), "csc") &&
     inherits(op$metadata$matrix, "dgCMatrix") && length(op$metadata$matrix@x) <= 12 * n
-  if (is.null(controls)) {
+  if (defaults) {
     controls <- nonsym_completeness_controls(
       op$dim[[1L]], k, kind, dense = is.matrix(source_or_null(op)))
   }
   # The rounded search cannot certify a crowded boundary. If the main
   # Schur form already suggests one, start in double precision. Only the
   # independent complement searches below decide which roots are present.
-  if ((!is.null(screen_width) || sparse_magnitude) && nonsym_probe_overridden()) {
+  if ((!is.null(screen_width) || sparse_magnitude || dense_magnitude) &&
+      nonsym_probe_overridden()) {
     screen_width <- NULL
+    dense_magnitude <- FALSE
     sparse_magnitude <- FALSE
   }
   # Grouping consecutive powers also works for an unrounded search.
   automatic_panel <- !is.null(screen_width) &&
     kind %in% c("largest_magnitude", "largest_real", "smallest_real")
   automatic_magnitude <- automatic_panel && kind == "largest_magnitude"
+  # A full search after a stalled tight retry is a separate decision
+  # from exhausting a small crowded boundary. Keep the latter limit
+  # unchanged. Explicit probe controls disable this automatic expansion.
+  late_dense <- defaults && n > 1024L && n <= 2048L && k <= 12L &&
+    (dense_magnitude || (automatic_panel && identical(native_kernel_kind(op), "dense")))
   if (isTRUE(guard_gap <= controls$crowded_gap)) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
@@ -701,7 +724,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       probe_controls$subspace <- subspace
       probe_controls$growth_limit <- growth_limit
       probe_controls$panel_probe <- automatic_panel && probe_tol > tol && probe_tol >= 1e-4
-      if (screen || !is.null(power)) probe_controls$screen_edge <- edge
+      if (screen) probe_controls$screen_edge <- edge
+      if (!is.null(power)) probe_controls$start_edge <- edge
       probe_controls$start_steps <- power
       probe <- if (ncol(Q) >= op$dim[[1L]]) {
         # The returned subspace is the whole space: the complement is empty.
@@ -718,6 +742,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       record$operator_block_calls <<- record$operator_block_calls +
         (probe$block_calls %||% probe$matvecs)
       if (!is.null(probe$screen)) record$mixed_screen <<- probe$screen
+      if (!is.null(probe$screen$discarded_start)) {
+        record$power_starts <<- c(record$power_starts, list(probe$screen$discarded_start))
+      }
       if (!is.null(probe$power_start) && kind %in% c("largest_real", "smallest_real")) {
         record$taylor_start <<- c(list(degree = 16L, argument = 12), probe$power_start)
       } else if (!is.null(probe$power_start)) {
@@ -731,16 +758,19 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       record$exhausted <<- probe$exhausted
       probe
     }
-    # A small dense complement can be checked in full. If the tight
-    # search stalls too, spend the remaining work on that decomposition
-    # before attempting a merge with a poorly resolved basis.
+    # A strict retry can spend hundreds of restarts on the same cluster.
+    # After 100 unsuccessful restarts span the complement in one pass
+    # where allowed. Each large basis is at most 32 MiB plus the residual.
     tight_probe <- function(wanted, subspace, stream) {
-      full_retry <- automatic_magnitude && can_exhaust && subspace < nc &&
-        is.matrix(source_or_null(op))
+      full_retry <- subspace < nc && (
+        (automatic_magnitude && can_exhaust && is.matrix(source_or_null(op))) ||
+        (late_dense && nc <= nonsym_probe_subspace_cap(n, nc))
+      )
       limit <- if (full_retry) min(controls$restarts, 100L) else controls$restarts
       probe <- run_probe(tol, restarts = limit, wanted = wanted,
                          subspace = subspace, stream = stream)
       if (full_retry && !isTRUE(probe$converged) && !isTRUE(probe$exhausted)) {
+        record$stalled_exhaustions <<- (record$stalled_exhaustions %||% 0L) + 1L
         probe <- run_probe(tol, wanted = wanted, subspace = nc, stream = stream)
       }
       probe
@@ -758,7 +788,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       screened <- loose_tol > tol
       first <- !is.null(screen_width) && stream == 0L && screened && loose_tol >= 1e-4
       if (first) subspace <- screen_width
-      guard <- sparse_magnitude && stream == round && screened &&
+      guard <- ((sparse_magnitude && stream == round) ||
+                (dense_magnitude && stream == 0L)) && screened &&
         is.finite(edge) && edge > 0 && ncol(Q) > 0L && ncol(Q) <= 24L
       # Only the first automatic screen may bias the real-part start.
       # All retries and boundary checks retain their own ordinary starts.
@@ -766,9 +797,14 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         n >= 512L && n <= 2048L && ncol(Q) > 0L && ncol(Q) <= 24L &&
         is.finite(edge) && edge >= 1e-100 && edge <= 1e100
       limit <- if (guard) 8L else if (screened) 100L else controls$restarts
+      # Keep the double start biased even if a crowded edge rules out
+      # rounding, or the rounded search fails to resolve the cutoff.
+      power <- if (guard && dense_magnitude) {
+        if (n <= 1024L) 192L else 256L
+      } else if (first && (guard || taylor)) start_steps
       probe <- run_probe(loose_tol, min(controls$restarts, limit),
                          wanted = wanted, subspace = subspace, stream = stream,
-                         screen = first, power = if (first && (guard || taylor)) start_steps)
+                         screen = first, power = power)
       verdict <- assess(probe)
       reason <- NULL
       # P23: when a suspect of the screen already converged at the solve
@@ -784,31 +820,40 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       # A stalled search or one confined to a single half-plane can
       # converge a whole sector while missing a larger pair elsewhere.
       one_side <- guard && (all(Re(probe$theta) >= 0) || all(Re(probe$theta) <= 0))
+      prior_suspect <- any(verdict$suspect) || isTRUE(probe$screen$suspect)
+      stalled <- !isTRUE(probe$converged) || isTRUE(probe$screen$stalled)
       # A full-width search already used one complete expansion. If its
       # basis was rejected, repeating it at a tighter tolerance with the
       # same start would give exactly the same basis.
       if (screened && !screen_merge && probe$subspace < nc &&
-          (any(verdict$suspect) || any(verdict$ambiguous) || one_side ||
-           !isTRUE(probe$converged))) {
-        prior_suspect <- any(verdict$suspect)
-        if (guard && !can_exhaust) {
+          (prior_suspect || any(verdict$ambiguous) || one_side || stalled)) {
+        if (guard && (dense_magnitude || !can_exhaust)) {
           # Recheck with an independent start and a wider basis on C itself.
           cap <- nonsym_probe_subspace_cap(op$dim[[1L]], nc)
-          subspace <- min(cap, max(subspace, 72L))
-          # A second stall can recycle the retained Schur decomposition
-          # in a larger search. Keep the same restart budget and tolerance.
-          growth <- if (!isTRUE(probe$converged)) min(cap, 96L)
+          subspace <- min(cap, max(subspace, if (dense_magnitude) 80L else 72L))
+          # A second sparse stall can recycle the retained decomposition.
+          growth <- if (sparse_magnitude && stalled) min(cap, 96L)
+          cycles <- if (dense_magnitude) 48L else 64L
+          steps <- if (sparse_magnitude) 4096L else if (can_exhaust) 768L else 2048L
           stream <- stream + 911L
-          probe <- run_probe(tol, min(controls$restarts, 64L), wanted, subspace,
-                             stream, power = 4096L, growth_limit = growth)
+          probe <- run_probe(tol, min(controls$restarts, cycles), wanted, subspace,
+                             stream, power = steps, growth_limit = growth)
           subspace <- probe$subspace
           verdict <- assess(probe)
           if (!any(verdict$suspect) && isTRUE(probe$converged)) {
             if (prior_suspect) {
-              reason <- "independent sparse probe lost an earlier suspected intruder"
+              reason <- "independent probe lost an earlier suspected intruder"
             } else if (!nonsym_power_consistent(probe$power_start, verdict, edge)) {
               reason <- "observed complement growth is inconsistent with the resolved roots"
             }
+          }
+          if (can_exhaust && (!isTRUE(probe$converged) || !is.null(reason))) {
+            # A full search can resolve conflicting evidence on a small
+            # dense operator. Never clear the warning with a partial basis.
+            subspace <- nc
+            probe <- run_probe(tol, wanted = wanted, subspace = nc, stream = stream)
+            verdict <- assess(probe)
+            if (isTRUE(probe$exhausted)) reason <- NULL
           }
         } else {
           # A stalled screen on a small complement can be settled in full.
@@ -1019,10 +1064,10 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         record$most_preferred_complement <- verdict$theta[[which.max(verdict$key)]]
       }
       if (!any(verdict$suspect)) {
-        if ((sparse_magnitude || !is.null(record$taylor_start)) &&
+        if ((dense_magnitude || sparse_magnitude || !is.null(record$taylor_start)) &&
             isTRUE(record$intruder_confirmed)) {
           status <- "inconclusive"
-          record$reason <- "tight probe lost a previously resolved sparse intruder"
+          record$reason <- "tight probe lost a previously resolved intruder"
           break
         }
         # The screen's suspect did not survive the solve tolerance. The

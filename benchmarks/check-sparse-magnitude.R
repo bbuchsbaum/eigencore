@@ -1,5 +1,7 @@
 # R_LIBS=<installed library> Rscript --vanilla benchmarks/check-sparse-magnitude.R \
 #   results.csv replay screen
+# Use "dense" as the last argument for the same problems in dense storage.
+# The "reflect" study also mixes all coordinates with a Householder reflection.
 # Supply exact pairs, including an intentionally wrong set, to the verifier.
 # Score independently of residual certification and of how Arnoldi found them.
 suppressPackageStartupMessages({ library(Matrix); library(eigencore) })
@@ -7,8 +9,8 @@ args <- commandArgs(TRUE)
 stopifnot(length(args) == 3L, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 out <- args[1L]
-study <- match.arg(args[2L], c("replay", "confirm", "validate"))
-route <- match.arg(args[3L], c("screen", "ordinary"))
+study <- match.arg(args[2L], c("replay", "confirm", "validate", "reflect", "few"))
+route <- match.arg(args[3L], c("screen", "ordinary", "dense"))
 
 # Reproduce the first 252 omissions and the extra cases found during
 # development. Keep them separate from different dimensions, ranks and seeds.
@@ -36,9 +38,19 @@ if (study == "replay") {
                  angle(419471L, c(429641L, 450320L, 450885L)), angle(849715L, 899887L),
                  angle(1276313L, 1323999L), angle(1612709L, 1671017L))
   stopifnot(nrow(cases) == 264L)
-} else if (study == "confirm") {
+} else if (study %in% c("confirm", "few")) {
   cases <- design(c(regular, sectors), c(3L, 6L, 9L, 10L), c(552L, 912L, 1240L, 1820L),
                   c(1, 2.5), 3562391L, 1L)
+  if (study == "few") {
+    stopifnot(route == "dense")
+    cases <- rbind(design(c(regular, sectors), 1:2, c(512L, 832L, 1240L),
+                          c(1, 2), 2481977L, 1L),
+                   subset(cases, k == 3L))
+  }
+} else if (study == "reflect") {
+  stopifnot(route == "dense")
+  cases <- design(c(regular, sectors), c(4L, 7L, 12L), c(674L, 1070L),
+                  c(1, 2.7), 7201493L, 1L)
 } else {
   cases <- design(c(regular, sectors), c(4L, 5L, 7L, 8L, 11L),
                   c(592L, 1004L, 1492L, 1964L), c(1, 3.5), 5102423L, 1L)

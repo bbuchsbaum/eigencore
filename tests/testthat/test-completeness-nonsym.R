@@ -298,11 +298,44 @@ sparse_omitted_pair <- function(seed, angles, radii, scale, condition = 1) {
        wanted = pairs(c(1:3, 5)))
 }
 
-test_that("a stalled sparse complement cannot certify the wrong angular sector", {
-  a <- sparse_omitted_pair(
+omitted_sector <- function() {
+  sparse_omitted_pair(
     51432L, function() runif(404, .05, pi - .05),
     function() c(seq(1.005, 1.003, length.out = 4)[1:3], 1, 1.0003, .993,
                  sort(runif(398, .75, .9995), decreasing = TRUE)), 2^-70)
+}
+
+test_that("a dense retry cannot forget the missing pair from a rounded search", {
+  a <- omitted_sector()
+  op <- as_operator(as.matrix(a$op$metadata$matrix))
+  cert <- function(values, vectors) eigencore:::certify_general_eigen_operator(
+    eigencore:::arnoldi_certificate_operator(op), values, vectors, tol = 1e-8)
+  expect_true(cert(a$values, a$X)$passed)
+  state <- .Random.seed
+  check <- function(certify, width) eigencore:::nonsym_completeness_check(
+    op, a$values, a$X, largest_magnitude(), tol = 1e-8, certify_fn = certify,
+    screen_width = width)
+  denied <- check(function(...) list(passed = FALSE), NULL)
+  expect_true(denied$status %in% c("failed", "inconclusive"))
+  fixed <- check(cert, 56L)
+  expect_identical(fixed$status, "repaired")
+  err <- Mod(outer(fixed$values, a$wanted, "-")) / max(Mod(a$wanted))
+  expect_true(all(rowSums(err < 1e-8) == 1L) && all(colSums(err < 1e-8) == 1L))
+  report <- fixed$record
+  starts <- report$power_starts
+  expect_identical(starts[[1L]]$steps, 192L)
+  discarded <- report$mixed_screen$discarded_start
+  if (!is.null(discarded)) {
+    expect_true(report$mixed_screen$suspect)
+    expect_identical(starts[[1L]], discarded)
+    expect_identical(starts[[2L]]$steps, 192L)
+  }
+  expect_gt(report$operator_columns, sum(vapply(starts, function(s) s$columns, integer(1))))
+  expect_identical(.Random.seed, state)
+})
+
+test_that("a stalled sparse complement cannot certify the wrong angular sector", {
+  a <- omitted_sector()
   cert <- function(values, vectors) eigencore:::certify_general_eigen_operator(
     eigencore:::arnoldi_certificate_operator(a$op), values, vectors, tol = 1e-8)
   expect_true(cert(a$values, a$X)$passed)
@@ -330,6 +363,78 @@ test_that("a stalled sparse complement cannot certify the wrong angular sector",
   limited <- check(function(...) list(passed = FALSE))
   expect_null(limited$record$power_starts)
   expect_true(limited$status %in% c("failed", "inconclusive"))
+})
+
+test_that("disagreement with a dense screen needs more than a clean partial retry", {
+  n <- 1025L
+  A <- diag(c(4:1, rep(.5, n - 4L)))
+  X <- diag(n)[, 1:4]
+  calls <- list()
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      calls[[length(calls) + 1L]] <<- list(stream = stream, steps = controls$start_steps)
+      # The double search no longer sees the warning from the rounded copy.
+      list(theta = c(.5, -.5), residuals = c(0, 0), converged = TRUE, exhausted = FALSE,
+           screen = if (!is.null(controls$screen_edge)) list(suspect = TRUE),
+           matvecs = 100L, restarts = 1L, subspace = controls$subspace)
+    }, .package = "eigencore")
+  check <- function() eigencore:::nonsym_completeness_check(
+    as_operator(A), as.double(4:1), X, largest_magnitude(), tol = 1e-8,
+    certify_fn = function(...) stop("unexpected merge"), screen_width = 56L)
+  x <- check()
+  expect_identical(x$status, "inconclusive")
+  expect_match(x$record$reason, "lost an earlier suspected intruder")
+  expect_length(calls, 2L)
+  expect_false(identical(calls[[1L]]$stream, calls[[2L]]$stream))
+  expect_identical(calls[[2L]]$steps, 2048L)
+  old <- options(eigencore.nonsym_probe_subspace = 72L)
+  on.exit(options(old), add = TRUE)
+  calls <- list()
+  expect_identical(check()$record$subspace, 72L)
+  expect_length(calls, 1L)
+  expect_null(calls[[1L]]$steps)
+})
+
+test_that("only a stalled automatic dense retry can expand to the whole large complement", {
+  calls <- list()
+  succeed <- FALSE
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      m <- controls$subspace
+      full <- m == op$dim[1L] - ncol(Q)
+      calls[[length(calls) + 1L]] <<- c(m, controls$restarts)
+      list(theta = c(.5, -.5), residuals = c(0, 0),
+           converged = full || (succeed && tol <= 1e-8), exhausted = full,
+           matvecs = m, restarts = if (full) 0L else controls$restarts, subspace = m)
+    }, .package = "eigencore")
+  check <- function(n, explicit = NULL) {
+    calls <<- list()
+    A <- diag(c(4:1, rep(.5, n - 4L)))
+    X <- matrix(0, n, 4L)
+    diag(X) <- 1
+    eigencore:::nonsym_completeness_check(
+      as_operator(A), as.double(4:1), X, largest_real(), tol = 1e-8, screen_width = 48L,
+      controls = explicit, certify_fn = function(...) stop("unexpected merge"))
+  }
+  x <- check(1025L)
+  expect_identical(x$status, "probed")
+  expect_equal(x$record$stalled_exhaustions, 1L)
+  expect_equal(x$record$operator_columns, 4L + 48L + 48L + 1021L)
+  expect_equal(calls, list(c(48L, 100L), c(48L, 100L), c(1021L, 1000L)))
+  expect_identical(check(2048L)$status, "probed")
+  expect_identical(check(2049L)$status, "inconclusive")
+  expect_length(calls, 2L)
+  succeed <- TRUE
+  expect_identical(check(1025L)$status, "probed")
+  expect_length(calls, 2L)
+  succeed <- FALSE
+  controls <- eigencore:::nonsym_completeness_controls(1025L, 4L, "largest_real", TRUE)
+  expect_identical(check(1025L, controls)$status, "inconclusive")
+  expect_length(calls, 2L)
+  old <- options(eigencore.nonsym_probe_exhaust_limit = 150L)
+  on.exit(options(old), add = TRUE)
+  expect_identical(check(1025L)$status, "inconclusive")
+  expect_length(calls, 2L)
 })
 
 test_that("a loose modulus estimate inside the margin does not prove a tie", {

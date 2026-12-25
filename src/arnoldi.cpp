@@ -1853,7 +1853,8 @@ static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
 // op_ is list(kind, ...): list("dense" or "dense_screen", A), list("csc", i, p, x, dim,
 // transposed) or list("r", dim, apply). A materialized kernel can
 // append TRUE to allow grouped expansions during a loose magnitude probe.
-// Transposed CSC kernels can then supply c(edge, steps) for a power start.
+// Dense and transposed CSC kernels can then supply c(edge, steps) for
+// a power start. Only CSC supports a Taylor start for real-part targets.
 extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
                                                SEXP max_subspace_, SEXP target_,
                                                SEXP tol_, SEXP maxit_,
@@ -1876,6 +1877,31 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
   const ArnoldiTarget target = arnoldi_target_or_error(target_, R_NilValue);
   const char* kind = CHAR(STRING_ELT(VECTOR_ELT(op_, 0), 0));
   const bool screen = std::strcmp(kind, "dense_screen") == 0;
+  double edge = 0.;
+  int steps = 0;
+  auto read_start = [&](int index, bool supported) {
+    if (LENGTH(op_) <= index) return;
+    SEXP spec = VECTOR_ELT(op_, index);
+    // powers() needs a bounded deflation basis and five scratch columns.
+    if (!supported || !isReal(spec) || XLENGTH(spec) != 2 ||
+        n < 512 || n > 2048 || dcols < 1 || dcols > 24 ||
+        asInteger(max_subspace_) < arnoldi_panel::width + 1 ||
+        asInteger(max_subspace_) >= n - dcols) {
+      error("invalid %s complement power start", kind);
+    }
+    edge = REAL(spec)[0];
+    const double count = REAL(spec)[1];
+    if (!(edge > 0. && std::isfinite(edge) && count > 0. && count <= 4096. &&
+          std::fmod(count, arnoldi_panel::width) == 0.)) {
+      error("invalid %s complement power start scale or length", kind);
+    }
+    if (target.code != ARNOLDI_TARGET_LARGEST_MAGNITUDE &&
+        (edge < 1e-100 || edge > 1e100 || count > 256. ||
+         std::fmod(count, arnoldi_panel::degree) != 0.)) {
+      error("invalid CSC complement power start for a real edge");
+    }
+    steps = static_cast<int>(count);
+  };
   if (screen || std::strcmp(kind, "dense") == 0) {
     SEXP A_ = VECTOR_ELT(op_, 1);
     SEXP dimA = getAttrib(A_, R_DimSymbol);
@@ -1884,6 +1910,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       error("A must be a square double matrix matching the start vector");
     }
     const bool panel = LENGTH(op_) >= 3 && asLogical(VECTOR_ELT(op_, 2)) == TRUE;
+    read_start(3, target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE);
     if (screen) {
       // Reject unsupported providers, scales and full complements before
       // allocating anything. The caller then runs the double probe.
@@ -1900,7 +1927,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       return native_krylov_schur_impl(
         &impl, arnoldi_screen_apply, n, REAL(start_), asInteger(k_),
         asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-        REAL(D_), dcols, 0, nullptr, panel);
+        REAL(D_), dcols, 0, nullptr, panel, edge, steps);
     }
     ArnoldiDense impl = {n, REAL(A_)};
     if (n >= 512 && n <= 2048 && asInteger(max_subspace_) >= 32 &&
@@ -1909,7 +1936,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     return native_krylov_schur_impl(
       &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
       asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-      REAL(D_), dcols, 0, nullptr, panel);
+      REAL(D_), dcols, 0, nullptr, panel, edge, steps);
   }
   if (std::strcmp(kind, "csc") == 0 && LENGTH(op_) >= 6) {
     SEXP i_ = VECTOR_ELT(op_, 1);
@@ -1928,31 +1955,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     CSCOperator impl = {n, n, INTEGER(i_), INTEGER(p_), REAL(x_)};
     krylov::ArnoldiRows rows{&impl, transposed};
     const bool panel = LENGTH(op_) >= 7 && asLogical(VECTOR_ELT(op_, 6)) == TRUE;
-    double edge = 0.;
-    int steps = 0;
-    if (LENGTH(op_) >= 8) {
-      SEXP spec = VECTOR_ELT(op_, 7);
-      // powers() needs a bounded deflation basis and five scratch columns.
-      if (!isReal(spec) || XLENGTH(spec) != 2 || !transposed ||
-          !arnoldi_panel_target(target) ||
-          n < 512 || n > 2048 || dcols < 1 || dcols > 24 ||
-          asInteger(max_subspace_) < arnoldi_panel::width + 1 ||
-          asInteger(max_subspace_) >= n - dcols) {
-        error("invalid CSC complement power start");
-      }
-      edge = REAL(spec)[0];
-      const double count = REAL(spec)[1];
-      if (!(edge > 0. && std::isfinite(edge) && count > 0. && count <= 4096. &&
-            std::fmod(count, arnoldi_panel::width) == 0.)) {
-        error("invalid CSC complement power start scale or length");
-      }
-      if (target.code != ARNOLDI_TARGET_LARGEST_MAGNITUDE &&
-          (edge < 1e-100 || edge > 1e100 || count > 256. ||
-           std::fmod(count, arnoldi_panel::degree) != 0.)) {
-        error("invalid CSC complement power start for a real edge");
-      }
-      steps = static_cast<int>(count);
-    }
+    read_start(7, transposed && arnoldi_panel_target(target));
     return native_krylov_schur_impl(
       &rows, krylov::apply_arnoldi_csc,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,

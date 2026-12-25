@@ -1,4 +1,4 @@
-# Shared tests of real sparse operators with known conjugate pairs.
+# Shared tests of real operators with known conjugate pairs.
 # Each front end supplies a spectrum, ranks, seeds and target directions.
 blocks <- function(z) {
   j <- 2L * seq_along(z)
@@ -23,6 +23,16 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
   D <- Diagonal(x = exp(runif(n, -log(d$cond) / 2, log(d$cond) / 2)))
   L <- D %*% U
   A <- L %*% blocks(z) %*% t(U) %*% Diagonal(x = 1 / diag(D))
+  if (route == "dense") A <- as.matrix(A)
+  if (study == "reflect") {
+    # H = I - 2uu'. Form H A H and H L without assembling H.
+    u <- rnorm(n)
+    u <- u / sqrt(sum(u^2))
+    reflect <- function(X) X - 2 * tcrossprod(u, drop(crossprod(u, X)))
+    A <- t(reflect(t(reflect(A))))
+    L <- reflect(as.matrix(L))
+    stopifnot(sum(A == 0) < n)
+  }
   s <- 2^d$power
   op <- as_operator(A * s)
   certificate_op <- ns$arnoldi_certificate_operator(op)
@@ -70,7 +80,12 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
     supplied <- if (task == "valid") correct else wrong
     verify <- if (task == "repair") certify else function(...) list(passed = FALSE)
     params <- c(list(op = op), supplied, list(target = target, tol = tol, certify_fn = verify))
-    if (route != "ordinary") {
+    if (route == "dense") {
+      # The dense real-part plan uses 48 columns from rank four.
+      # The few study checks ranks 1 to 3 without a wider first screen.
+      if (real_edge && k >= 4L) params$screen_width <- 48L
+      if (!real_edge && study != "few") params$screen_width <- 56L
+    } else if (route != "ordinary") {
       params$screen_width <- if (real_edge) 40L else 36L
       if (powered && route == "screen") {
         params$start_steps <- if (real_edge) 256L else if (n <= 1024L) 144L else 384L
@@ -90,6 +105,13 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
     used <- sum(vapply(starts, function(a) if (a$used) a$columns else 0L, integer(1)))
     stopifnot(charged >= used, charged <= r$operator_columns, charged <= r$operator_block_calls)
     if (powered && route == "screen") stopifnot(charged > 0L)
+    if (!real_edge && route == "dense") {
+      stopifnot(charged > 0L, starts[[1L]]$steps == if (n <= 1024L) 192L else 256L)
+      if (!is.null(r$mixed_screen$discarded_start)) {
+        stopifnot(identical(starts[[1L]], r$mixed_screen$discarded_start),
+                  starts[[2L]]$steps == starts[[1L]]$steps)
+      }
+    }
     if (real_edge && route != "screen") stopifnot(charged == 0L)
     err <- value_error(result$values)
     res <- residual(result$values, result$vectors)
@@ -98,6 +120,7 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
     data.frame(d, study, route, task, powered, status = result$status,
                passed, err, res, miss = passed && (err > tol || res > tol),
                charged, used, columns = r$operator_columns, restarts = r$restarts,
+               stalled_exhaustions = if (is.null(r$stalled_exhaustions)) 0L else r$stalled_exhaustions,
                reason = if (is.null(r$reason)) "" else r$reason)
   }
   do.call(rbind, lapply(c("omit", "repair", "valid"), one))
