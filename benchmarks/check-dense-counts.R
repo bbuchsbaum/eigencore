@@ -4,7 +4,8 @@
 # Usage: Rscript benchmarks/check-dense-counts.R INPUTS STUDY BUILD OUTPUT.csv
 args <- commandArgs(TRUE)
 stopifnot(length(args) == 4L, dir.exists(args[1]), !file.exists(args[4]))
-draws <- switch(args[2], decay = 43:48, concentrated = 51:56, stop("Unknown study"))
+draws <- switch(args[2], decay = 43:48, concentrated = 51:56,
+                `power-repeat` = 67:72, stop("Unknown study"))
 reps <- switch(args[3], previous = 6L, candidate = 7L, stop("Unknown build"))
 stopifnot(normalizePath(find.package("eigencore")) ==
           file.path(normalizePath(Sys.getenv("R_LIBS")), "eigencore"))
