@@ -20,6 +20,7 @@ struct Triangular {
   int *order, *mate;
   double *diag, *off;
   int shift = 0;
+  int *lo = nullptr, *hi = nullptr;
 
   // Sparse substitutions retain a scaled copy only for extreme inputs.
   // In dense storage rescale entries on demand to avoid a second matrix.
@@ -27,7 +28,8 @@ struct Triangular {
   void column(int j, Visit visit) const {
     if constexpr (dense) {
       const double* col = x + static_cast<R_xlen_t>(j) * n;
-      for (int i = 0; i < n; ++i) {
+      const int end = hi[j];
+      for (int i = lo[j]; i < end; ++i) {
         const double z = col[i];
         if (z != 0.) visit(i, shift ? std::scalbn(z, shift) : z);
       }
@@ -130,6 +132,50 @@ double complement_bound(const Triangular& A, const std::vector<double>& mass,
   return std::sqrt(second + (width + 1.0) * DBL_MIN) * pad;
 }
 
+// Trim each column at exact zeros. This both proves the orientation
+// of ordinary triangular inputs and bounds later products on bands.
+bool dense_ranges(Triangular& A, double& largest) {
+  const int n = A.n;
+  bool lower = true, upper = true;
+  auto zeros = [](const double* x) {
+    int any = 0;
+    for (int k = 0; k < 16; ++k) any |= x[k] != 0.;
+    return !any;
+  };
+  for (int j = 0; j < n; ++j) {
+    if ((j & 127) == 0) eigencore_check_interrupt();
+    const double* col = A.x + static_cast<R_xlen_t>(j) * n;
+    int i = 0, end = n;
+    while (i <= n - 16 && zeros(col + i)) i += 16;
+    while (i < n && col[i] == 0.) ++i;
+    while (end - i >= 16 && zeros(col + end - 16)) end -= 16;
+    while (i < end && col[end - 1] == 0.) --end;
+    A.lo[j] = i;
+    A.hi[j] = end;
+    A.diag[j] = col[j];
+    if (i == end) continue;
+    if (!real_norm::finite_scale(col + i, end - i, largest))
+      error("matrix entries must be finite");
+    lower &= i >= j - 1;
+    upper &= end - j <= 2;
+  }
+  // The only entries across the diagonal must be isolated, mutual
+  // neighbours. If this fails the graph test can still find a permutation.
+  if (!lower && !upper) return false;
+  std::fill(A.mate, A.mate + n, -1);
+  for (int j = 0; j < n; ++j) {
+    A.order[j] = lower ? j : n - 1 - j;
+    if (j == 0) continue;
+    const double* prev = A.x + (j - 1) * (n + 1LL);
+    const double across = lower ? prev[n] : prev[1];
+    if (across == 0.) continue;
+    if (A.mate[j - 1] != -1 || (lower ? prev[1] : prev[n]) == 0.) return false;
+    A.mate[j] = j - 1;
+    A.mate[j - 1] = j;
+  }
+  return true;
+}
+
 // An off-diagonal entry A(i,j) is an arc j -> i. Peel a vertex with
 // no predecessors or a pair whose only predecessors are each other.
 // The XOR of the remaining predecessors identifies a sole predecessor
@@ -137,6 +183,9 @@ double complement_bound(const Triangular& A, const std::vector<double>& mass,
 template<bool dense>
 bool triangular_order(Triangular& A, double& largest) {
   const int n = A.n;
+  if constexpr (dense) {
+    if (dense_ranges(A, largest)) return true;
+  }
   std::vector<int> degree(n, 0);
   std::fill(A.mate, A.mate + n, 0);
   for (int j = 0; j < n; ++j) {
@@ -145,21 +194,33 @@ bool triangular_order(Triangular& A, double& largest) {
       if (A.ptr[j + 1] < A.ptr[j] || A.ptr[j + 1] > A.ptr[n])
         error("invalid triangular CSC pointers");
     }
-    int prev = -1;
-    A.column<dense>(j, [&](int i, double z) {
-      if constexpr (!dense) {
+    if constexpr (dense) {
+      const double* col = A.x + static_cast<R_xlen_t>(j) * n;
+      const int end = A.hi[j];
+      for (int i = A.lo[j]; i < end; ++i) {
+        const bool nz = col[i] != 0.;
+        degree[i] += nz;
+        A.mate[i] ^= nz ? j : 0;
+      }
+      if (col[j] != 0.) {
+        --degree[j];
+        A.mate[j] ^= j;
+      }
+    } else {
+      int prev = -1;
+      A.column<false>(j, [&](int i, double z) {
         if (i <= prev || i >= n) error("invalid triangular CSC row index");
         prev = i;
-      }
-      if (!std::isfinite(z)) error("matrix entries must be finite");
-      largest = std::max(largest, std::abs(z));
-      if (i == j) {
-        A.diag[j] = z;
-      } else if (z != 0.0) {
-        ++degree[i];
-        A.mate[i] ^= j;
-      }
-    });
+        if (!std::isfinite(z)) error("matrix entries must be finite");
+        largest = std::max(largest, std::abs(z));
+        if (i == j) {
+          A.diag[j] = z;
+        } else if (z != 0.0) {
+          ++degree[i];
+          A.mate[i] ^= j;
+        }
+      });
+    }
   }
   int end = 0;
   auto enqueue = [&](int i) {
@@ -180,11 +241,33 @@ bool triangular_order(Triangular& A, double& largest) {
   for (int t = 0; t < end; ++t) {
     const int j = A.order[t];
     if (dense && (t & 127) == 0) eigencore_check_interrupt();
-    A.column<dense>(j, [&](int i, double z) {
-      if (z == 0.0 || degree[i] < 0) return;
-      A.mate[i] ^= j;
-      if (--degree[i] <= 1) enqueue(i);
-    });
+    if constexpr (dense) {
+      const double* col = A.x + static_cast<R_xlen_t>(j) * n;
+      const int last = A.hi[j];
+      // Most rows still have several predecessors. Update a group at
+      // a time, revisiting only groups where a row has become eligible.
+      constexpr int width = 32;
+      for (int first = A.lo[j]; first < last;) {
+        const int stop = first + std::min(width, last - first);
+        int ready = 0;
+        for (int i = first; i < stop; ++i) {
+          const bool arc = (col[i] != 0.) & (degree[i] > 0);
+          degree[i] -= arc;
+          A.mate[i] ^= arc ? j : 0;
+          ready |= arc & (degree[i] <= 1);
+        }
+        if (ready) for (int i = first; i < stop; ++i) {
+          if (static_cast<unsigned>(degree[i]) <= 1) enqueue(i);
+        }
+        first = stop;
+      }
+    } else {
+      A.column<false>(j, [&](int i, double z) {
+        if (z == 0.0 || degree[i] < 0) return;
+        A.mate[i] ^= j;
+        if (--degree[i] <= 1) enqueue(i);
+      });
+    }
   }
   return end == n;
 }
@@ -284,6 +367,37 @@ inline void write_entry(Rcomplex& z, Complex value) {
   z.i = value.imag();
 }
 
+// Matrix storage and the newly allocated vector do not alias.
+inline void add_dense_column(const double* __restrict__ col, Rcomplex* __restrict__ v,
+                             int len, double re, double im) {
+  for (int i = 0; i < len; ++i) {
+    v[i].r += col[i] * re;
+    v[i].i += col[i] * im;
+  }
+}
+
+// In reverse order v is still zero on the current diagonal block.
+// Group products in independent lanes without touching any other RHS.
+inline Complex dense_column_dot(const double* col, const Rcomplex* v, int len) {
+  double re[8] = {}, im[8] = {};
+  int i = 0;
+  for (; i <= len - 8; i += 8) {
+    for (int r = 0; r < 8; ++r) {
+      re[r] += col[i + r] * v[i + r].r;
+      im[r] += col[i + r] * v[i + r].i;
+    }
+  }
+  for (int r = 1; r < 8; ++r) {
+    re[0] += re[r];
+    im[0] += im[r];
+  }
+  for (; i < len; ++i) {
+    re[0] += col[i] * v[i].r;
+    im[0] += col[i] * v[i].i;
+  }
+  return Complex(re[0], im[0]);
+}
+
 // In topological order the matrix is lower block triangular. Propagate
 // contributions to later rows for A; gather from those rows in reverse
 // order for A^T. Each side reads the original column layout.
@@ -294,6 +408,13 @@ bool substitute(const Triangular& A, int first, Complex lambda, bool left,
   std::fill(v, v + n, Rcomplex{});
   auto rhs = [&](int j) {
     if (!left) return read_entry(v[j]);
+    if constexpr (dense) {
+      if (!A.shift) {
+        const int start = A.lo[j];
+        const double* col = A.x + static_cast<R_xlen_t>(j) * n;
+        return dense_column_dot(col + start, v + start, A.hi[j] - start);
+      }
+    }
     Complex sum = 0;
     A.column<dense>(j, [&](int i, double z) {
       if (i != j && i != A.mate[j]) sum += z * read_entry(v[i]);
@@ -303,6 +424,20 @@ bool substitute(const Triangular& A, int first, Complex lambda, bool left,
   auto store = [&](int j, Complex z) {
     write_entry(v[j], z);
     if (left || z == Complex(0)) return;
+    if constexpr (dense) {
+      if (!A.shift) {
+        // Apply one contiguous column, including interior zeros. Save
+        // the two entries of this block, which are not part of the RHS.
+        const double* col = A.x + static_cast<R_xlen_t>(j) * n;
+        const int h = A.mate[j] < 0 ? j : A.mate[j];
+        const Rcomplex keep = v[h];
+        const int start = A.lo[j];
+        add_dense_column(col + start, v + start, A.hi[j] - start, z.real(), z.imag());
+        v[h] = keep;
+        write_entry(v[j], z);
+        return;
+      }
+    }
     A.column<dense>(j, [&](int i, double value) {
       if (i == j || i == A.mate[j]) return;
       v[i].r += value * z.real();
@@ -372,6 +507,13 @@ SEXP triangular_solve(int n, const int* row, const int* ptr, const double* x,
   std::vector<double> diag(n), off(n), mass;
   Triangular A{n, row, ptr, x, order.data(), mate.data(),
                diag.data(), off.data()};
+  std::vector<int> lo, hi;
+  if constexpr (dense) {
+    lo.resize(n);
+    hi.resize(n);
+    A.lo = lo.data();
+    A.hi = hi.data();
+  }
   double largest = 0.0;
   int width = 0;
   if (closed) {

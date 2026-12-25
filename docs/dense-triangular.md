@@ -16,6 +16,14 @@ row and column permutation makes the matrix lower block triangular with
 diagonal blocks of order one or two. Every accepted arc test uses exact
 zero. A larger cycle stops the reduction.
 
+For dense inputs, a scan records the first and last nonzero row of
+each column. If the only entries across the diagonal belong to isolated
+reciprocal pairs, the existing order or its reverse suffices. Otherwise
+the graph calculation updates the predecessor counts for groups of 32
+rows. It inspects a group for new blocks whenever a count falls to zero
+or one. Substitution reads only the recorded spans of the original
+columns, including any zeros between their endpoints.
+
 The characteristic polynomial factors over the diagonal blocks.
 [The native solver](../src/sparse_triangular.cpp) selects the requested
 roots from this list, with multiplicity. The existing sparse right-vector
@@ -67,5 +75,9 @@ a new output path. This checks five targets on lower, upper, permuted
 and banded matrices with known spectra at three scales.
 `python3 benchmarks/check-block-roots.py` compares dense and sparse
 block roots with an independent 300-digit calculation. Set `RSCRIPT`
-to use a particular R installation. The [block tests](../tests/testthat/test-block-roots.R)
+to use a particular R installation. Run
+`Rscript --vanilla benchmarks/check-block-order.R` to check recognition
+against transitive closure on all 4,096 directed graphs on four vertices
+and to test both vector bases across scan boundaries.
+The [block tests](../tests/testthat/test-block-roots.R)
 also cover competing singleton roots and inconsistent fallback results.
