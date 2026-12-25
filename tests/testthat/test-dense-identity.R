@@ -42,6 +42,32 @@ test_that("overflow and nonfinite columns fall back without losing NA and NaN di
                    list(eigencore:::stable_raw_hash(1), NULL, NULL))
 })
 
+test_that("a general dense plan reuses column statistics without assuming symmetry", {
+  set.seed(7231)
+  A <- matrix(rnorm(515^2), 515L)
+  A[, 4L] <- 0
+  A[1L, ] <- 100 * A[1L, ]
+  op <- as_operator(A)
+  id <- operator_identity(op)
+  expect_false(eigencore:::dense_exact_symmetric_flag(op))
+  expect_identical(id$revision, eigencore:::stable_raw_hash(
+    eigencore:::builtin_operator_identity_payload(op)
+  ))
+  # Resolve through the same operator memo as the certificate. A fresh
+  # column scan here would hide a failure to reuse the measurements.
+  bound <- eigencore:::operator_memoised_value(
+    op, "two_norm_structural_bound", stop("missing column bound")
+  )
+  expect_identical(bound$value, max(eigencore:::col_norms(A)))
+  expect_equal(bound$value, max(sqrt(colSums(A^2))), tolerance = 1e-13)
+  expect_equal(eigencore:::two_norm_upper_bound(op), norm(A, "F"), tolerance = 1e-13)
+  other <- op
+  other$metadata$source <- t(A)
+  expect_false(identical(operator_identity(other), id))
+  expect_identical(eigencore:::two_norm_structural_bound(other)$value,
+                   max(eigencore:::col_norms(t(A))))
+})
+
 test_that("cached column statistics do not follow a changed operator", {
   set.seed(6812L)
   n <- 513L

@@ -315,7 +315,9 @@ builtin_identity_from_parts <- function(dim, dtype, structure, metadata, cache =
   )
   payload <- builtin_operator_identity_payload(proto)
   src <- payload$source
-  if (isTRUE(cache$dense_exact_symmetric) && !is.object(src) &&
+  # The dense constructor sets this flag for both general and symmetric
+  # matrices. Their column norms and content digests use the same scan.
+  if (!is.null(cache$dense_exact_symmetric) && !is.object(src) &&
       is.matrix(src) && is.double(src) && nrow(src) >= 512L && nrow(src) == ncol(src)) {
     # Hash the same payload and accumulate the column norms at the same
     # time. Save only three scalars in the session memo, never in a plan.
