@@ -276,14 +276,26 @@ native_arnoldi_kernel <- function(op) {
 #' @keywords internal
 #' CSC storage of the transpose of the kernel's operator. The Krylov-Schur
 #' kernel applies A x as (A^T)^T x, a row gather that is faster than the
-#' scatter form of a forward CSC product; the adjoint of a dgCMatrix operator
-#' already carries its parent, so only the forward case pays one transpose.
-native_arnoldi_kernel_transpose <- function(kernel) {
+#' scatter form of a forward CSC product. The adjoint already carries its
+#' parent. Only bounded polynomial trials request reuse, so the independent
+#' check and any ordinary retry can read the same rows during this solve.
+native_arnoldi_kernel_transpose <- function(kernel, remember = FALSE) {
   tr <- kernel$transpose %||% NULL
   if (inherits(tr, "dgCMatrix")) {
     return(tr)
   }
-  methods::as(Matrix::t(kernel$matrix), "CsparseMatrix")
+  context <- .eigencore_work_context$current
+  if (!is.null(context) &&
+      identical(context$arnoldi_source, kernel$matrix, num.eq = FALSE)) {
+    return(context$arnoldi_transpose)
+  }
+  tr <- Matrix::t(kernel$matrix)
+  if (!inherits(tr, "dgCMatrix")) tr <- methods::as(tr, "CsparseMatrix")
+  if (remember && !is.null(context)) {
+    context$arnoldi_source <- kernel$matrix
+    context$arnoldi_transpose <- tr
+  }
+  tr
 }
 
 #' @keywords internal
@@ -454,10 +466,10 @@ native_arnoldi_cycle <- function(op, start, m) {
     source <- kernel$matrix
     return(.Call(
       "eigencore_arnoldi_csc_cycle",
-      methods::slot(source, "i"),
-      methods::slot(source, "p"),
-      methods::slot(source, "x"),
-      methods::slot(source, "Dim"),
+      source@i,
+      source@p,
+      source@x,
+      source@Dim,
       as.numeric(start),
       as.integer(m),
       PACKAGE = "eigencore"
@@ -515,10 +527,10 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
     }
     return(.Call(
       "eigencore_arnoldi_ks_csc",
-      methods::slot(source, "i"),
-      methods::slot(source, "p"),
-      methods::slot(source, "x"),
-      methods::slot(source, "Dim"),
+      source@i,
+      source@p,
+      source@x,
+      source@Dim,
       TRUE,
       as.numeric(start),
       as.integer(k),

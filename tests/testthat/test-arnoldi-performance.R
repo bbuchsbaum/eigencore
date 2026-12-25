@@ -1,3 +1,37 @@
+test_that("polynomial rows are reused only for the exact source in one solve", {
+  transpose <- eigencore:::native_arnoldi_kernel_transpose
+  scope <- eigencore:::with_work_context
+  current <- eigencore:::.eigencore_work_context
+  previous <- current$current
+  A <- Matrix::sparseMatrix(i = c(2L, 1L, 3L), j = c(1L, 3L, 3L),
+                            x = c(2, 3, 4))
+  B <- A
+  B@x[2L] <- -1
+  a <- eigencore:::native_arnoldi_kernel(as_operator(A))
+  b <- eigencore:::native_arnoldi_kernel(as_operator(B))
+  outer <- eigencore:::new_work_context(NULL)
+  inner <- eigencore:::new_work_context(NULL)
+  scope(outer, {
+    expect_identical(transpose(a), Matrix::t(A))
+    expect_null(outer$arnoldi_source)
+    rows <- transpose(a, remember = TRUE)
+    expect_identical(outer$arnoldi_source, A)
+    expect_identical(outer$arnoldi_transpose, rows)
+    expect_identical(transpose(b), Matrix::t(B))
+    expect_identical(outer$arnoldi_source, A)
+    expect_error(scope(inner, {
+      expect_null(inner$arnoldi_source)
+      expect_identical(transpose(b, remember = TRUE), Matrix::t(B))
+      expect_identical(inner$arnoldi_source, B)
+      stop("interrupted")
+    }), "interrupted")
+    expect_identical(current$current, outer)
+    expect_identical(transpose(a), rows)
+    expect_identical(transpose(list(matrix = rows, transpose = A)), A)
+  })
+  expect_identical(current$current, previous)
+})
+
 test_that("a late dense entry can set the scale or invalidate the whole input", {
   inspect <- eigencore:::dense_finite_symmetric
   for (n in c(7L, 257L, 512L)) {

@@ -369,8 +369,7 @@ nonsym_probe_kernel <- function(op) {
     source <- tryCatch(native_arnoldi_kernel_transpose(kernel),
                        error = function(e) NULL)
     if (inherits(source, "dgCMatrix")) {
-      return(list("csc", methods::slot(source, "i"), methods::slot(source, "p"),
-                  methods::slot(source, "x"), methods::slot(source, "Dim"), TRUE))
+      return(list("csc", source@i, source@p, source@x, source@Dim, TRUE))
     }
   }
   closure <- function(X, alpha = 1, beta = 0, Y = NULL) {

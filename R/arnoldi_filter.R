@@ -33,7 +33,7 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
 # ||[T - lambda I; R] y|| gives the refined vector X y for the original
 # matrix. The extracted residual is always measured anew on A.
 sparse_arnoldi_trial_space <- function(op, start, k, filter, tol) {
-  At <- native_arnoldi_kernel_transpose(native_arnoldi_kernel(op))
+  At <- native_arnoldi_kernel_transpose(native_arnoldi_kernel(op), remember = TRUE)
   # The transformed residual only stops trial-space construction.
   # Enforce the requested tolerance on A, including on aliased roots.
   cycle <- .Call(
