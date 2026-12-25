@@ -84,13 +84,24 @@ match_left_eigenvectors <- function(left_values, left_vectors, values) {
 }
 
 #' @keywords internal
-normalize_left_eigenvectors <- function(left_vectors, right_vectors) {
+normalize_left_eigenvectors <- function(left_vectors, right_vectors, triangular = FALSE) {
   left_vectors <- as.matrix(left_vectors)
   right_vectors <- as.matrix(right_vectors)
   gram <- ritz_overlap(left_vectors, right_vectors)
   diag_gram <- diag(gram)
   stable <- is.finite(Mod(diag_gram)) &
     Mod(diag_gram) > 100 * .Machine$double.eps
+  # In triangular substitution the supports overlap only on the
+  # source block. Test cancellation relative to those entries. A tiny
+  # overlap can be perfectly well resolved even on unit vectors.
+  if (triangular && !all(stable)) {
+    idx <- which(!stable & is.finite(diag_gram) & Mod(diag_gram) >= .Machine$double.xmin)
+    if (length(idx)) {
+      scale <- colSums(Mod(left_vectors[, idx, drop = FALSE]) *
+                       Mod(right_vectors[, idx, drop = FALSE]))
+      stable[idx] <- Mod(diag_gram[idx]) > 100 * .Machine$double.eps * scale
+    }
+  }
   if (any(stable)) {
     left_vectors[, stable] <- sweep(
       left_vectors[, stable, drop = FALSE],

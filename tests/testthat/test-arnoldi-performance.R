@@ -640,6 +640,16 @@ test_that("the loose dense screen checks all wanted roots on the original matrix
   expect_null(check(A))
 })
 
+# Orthogonally mix the last three roots without changing the spectrum.
+# The resulting irreducible block keeps the Arnoldi probe under test.
+mix_arnoldi_tail <- function(A) {
+  idx <- nrow(A) - 2:0
+  Q <- diag(3L) - 2 / 3
+  A[, idx] <- A[, idx] %*% Q
+  A[idx, ] <- Q %*% A[idx, ]
+  A
+}
+
 test_that("a rounded complement search cannot decide a close cutoff", {
   set.seed(137)
   n <- 529L
@@ -659,8 +669,13 @@ test_that("a rounded complement search cannot decide a close cutoff", {
     if (close) A[5, 5] <- 2.699
     for (s in 2^c(-150, 150)) {
       state <- .Random.seed
-      fit <- eig_partial(A * s, 4L, largest_real(), seed = 433L, left_vectors = "none",
-                         allow_dense_fallback = "never")
+      direct <- eig_partial(A * s, 4L, largest_real(), seed = 433L, left_vectors = "none",
+                            allow_dense_fallback = "never")
+      expect_identical(direct$certificate$target_completeness, "exact")
+      expect_equal(direct$values / s, c(4, 3.5, 3, 2.7), tolerance = 1e-12)
+      fit <- eig_partial(mix_arnoldi_tail(A) * s, 4L, largest_real(), seed = 433L,
+                         left_vectors = "none", allow_dense_fallback = "never")
+      expect_match(fit$method, "Arnoldi")
       expect_identical(.Random.seed, state)
       expect_true(fit$certificate$passed)
       expect_equal(fit$values / s, c(4, 3.5, 3, 2.7), tolerance = 1e-7)
@@ -701,7 +716,11 @@ test_that("a nearby extra Ritz root starts the independent probe in double preci
              runif(n - 11L, -.7, .7))
   A <- diag(roots)
   A[1L, 2:n] <- .025
-  fit <- eig_partial(A, 4L, largest_magnitude(), seed = 225, left_vectors = "none")
+  direct <- eig_partial(A, 4L, largest_magnitude(), seed = 225, left_vectors = "none")
+  expect_identical(direct$certificate$target_completeness, "exact")
+  expect_equal(direct$values, roots[1:4], tolerance = 1e-12)
+  fit <- eig_partial(mix_arnoldi_tail(A), 4L, largest_magnitude(), seed = 225, left_vectors = "none")
+  expect_match(fit$method, "Arnoldi")
   expect_true(fit$certificate$passed)
   expect_equal(fit$values, roots[1:4], tolerance = 1e-8)
   report <- fit$certificate$completeness

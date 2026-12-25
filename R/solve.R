@@ -201,7 +201,8 @@ solve.eigencore_eigen_problem <- function(a, b, k = NULL, method = auto(), tol =
                                           ...) {
   allow_dense_fallback <- match.arg(allow_dense_fallback)
   left_vectors <- match.arg(left_vectors)
-  prepared <- if (identical(a$A$metadata$storage, "dgCMatrix")) {
+  prepared <- if (identical(a$A$metadata$storage, "dgCMatrix") ||
+                  (identical(a$structure$kind, "general") && is.matrix(a$A$metadata$source))) {
     new.env(hash = FALSE, parent = emptyenv())
   }
   plan <- plan_solver(
@@ -325,7 +326,7 @@ execute_validated_plan <- function(a, restart_state, reuse, retain_state,
   restart_preparation <- prepare_restart_state_for_plan(
     restart_state, a, reuse = reuse
   )
-  # One-shot sparse substitution does work while planning. Include it
+  # One-shot block substitution does work while planning. Include it
   # in the solve time without storing the vectors on a reusable plan.
   prior_seconds <- prepared$seconds %||% 0
   setup_seconds <- work_clock() - total_started
@@ -592,8 +593,8 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     stop(sparse_general_pencil_unsupported_message(a), call. = FALSE)
   }
   if (plan_dispatches_arnoldi(plan)) {
-    if (identical(plan$method, sparse_triangular_label())) {
-      direct <- solve_sparse_triangular(plan, triangular)
+    if (block_triangular_method(plan$method)) {
+      direct <- solve_block_triangular(plan, triangular)
       if (!is.null(direct)) return(direct)
     }
     if (identical(plan$method, reversible_walk_label())) {
@@ -799,9 +800,9 @@ plan_dispatches_lanczos <- function(plan) {
 
 #' @keywords internal
 plan_dispatches_arnoldi <- function(plan) {
-  identical(plan$method, sparse_triangular_label()) ||
+  block_triangular_method(plan$method) ||
     identical(plan$method, reversible_walk_label()) ||
-  identical(plan$method, reference_arnoldi_label()) ||
+    identical(plan$method, reference_arnoldi_label()) ||
     identical(plan$method, native_arnoldi_label()) ||
     identical(plan$method, native_refined_arnoldi_label()) ||
     identical(plan$method, native_matrix_free_arnoldi_label())

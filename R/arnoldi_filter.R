@@ -1,7 +1,7 @@
 # A polynomial can increase separation at an exterior edge, trading cheap
 # sparse products for fewer orthogonalizations and Schur solves. Use it
 # only as a bounded trial for an unconstrained, right-only automatic solve.
-# sparse_general_candidate() has already excluded explicit controls.
+# block_triangular_candidate() has already excluded explicit controls.
 sparse_arnoldi_filter <- function(problem, k, execution) {
   op <- problem$A
   n <- op$dim[[1L]]

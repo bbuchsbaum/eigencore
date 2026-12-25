@@ -524,11 +524,13 @@ plan_solver.eigencore_eigen_problem <- function(
     }
   }
   if (identical(chosen, native_refined_arnoldi_label()) &&
-      sparse_general_candidate(problem, k, method, execution)) {
-    pairs <- plan_sparse_triangular(problem, k, execution, ...)
+      block_triangular_candidate(problem, k, method, execution)) {
+    blocks <- plan_block_triangular(problem, k, execution, ...)
+    pairs <- blocks$counts
+    controls$block_values <- blocks$values
     if (!is.null(pairs)) {
       fallback <- chosen
-      chosen <- sparse_triangular_label()
+      chosen <- if (is_native_csc) sparse_triangular_label() else dense_triangular_label()
       controls$two_by_two_blocks <- pairs[[1L]]
       if (length(pairs) == 2L) {
         controls$closed_block_size <- pairs[[2L]]
@@ -536,7 +538,9 @@ plan_solver.eigencore_eigen_problem <- function(
       } else {
         reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
       }
-    } else {
+    } else if (!is.null(blocks)) {
+      reasons <- c(reasons, "use Arnoldi for coalescing block roots and check the selected values")
+    } else if (is_native_csc) {
       walk <- reversible_walk_controls(problem, k, tol)
       if (!is.null(walk)) {
         fallback <- chosen

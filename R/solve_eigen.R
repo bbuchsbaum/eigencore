@@ -443,7 +443,8 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
 #' @keywords internal
 solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan) {
   controls <- plan$controls %||% list()
-  actual <- if (plan$method %in% c(sparse_triangular_label(), reversible_walk_label())) {
+  actual <- if (block_triangular_method(plan$method) ||
+                identical(plan$method, reversible_walk_label())) {
     native_refined_arnoldi_label()
   } else {
     plan$method
@@ -506,6 +507,8 @@ solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan
   } else {
     ordinary()
   }
+  if (!is.null(controls$block_values))
+    iter <- check_block_targets(iter, controls$block_values, tol)
   if (!isTRUE(vectors)) {
     iter["vectors"] <- list(NULL)
   }

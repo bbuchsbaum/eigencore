@@ -83,7 +83,7 @@ test_that("block substitution respects budgets and declines larger cycles or tie
   good <- eigencore:::sparse_triangular(eigen_problem(A), 3L, 2L)
   good[[3L]][, 1] <- 1
   p <- plan_solver(eigen_problem(A), 3L)
-  expect_null(eigencore:::solve_sparse_triangular(p, good))
+  expect_null(eigencore:::solve_block_triangular(p, good))
 })
 
 test_that("source and sink conjugate blocks have the correct sparse supports", {
@@ -356,7 +356,7 @@ test_that("a recognised matrix still uses Arnoldi if one-shot substitution fails
   testthat::local_mocked_bindings(
     sparse_triangular = function(problem, k, sides) {
       calls <<- c(calls, sides)
-      p$controls$two_by_two_blocks
+      list(p$controls$two_by_two_blocks, p$controls$block_values, NULL, NULL)
     }, .package = "eigencore"
   )
   set.seed(142)
