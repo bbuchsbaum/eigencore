@@ -64,6 +64,83 @@ test_that("an isolated edge finishes its short correction with a fresh residual"
   }
 })
 
+test_that("separate interior roots prove an extreme on mixed-sign spectra", {
+  n <- 577L
+  d <- (-1)^(seq_len(n) - 1L) * seq_len(n)^(-.77)
+  set.seed(65972L)
+  f <- edge_fixture(d)
+  for (s in c(1, -1)) {
+    A <- s * f$A
+    for (target in list(if (s > 0) largest() else smallest(), largest_magnitude())) {
+      fit <- eig_partial(A, 1L, target, seed = 66972L, allow_dense_fallback = "never")
+      edge <- fit$restart$edge_trial
+      cert <- fit$certificate
+      proof <- cert$completeness
+      inner <- proof$interior
+      expect_true(edge$accepted)
+      expect_true(cert$passed)
+      expect_identical(cert$target_completeness, "inertia_verified")
+      expect_identical(proof$proof, "frobenius_separation")
+      expect_null(eigencore:::inertia_dense_separation(
+        as_operator(A), target, fit$values, cert
+      ))
+      expect_gte(length(inner$values), 2L)
+      expect_lte(length(inner$values), 4L)
+      expect_equal(inner$values, edge$interior_values)
+      # The spectrum is known independently. Each interval must contain
+      # a different eigenvalue and miss the counted tail.
+      intervals <- outer(s * d, inner$values, "-")
+      hits <- sweep(abs(intervals), 2L, inner$rho, "<=")
+      expect_true(all(colSums(hits) >= 1L))
+      expect_true(all(rowSums(hits) <= 1L))
+      expect_false(any(hits[1L, ]))
+      expect_equal(edge$factorizations, 0)
+      expect_equal(edge$probe_columns, 0)
+      expect_gte(edge$residual_checks, 1L + length(inner$values))
+      expect_equal(fit$operator_columns, edge$steps + edge$residual_checks)
+      expect_equal(fit$operator_columns, fit$operator_block_calls)
+      expect_equal(work(fit)$certification_operator_columns, 1L)
+      expect_equal(fit$values, s, tolerance = 1e-11)
+      expect_gt(abs(sum(fit$vectors * f$first)), 1 - 1e-10)
+      r <- A %*% fit$vectors - fit$values[[1L]] * fit$vectors
+      expect_lt(sqrt(sum(r^2)), 3e-8)
+      expect_lt(abs(sqrt(sum(r^2)) - cert$residuals), 1e-13)
+    }
+  }
+})
+
+test_that("interior bounds cannot count ties, overlapping intervals or the wrong tail", {
+  n <- 513L
+  check <- function(d, values, res = numeric(length(values)), target = largest_magnitude(),
+                    accepted = TRUE) {
+    op <- as_operator(diag(c(d, numeric(n - length(d)))))
+    cert <- eigencore:::certify_eigen_operator(op, d[1L], diag(n)[, 1L, drop = FALSE])
+    trial <- list(accepted = accepted, factored = FALSE, interior_values = values,
+                  interior_residuals = res)
+    eigencore:::inertia_dense_separation(op, target, d[1L], cert, trial)
+  }
+  for (s in 2^c(-250, 0, 250)) {
+    # An opposite root helps with largest algebraic, but it disqualifies
+    # this same candidate for largest magnitude.
+    d <- s * c(1, -1.01, .81)
+    one <- check(d, d[2L], target = largest())
+    expect_identical(one$count_upper, 1L)
+    expect_null(check(d, d[2L]))
+    expect_null(check(d, d[2L], target = largest(), accepted = FALSE))
+    expect_null(check(d, d[2L], res = NA_real_, target = largest()))
+    expect_null(check(d, d[2L], res = -s, target = largest()))
+    expect_null(check(s * c(1, -1), -s))
+    expect_null(check(s * c(1, 1), s))
+    # Duplicating the .8 root would give enough squared norm to exclude
+    # the true leading eigenvalue at 1.02.
+    d <- s * c(1, 1.02, .8)
+    expect_null(check(d, d[3L]))
+    expect_null(check(d, rep(d[3L], 2L)))
+    expect_null(check(d, s * c(.81, .79), s * c(.01, .01)))
+    expect_null(check(d, s * c(.79, .81), s * c(.01, .01)))
+  }
+})
+
 test_that("a failed factor is not a count and a rejected trial still counts work", {
   set.seed(144L)
   f <- edge_fixture(c(rep(1, 5), runif(526, -.999, .95)))

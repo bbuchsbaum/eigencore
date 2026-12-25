@@ -90,6 +90,90 @@ inline bool normalize(int n, double* x, double norm) {
   return true;
 }
 
+// Each measured residual encloses an eigenvalue. Disjoint intervals
+// strictly outside the requested tail contribute separately to the
+// centered norm, in addition to the two hypothetical extreme roots.
+struct Interior {
+  static constexpr int limit = 4;
+  int count = 0;
+  double values[limit], residuals[limit];
+
+  double distance(DenseSpread spread, int kind, double edge, double err, double rounding) const {
+    double radius[limit], norm = 0.;
+    for (int i = 0; i < count; ++i) {
+      const double value = values[i];
+      radius[i] = 2. * residuals[i] + rounding;
+      const double gap = kind == 1 ? edge - value :
+                         kind == 2 ? value - edge : std::abs(edge) - std::abs(value);
+      if (!(gap > err + radius[i])) return 0.;
+      for (int j = 0; j < i; ++j)
+        if (!(std::abs(value - values[j]) > radius[i] + radius[j])) return 0.;
+      const double lower = std::abs(value - spread.center) - radius[i];
+      if (!(lower > 0.)) return 0.;
+      norm = std::hypot(norm, lower);
+    }
+    return norm;
+  }
+
+  // Schedule true products using Ritz estimates only. An overlapping
+  // or out-of-range interval does not count towards the projected sum.
+  double offer(double value, double err, DenseSpread spread, int kind, const Projection& proj) {
+    if (count == limit) return 0.;
+    values[count] = value;
+    residuals[count++] = err;
+    const double delta = distance(spread, kind, proj.theta, 2. * proj.estimate, 0.);
+    if (!(delta > 0.)) --count;
+    return delta;
+  }
+};
+
+// Select candidate directions on the small tridiagonal problem. Inspect
+// both ends even on a one-sided request. For example a negative interior
+// root can help prove that a positive root really is the largest.
+struct InteriorTrial {
+  static constexpr int cap = 14;
+  double vectors[cap * cap];
+  int pick[Interior::limit], count = 0;
+  bool extend = false;
+
+  void select(DenseSpread spread, int kind, const Projection& proj, int m,
+              const double* d, const double* e) {
+    if (m > cap || !(spread.norm > 0.) ||
+        std::abs(proj.theta - spread.center) < .1 * spread.norm) return;
+    double a[cap], b[cap], w[cap], work[20 * cap];
+    std::copy_n(d, m, a);
+    std::copy_n(e, m, b);
+    const char job = 'V', range = 'A';
+    int il = 1, iu = m, support[2 * cap], iwork[10 * cap], found = 0, info = 0;
+    int lw = 20 * cap, liw = 10 * cap;
+    double lo = 0, hi = 0, abstol = 0;
+    F77_CALL(dstevr)(&job, &range, &m, a, b, &lo, &hi, &il, &iu, &abstol,
+                     &found, w, vectors, &m, support, work, &lw, iwork, &liw, &info FCONE FCONE);
+    if (info || found != m) return;
+    // DSTEVR orders w from smallest to largest. Take the next value
+    // farthest from the center, skipping the requested end and ties.
+    Interior trial, optimistic;
+    int left = 0, right = m - 1;
+    while (left <= right && trial.count < Interior::limit) {
+      const int i = std::abs(w[left] - spread.center) > std::abs(w[right] - spread.center)
+                        ? left++ : right--;
+      if (!R_FINITE(w[i])) return;
+      optimistic.offer(w[i], 0., spread, kind, proj);
+      pick[trial.count] = i;
+      const double err = std::abs(e[m - 1] * vectors[i * m + m - 1]);
+      const double delta = trial.offer(w[i], err, spread, kind, proj);
+      if (delta > 0 && separated_dense_edge(spread, kind, proj.theta, proj.estimate, delta)) {
+        count = trial.count;
+        return;
+      }
+    }
+    // If smaller residuals at the same centers could suffice, allow
+    // one more projection before trying a factorization.
+    const double best = optimistic.distance(spread, kind, proj.theta, 2. * proj.estimate, 0.);
+    extend = best > 0 && separated_dense_edge(spread, kind, proj.theta, proj.estimate, best);
+  }
+};
+
 struct Search {
   DenseSymmetricOperator op;
   int n, kind;
@@ -103,6 +187,7 @@ struct Search {
   double theta = 0, residual = R_PosInf;
   double sign = 0, shift = 0, bump = 0, x2 = 0, frob2 = 0;
   double factor_seconds = 0, solve_seconds = 0;
+  Interior interior;
   bool factored = false;
   int guarded_attempts = 0, guarded_factors = 0;
   double diagonal_guard = 0;
@@ -135,8 +220,40 @@ struct Search {
                tol * std::max(1.4 * std::abs(theta), .8 * (std::abs(theta) + norm_a));
   }
 
+  bool interior_separation(double value, double width) const {
+    if (!interior.count) return false;
+    const double rounding = 64. * n * DBL_EPSILON * norm_a;
+    const double delta = interior.distance(spread, kind, value, width, rounding);
+    return delta > 0 && separated_dense_edge(spread, kind, value, width, delta);
+  }
+
+  bool isolated_pair(double value, double err) const {
+    return interior_separation(value, 2. * (2. * err + 64. * n * DBL_EPSILON * norm_a));
+  }
+
+  // x and ax are spare until the leading vector is formed. Rebuild
+  // the Rayleigh quotient and residual on A, even for a rounded search.
+  void measure_interior(const InteriorTrial& trial, int m, const double* V) {
+    for (int k = 0; k < trial.count; ++k) {
+      const auto begin = native_timer_now();
+      std::fill(x.begin(), x.end(), 0.);
+      krylov::combine(n, m, 1, V, trial.vectors + m * trial.pick[k], x.data());
+      if (!normalize(n, x.data(), trl_norm2(x.data(), n)) ||
+          !(trl_norm2(x.data(), n) > .5)) return;
+      stage.ritz_vector_form += native_timer_elapsed(begin);
+      ++checks;
+      apply(x.data(), ax.data());
+      const double value = krylov::dot(n, x.data(), ax.data());
+      for (int i = 0; i < n; ++i) ax[i] -= value * x[i];
+      interior.values[k] = value;
+      interior.residuals[k] = trl_norm2(ax.data(), n);
+      ++interior.count;
+    }
+  }
+
   bool confirm() {
-    if (separated_dense_edge(spread, kind, theta, residual, x.data(), n)) return true;
+    if (separated_dense_edge(spread, kind, theta, residual, x.data(), n) ||
+        isolated_pair(theta, residual)) return true;
     int status = 0;
     const auto t = native_timer_now();
     const int clean = block_lanczos_window_complement_clean(
@@ -346,6 +463,18 @@ struct Search {
       stage.projected_solve = stage.projected_eigensolve;
       if (steps == 6)
         isolated = separated_dense_edge(spread, kind, proj.theta, proj.estimate);
+      if (!isolated && !interior.count && !corrections && !factors &&
+          (m == 10 || m == InteriorTrial::cap || (stop && m < InteriorTrial::cap)) &&
+          !separated_dense_edge(spread, kind, proj.theta, proj.estimate)) {
+        const auto begin = native_timer_now();
+        InteriorTrial trial;
+        trial.select(spread, kind, proj, m, d.data(), e.data());
+        stage.projected_eigensolve += native_timer_elapsed(begin);
+        stage.projected_solve = stage.projected_eigensolve;
+        if (trial.extend && !stop && m == 10 && steps + 4 <= limit) continue;
+        measure_interior(trial, m, V.get());
+        isolated = isolated_pair(proj.theta, proj.estimate);
+      }
       // Until the second Ritz value settles, the projected gap can look
       // too large. Cap the residual for starting a costly factorization.
       // The final checks still use the residual on the original matrix.
@@ -368,7 +497,8 @@ struct Search {
       if (accurate(x.data())) return confirm();
       if (stop) return false;
       if (ready && residual < trial_threshold &&
-          !separated_dense_edge(spread, kind, theta, residual, x.data(), n)) {
+          !separated_dense_edge(spread, kind, theta, residual, x.data(), n) &&
+          !isolated_pair(theta, residual)) {
         if (refine(proj.gap)) return true;
         if (panels.data) return false;
       }
@@ -377,9 +507,12 @@ struct Search {
         // Single precision now affects the small correction, not the
         // leading direction. Return to ordinary Lanczos on stagnation
         // or an unresolved edge. Leave room for a full correction step.
-        if (corrections || steps + 1 >= limit || !(residual < .05 * proj.gap) ||
-            !(proj.gap > 1e-4 * std::max(norm_a, std::abs(theta))))
-          return false;
+        if (corrections || steps + 1 >= limit) return false;
+        const double min_gap = 1e-4 * std::max(norm_a, std::abs(theta));
+        // A ghost Ritz value can collapse the projected gap. In that case
+        // require the interior count to exclude the same full margin.
+        if (!(residual < .05 * proj.gap && proj.gap > min_gap) &&
+            !interior_separation(theta, std::max(20. * residual, min_gap))) return false;
         ++corrections;
         std::copy_n(x.data(), n, V.get());
         std::copy_n(ax.data(), n, V.get() + n);

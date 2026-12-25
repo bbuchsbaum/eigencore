@@ -979,7 +979,8 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
 
   if (identical(mode, "auto") && k == 1L && isTRUE(plan$controls$dense_edge) &&
       is.null(constraints) && is.null(problem$metric)) {
-    separated <- inertia_dense_separation(problem$A, target, values, cert)
+    separated <- inertia_dense_separation(problem$A, target, values, cert,
+                                         result$restart$edge_trial)
     if (!is.null(separated)) {
       separated$seconds <- proc.time()[["elapsed"]] - started
       result <- hermitian_completeness_finish(result, problem, plan, "inertia_verified",

@@ -368,7 +368,7 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
 # the entire spectrum. Thus the corresponding inertia count is exactly 1.
 # For magnitude, the reverse triangle inequality covers the opposite sign.
 #' @keywords internal
-inertia_dense_separation <- function(op, target, theta, cert) {
+inertia_dense_separation <- function(op, target, theta, cert, edge_trial = NULL) {
   A <- source_or_null(op)
   if (!is.matrix(A) || !is.double(A) || !isTRUE(dense_exact_symmetric_flag(op)) ||
       length(cert$residuals) != 1L || !is.finite(cert$residuals) ||
@@ -379,8 +379,8 @@ inertia_dense_separation <- function(op, target, theta, cert) {
   radius <- spread[[2L]]
   # The certified vector has norm above 1/2. Include rounding of the
   # matrix-vector product and choose a threshold strictly outside rho.
-  rho <- 2 * abs(cert$residuals) +
-    64 * nrow(A) * .Machine$double.eps * two_norm_upper_bound(op)
+  rounding <- 64 * nrow(A) * .Machine$double.eps * two_norm_upper_bound(op)
+  rho <- 2 * abs(cert$residuals) + rounding
   margin <- max(rho, 64 * .Machine$double.eps * abs(theta))
   kind <- inertia_completeness_kind(target)
   edge <- inertia_preference(theta, kind)
@@ -388,14 +388,41 @@ inertia_dense_separation <- function(op, target, theta, cert) {
   first <- abs(theta - center) - rho
   other <- switch(kind, largest = -threshold - center, smallest = center - threshold,
                   largest_magnitude = -threshold - abs(center), NA_real_)
-  if (!all(is.finite(c(first, other, threshold))) || min(first, other) <= 0 ||
-      residual_norm(c(first, other)) <= 1.01 * radius) return(NULL)
-  list(method = "inertia_count", kind = kind, k = 1L, edge = edge, rho = rho,
-       margin = margin, threshold_upper = threshold, count_upper = 1L,
-       threshold_lower = NA_real_, count_lower = NA_real_, factorizations = 0L,
-       inertia_method = "dense_frobenius_bound", proof = "frobenius_separation",
-       center = center, centered_norm_bound = radius, repaired = FALSE,
-       reason = "the centered Frobenius norm excludes a second eigenvalue")
+  if (!all(is.finite(c(first, other, threshold))) || min(first, other) <= 0) return(NULL)
+  interior <- NULL
+  if (residual_norm(c(first, other)) <= 1.01 * radius) {
+    # The auxiliary residuals must enclose distinct roots, all outside
+    # the requested tail. No ordering or orthogonality assumption about
+    # these additional vectors is necessary.
+    values <- edge_trial$interior_values
+    res <- edge_trial$interior_residuals
+    if (!isTRUE(edge_trial$accepted) || isTRUE(edge_trial$factored) ||
+        !length(values) || length(values) != length(res) ||
+        any(!is.finite(values)) || any(!is.finite(res)) || any(res < 0)) return(NULL)
+    err <- 2 * res + rounding
+    lower <- abs(values - center) - err
+    ord <- order(values)
+    lo <- (values - err)[ord]
+    hi <- (values + err)[ord]
+    if (any(!is.finite(lower)) || any(lower <= 0) ||
+        any(inertia_preference(values, kind) - err <= threshold) ||
+        any(hi[-length(hi)] >= lo[-1L]) ||
+        residual_norm(c(first, other, lower)) <= 1.01 * radius) return(NULL)
+    interior <- list(values = values, rho = err, distance = lower)
+  }
+  out <- list(
+    method = "inertia_count", kind = kind, k = 1L, edge = edge, rho = rho,
+    margin = margin, threshold_upper = threshold, count_upper = 1L,
+    threshold_lower = NA_real_, count_lower = NA_real_, factorizations = 0L,
+    inertia_method = "dense_frobenius_bound", proof = "frobenius_separation",
+    center = center, centered_norm_bound = radius, repaired = FALSE,
+    reason = "the centered Frobenius norm excludes a second eigenvalue"
+  )
+  if (!is.null(interior)) {
+    out$interior <- interior
+    out$reason <- "the centered Frobenius norm and disjoint interior intervals exclude a second extreme"
+  }
+  out
 }
 
 inertia_cholesky_min_n <- function() {

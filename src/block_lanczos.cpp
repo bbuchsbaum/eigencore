@@ -2350,14 +2350,19 @@ struct DenseSpread {
 // already contribute more than ||A-cI||_F. This can finish a scalar sweep
 // even when the whole complement is a repeated root and the short probe
 // breaks down. The returned pair still needs the original certificate.
-static bool separated_dense_edge(DenseSpread spread, int kind, double theta, double e) {
+// An optional third term is the norm of lower bounds on the distances
+// of other, distinct eigenvalues strictly outside the requested tail.
+static bool separated_dense_edge(DenseSpread spread, int kind, double theta, double e,
+                                 double interior = 0.) {
   if (!(spread.norm > 0.0) || !R_FINITE(spread.norm)) return false;
   const double first = std::fabs(theta - spread.center) - e;
   double other = 0.0;
   if (kind == 1) other = theta - spread.center - e;
   if (kind == 2) other = spread.center - theta - e;
   if (kind == 3) other = std::fabs(theta) - std::fabs(spread.center) - e;
-  return first > 0 && other > 0 && std::hypot(first, other) > 1.01 * spread.norm;
+  if (!(first > 0 && other > 0)) return false;
+  const double both = std::hypot(first, other);
+  return (interior > 0 ? std::hypot(both, interior) : both) > 1.01 * spread.norm;
 }
 
 static bool separated_dense_edge(DenseSpread spread, int kind, double theta,
@@ -3441,7 +3446,8 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
                          "factor_seconds", "solve_seconds",  "factored",
                          "sign",           "shift",          "bump",
                          "deflator_norm2", "factor_norm2",   "single_steps", "corrections",
-                         "guarded_attempts", "guarded_factors", "diagonal_guard", "update_width", ""};
+                         "guarded_attempts", "guarded_factors", "diagonal_guard", "update_width",
+                         "interior_values", "interior_residuals", ""};
   SEXP detail = PROTECT(mkNamed(VECSXP, names));
   SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
   SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
@@ -3463,6 +3469,16 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   SET_VECTOR_ELT(detail, 17, ScalarInteger(trial.guarded_factors));
   SET_VECTOR_ELT(detail, 18, ScalarReal(trial.diagonal_guard));
   SET_VECTOR_ELT(detail, 19, ScalarInteger(guarded_cholesky::width));
+  if (trial.interior.count) {
+    const int count = trial.interior.count;
+    SEXP values = PROTECT(allocVector(REALSXP, count));
+    SEXP residuals = PROTECT(allocVector(REALSXP, count));
+    std::copy_n(trial.interior.values, count, REAL(values));
+    std::copy_n(trial.interior.residuals, count, REAL(residuals));
+    SET_VECTOR_ELT(detail, 20, values);
+    SET_VECTOR_ELT(detail, 21, residuals);
+    UNPROTECT(2);
+  }
   setAttrib(result, install("edge_trial"), detail);
   UNPROTECT(2);
   return result;
