@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:72))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:88))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -140,7 +140,7 @@ if (profile == "focus") {
     })
   }
   # Keep dimensions fixed when drawing fresh matrices for the same task.
-  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42, 49:50, 57:58)) {
+  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42, 49:50, 57:58, 73:74)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
@@ -150,9 +150,10 @@ if (profile == "focus") {
   # Separate size study for the three original gaps. Each requested
   # nonsymmetric rank occurs at two sizes and both real-part directions.
   # The LAPACK reference can add one root to complete a conjugate pair.
-  if (sample_id %in% c(33:40, 59:66)) {
+  if (sample_id %in% c(33:40, 59:66, 75:82)) {
     varied <- sample_id >= 59L
-    j <- if (varied) sample_id - 59L else sample_id - 33L
+    first <- if (sample_id >= 75L) 75L else if (varied) 59L else 33L
+    j <- sample_id - first
     ranks <- if (varied) c(4L, 7L, 10L, 11L) else c(4L, 7L, 9L, 11L)
     k <- c(ranks, rev(ranks))[j + 1L]
     cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
@@ -205,6 +206,18 @@ if (profile == "focus") {
       if (names(rates)[i] == "mixed076") spec$mixed <- TRUE
       spec
     }), names(rates))
+  }
+  # Six real dense triangular families. Every family has one rank-one
+  # and one rank-six problem for each of the three nonsymmetric targets.
+  if (sample_id %in% 83:88) {
+    j <- sample_id - 83L
+    n <- c(593L, 863L, 1163L, 1511L, 1907L, 2371L)[j + 1L]
+    ids <- c("band_real", "band_pair", "full_real", "full_pair", "perm_real", "perm_pair")
+    cases <- setNames(lapply(seq_along(ids), function(i) {
+      offset <- j + i - 1L
+      list(family = "dense_triangular", n = n, k = if (offset %% 2L) 6L else 1L,
+           which = c("LM", "LR", "SR")[offset %% 3L + 1L], upper = j >= 3L)
+    }), ids)
   }
   # Hold size and expected degree fixed while varying target and rank.
   # Each cell uses a different matrix. Keep this study separate from the
@@ -268,7 +281,7 @@ if (both) {
   eligible <- names(cases)[vapply(names(cases), function(id) {
     family <- cases[[id]][["family"]]
     if (is.null(family)) family <- id
-    family %in% c("directed", "nonsym", "general", "sparse_edge", "county_walk")
+    family %in% c("directed", "dense_triangular", "nonsym", "general", "sparse_edge", "county_walk")
   }, logical(1))]
   if (!length(only)) only <- eligible
   stopifnot(length(only) > 0L, all(only %in% eligible))
@@ -293,7 +306,7 @@ make_case <- function(id, z) {
   if (!is.null(z[["family"]])) id <- z[["family"]]
   if (id == "sparse_sa") z$seed <- if (held) offset + 71L * 6L else 101L
   if (id == "stress") z$seed <- 102L
-  z$general <- id %in% c("directed", "nonsym", "general", "stress", "sparse_edge", "county_walk")
+  z$general <- id %in% c("directed", "dense_triangular", "nonsym", "general", "stress", "sparse_edge", "county_walk")
   set.seed(z$seed)
   n <- z$n
   full <- NULL
@@ -399,6 +412,36 @@ make_case <- function(id, z) {
     A <- as_csc(Matrix::kronecker(L, M) + Matrix::kronecker(M, L))
     full <- as.vector(outer(w, w, "+"))
     if (id == "interior") z$sigma <- if (confirm) 3.971 else if (held) 3.943 else 4.01
+  } else if (id == "dense_triangular") {
+    # A real leading root and five more separated from the background.
+    # In pair cases, replace four of the six roots with two rotation blocks.
+    width <- if (startsWith(z$id, "band_")) 6L else n - 1L
+    A <- matrix(0, n, n)
+    for (d in seq_len(width)) {
+      col <- seq_len(n - d)
+      A[cbind(col + d, col)] <- rnorm(n - d, sd = 0.18 / sqrt(width))
+    }
+    full <- runif(n, -1, 1)
+    paired <- endsWith(z$id, "_pair")
+    leading <- if (paired) c(1.6, 1.5, 1.3, 1.2) else c(1.6, 1.5, 1.4, 1.3, 1.2, 1.1)
+    index <- sample.int(n %/% 2L, length(leading)) * 2L - 1L
+    sign <- if (z$which == "SR" || (z$which == "LM" && z$upper)) -1 else 1
+    full[index] <- sign * leading
+    if (paired) {
+      start <- index[c(2L, 4L)]
+      b <- c(.24, .19)
+      A[cbind(start, start + 1L)] <- b
+      A[cbind(start + 1L, start)] <- -b
+      full[start + 1L] <- full[start] - 1i * b
+      full[start] <- full[start] + 1i * b
+    }
+    diag(A) <- Re(full)
+    if (z$upper) A <- t(A)
+    if (startsWith(z$id, "perm_")) {
+      perm <- sample.int(n)
+      A <- A[perm, perm]
+    }
+    source <- "known diagonal blocks"
   } else if (id == "directed") {
     # Non-normal block triangular problem. Three leading conjugate pairs
     # have known eigenvalues. A permutation removes the triangular ordering.
@@ -643,7 +686,7 @@ audit <- function(z, result) {
 # On the smallest problems proc.time() can round a successful solve to
 # zero. Use process user + system time in microseconds for every size-study
 # method. Resolve the symbol on the warm-up, outside both timed regions.
-size_study <- sample_id %in% 33:72
+size_study <- sample_id %in% 33:88
 size_cpu <- local({
   clock <- NULL
   function() {
@@ -742,6 +785,10 @@ read_case <- function(id, directory = load_inputs) {
   if (sample_id %in% c(43:48, 51:56, 67:72)) {
     stopifnot(identical(z$exponent, spec$exponent), identical(z$sign, spec$sign),
               identical(z$mixed, spec$mixed), identical(z$ref, spec$sign))
+  }
+  if (identical(spec$family, "dense_triangular")) {
+    stopifnot(is.matrix(z$A), is.double(z$A), isTRUE(z$general), z$k == spec$k,
+              identical(z$upper, spec$upper), identical(z$reference, "known diagonal blocks"))
   }
   if (!is.null(spec$degree)) {
     stopifnot(identical(z$degree, spec$degree), inherits(z$A, "dgCMatrix"),

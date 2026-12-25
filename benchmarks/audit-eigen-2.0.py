@@ -60,13 +60,18 @@ SIZES = comparison_panels(range(33, 41), SIZE_CASES)
 MAGNITUDE = comparison_panels((57, 58))
 DENSITY = comparison_panels(range(59, 67), SIZE_CASES)
 POWER_REPEAT = comparison_panels(range(67, 73), POWER_CASES)
+DENSE_BLOCK_CASES = ("band_real", "band_pair", "full_real", "full_pair", "perm_real", "perm_pair")
+VALIDATION_REPEAT = comparison_panels((73, 74))
+DENSITY_REPEAT = comparison_panels(range(75, 83), SIZE_CASES)
+DENSE_BLOCKS = comparison_panels(range(83, 89), DENSE_BLOCK_CASES)
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
 PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
           **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
-          **MAGNITUDE, **DENSITY, **POWER_REPEAT}
+          **MAGNITUDE, **DENSITY, **POWER_REPEAT, **VALIDATION_REPEAT, **DENSITY_REPEAT,
+          **DENSE_BLOCKS}
 
 
 @lru_cache(maxsize=None)
@@ -85,7 +90,7 @@ def schedule(panel, case, extended):
     if panel == "window":
         return ["eigencore", "RSpectra.plus4", "RSpectra.plus8", "RSpectra.plus12"]
     methods = ["eigencore", "RSpectra"]
-    general = case in GENERAL + BIG_GENERAL + ("county_walk", "stress")
+    general = case in GENERAL + DENSE_BLOCK_CASES + BIG_GENERAL + ("county_walk", "stress")
     if not general:
         methods.append("PRIMME")
     methods.append("RSpectra.wide")
@@ -126,8 +131,18 @@ def check_spectrum(panel, sample, pos, row, label):
     elif panel in POWER_REPEAT:
         j = sample - 67
         n = (811, 1117, 1439, 1771, 2101, 2491)[j]
-    elif panel in DENSITY:
-        j = sample - 59
+    elif panel in DENSE_BLOCKS:
+        j = sample - 83
+        n = (593, 863, 1163, 1511, 1907, 2371)[j]
+        offset = pos - 1 + j
+        target = ("LM", "LR", "SR")[offset % 3]
+        rank = "6" if offset % 2 else "1"
+        require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
+                (str(n), rank, target, "TRUE", "known diagonal blocks"),
+                f"Wrong dense triangular problem for {label}")
+        return
+    elif panel in DENSITY or panel in DENSITY_REPEAT:
+        j = sample - (75 if panel in DENSITY_REPEAT else 59)
         k = (4, 7, 10, 11, 11, 10, 7, 4)[j]
         sizes = (5807 + 1141*j, 9811 + 1951*j, 557 + 203*j, 557 + 203*j,
                  543 + 180*j, 543 + 180*j) + (798 + 237*j,) * 4
@@ -261,6 +276,12 @@ def main():
                        help="Check size, rank and sparse density variation on draws 59 through 66")
     group.add_argument("--power-repeat", action="store_const", dest="study", const=POWER_REPEAT,
                        help="Check the six concentrated spectra on draws 67 through 72")
+    group.add_argument("--validation-repeat", action="store_const", dest="study", const=VALIDATION_REPEAT,
+                       help="Compare three builds and competitors on draws 73 and 74")
+    group.add_argument("--density-repeat", action="store_const", dest="study", const=DENSITY_REPEAT,
+                       help="Check independent matrices with the same sizes and densities on draws 75 through 82")
+    group.add_argument("--dense-blocks", action="store_const", dest="study", const=DENSE_BLOCKS,
+                       help="Check real dense triangular matrices with known roots on draws 83 through 88")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,

@@ -80,7 +80,8 @@ class ThreeBuildComparison(unittest.TestCase):
         check("prior33", {"cpu_clock": "getrusage"}, "paired")
         for panel in ("focus41", "prior42", "main43", "focus48",
                       "focus49", "main50", "prior51", "focus56",
-                      "main57", "focus58", "prior59", "main66", "prior67", "focus72"):
+                      "main57", "focus58", "prior59", "main66", "prior67", "focus72",
+                      "focus73", "main74", "prior75", "focus82", "main83", "focus88"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -97,7 +98,7 @@ class ThreeBuildComparison(unittest.TestCase):
                              ("FOLLOWUP", (25, 26)), ("EXTREMES", (27, 28)),
                              ("EDGE", (29, 30)), ("REAL", (31, 32)),
                              ("DENSE_SETUP", (41, 42)), ("INTERIOR", (49, 50)),
-                             ("MAGNITUDE", (57, 58))):
+                             ("MAGNITUDE", (57, 58)), ("VALIDATION_REPEAT", (73, 74))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
@@ -114,7 +115,7 @@ class ThreeBuildComparison(unittest.TestCase):
 
     def test_size_study_keeps_both_builds_and_every_external_setting(self):
         self.assertFalse(set(audit["SIZES"]) & set(audit["DENSITY"]))
-        for name, start in (("SIZES", 33), ("DENSITY", 59)):
+        for name, start in (("SIZES", 33), ("DENSITY", 59), ("DENSITY_REPEAT", 75)):
             self.check_sizes(audit[name], start)
 
     def check_sizes(self, panels, start):
@@ -134,7 +135,9 @@ class ThreeBuildComparison(unittest.TestCase):
         for sample, sizes, rank, sparse_side, dense_side in (
                 (59, (5807, 9811, 557, 543, 798), 4, "SR", "LR"),
                 (64, (11512, 19566, 1572, 1443, 1983), 10, "LR", "SR"),
-                (66, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR")):
+                (66, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR"),
+                (75, (5807, 9811, 557, 543, 798), 4, "SR", "LR"),
+                (82, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR")):
             name = f"focus{sample}"
             a, b, sp, de, sym = sizes
             ns = (a, b, sp, sp, de, de, sym, sym, sym, sym)
@@ -163,6 +166,33 @@ class ThreeBuildComparison(unittest.TestCase):
                 external = prefix == "focus"
                 timed = reps * sum(len(audit["schedule"](name, case, external)) for case in cases)
                 self.assertEqual(timed, 126 if external else 36)
+
+    def test_dense_blocks_balance_targets_and_keep_all_settings(self):
+        panels = audit["DENSE_BLOCKS"]
+        self.assertEqual(len(panels), 18)
+        sizes = (593, 863, 1163, 1511, 1907, 2371)
+        series = (("LM", 1), ("LR", 6), ("SR", 1), ("LM", 6), ("LR", 1), ("SR", 6))
+        for sample, n in enumerate(sizes, 83):
+            for prefix in ("main", "prior", "focus"):
+                name = f"{prefix}{sample}"
+                draw, reps, cases = panels[name]
+                self.assertEqual(draw, sample)
+                self.assertEqual(cases, ("band_real", "band_pair", "full_real",
+                                         "full_pair", "perm_real", "perm_pair"))
+                for pos, case in enumerate(cases, 1):
+                    methods = audit["schedule"](name, case, prefix == "focus")
+                    self.assertNotIn("PRIMME", methods)
+                    self.assertEqual(reps * len(methods), 49 if prefix == "focus" else 12)
+                    target, k = series[pos - 1]
+                    row = dict(n=str(n), k=str(k), target=target, general="TRUE",
+                               reference="known diagonal blocks")
+                    audit["check_spectrum"](name, sample, pos, row, name)
+                    for field, value in (("n", "590"), ("k", "2"), ("target", "SM"),
+                                         ("general", "FALSE"), ("reference", "LAPACK")):
+                        with self.assertRaisesRegex(ValueError, "triangular"):
+                            audit["check_spectrum"](name, sample, pos,
+                                                    dict(row, **{field: value}), name)
+            series = series[1:] + series[:1]
 
     def test_concentrated_spectra_are_separate_and_keep_target_and_size(self):
         self.assertFalse(set(audit["CONCENTRATED"]) & set(audit["POWER_REPEAT"]))
