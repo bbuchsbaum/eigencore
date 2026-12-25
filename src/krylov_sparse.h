@@ -11,7 +11,7 @@ namespace krylov {
 // Arnoldi usually stores A^T. An exactly symmetric Lanczos input is
 // already its own transpose. In either case, pack groups of short rows
 // by length once per solve, retaining the summation order within a row.
-template<int lanes, int tail>
+template<int lanes, int tail, bool pad = false>
 struct PackedRows {
   CSCOperator* matrix;
   bool transposed;
@@ -20,8 +20,9 @@ struct PackedRows {
   int calls = 0;
   double* values = nullptr;
   int* indices = nullptr;
+  int* inverse = nullptr;
 
-  void group(int n, EigencoreWorkspace* workspace) {
+  void group(int n, EigencoreWorkspace* workspace, bool permute = false) {
     const int* p = matrix->col_ptr;
     order = reinterpret_cast<int*>(R_alloc(n, sizeof(int)));
     ++workspace->allocation_count;
@@ -35,11 +36,28 @@ struct PackedRows {
       start += count;
     }
     for (int j = 0; j < n; ++j) order[ends[bucket(j)]++] = j;
-    // Store each packet in the order in which we read it. Leave long
-    // rows and the incomplete last packet in their original locations.
+    if (permute) {
+      inverse = reinterpret_cast<int*>(R_alloc(n, sizeof(int)));
+      for (int i = 0; i < n; ++i) inverse[order[i]] = i;
+      ++workspace->allocation_count;
+      workspace->bytes_allocated += static_cast<int64_t>(n) * sizeof(int);
+    }
+    // Carry a partial packet into the next length instead of handling
+    // a scalar tail for every length. Each row keeps its original terms.
+    if (pad) {
+      for (int j = 0; j < tail; ++j) ends[j] -= ends[j] % lanes;
+    }
     int count = 0;
     for (int len = 1; len < tail; ++len) {
       count += ((ends[len] - ends[len - 1]) / lanes) * lanes * len;
+    }
+    if (pad && count > p[n]) {
+      // At most lanes-1 rows cross each length boundary. Leaving the
+      // last packet scalar pays for all padding, even with empty rows.
+      int last = tail - 1;
+      while (last > 1 && ends[last] == ends[last - 1]) --last;
+      for (int j = last; j < tail; ++j) ends[j] -= lanes;
+      count -= last * lanes;
     }
     if (count == 0) return;
     values = reinterpret_cast<double*>(R_alloc(count, sizeof(double)));
@@ -51,15 +69,18 @@ struct PackedRows {
       for (int i = ends[len - 1]; i <= ends[len] - lanes; i += lanes) {
         for (int j = 0; j < len; ++j) {
           for (int r = 0; r < lanes; ++r) {
-            const int pos = p[order[i + r]] + j;
-            values[k] = matrix->values[pos];
-            indices[k++] = matrix->row_idx[pos];
+            const int row = order[i + r], pos = p[row] + j;
+            const bool filled = !pad || pos < p[row + 1];
+            const int col = filled ? matrix->row_idx[pos] : 0;
+            values[k] = filled ? matrix->values[pos] : 0.;
+            indices[k++] = permute ? inverse[col] : col;
           }
         }
       }
     }
   }
 
+  template<bool permuted = false>
   void product(const double* x, double* y) const {
     const int* p = matrix->col_ptr;
     const int* idx = matrix->row_idx;
@@ -75,14 +96,16 @@ struct PackedRows {
               sum[r] += values[k + r] * x[indices[k + r]];
             }
           }
-          for (int r = 0; r < lanes; ++r) y[order[i + r]] = sum[r];
+          for (int r = 0; r < lanes; ++r) y[permuted ? i + r : order[i + r]] = sum[r];
         }
+        if (pad) continue;
       }
       for (; i < end; ++i) {
         const int row = order[i];
         double sum = 0.0;
-        for (int j = p[row]; j < p[row + 1]; ++j) sum += a[j] * x[idx[j]];
-        y[row] = sum;
+        for (int j = p[row]; j < p[row + 1]; ++j)
+          sum += a[j] * x[permuted ? inverse[idx[j]] : idx[j]];
+        y[permuted ? i : row] = sum;
       }
     }
   }
@@ -125,10 +148,10 @@ inline int apply_rows(void* impl, EigencoreTranspose op,
   return eigencore_csc_apply(mat, op, block_cols, X, ldx, alpha, beta, Y, ldy, workspace);
 }
 
-// Shorter packets leave fewer scalar rows in the small, irregular
-// matrices used by Arnoldi. The two layouts have the same memory cap.
+// Small irregular Arnoldi matrices benefit from shorter, padded packets.
+// The two layouts have the same memory cap.
 using ShortRows = PackedRows<16, 17>;
-using ArnoldiRows = PackedRows<8, 21>;
+using ArnoldiRows = PackedRows<8, 21, true>;
 constexpr auto apply_csc = apply_rows<ShortRows>;
 constexpr auto apply_arnoldi_csc = apply_rows<ArnoldiRows>;
 

@@ -146,6 +146,45 @@ test_that("losing a real-part intruder on retry cannot clear the original set", 
   }
 })
 
+test_that("polynomial row packing preserves the original Krylov space", {
+  old <- options(eigencore.threads = 1L)
+  on.exit(options(old))
+  set.seed(7118)
+  # The first layout needs more padding than it saves in the tail.
+  # The second has empty rows, missing lengths, and long unpacked rows.
+  for (counts in list(c(rep(0L, 7L), rep(5L, 513L)),
+                      c(50L, 21L, rep(c(0L, 1L, 3L, 9L, 20L), 107L)))) {
+    n <- length(counts)
+    A <- Matrix::sparseMatrix(
+      i = rep(seq_len(n), counts),
+      j = unlist(lapply(counts, function(d) sample.int(n, d))),
+      x = rnorm(sum(counts)) / sqrt(mean(counts)), dims = c(n, n)
+    )
+    At <- Matrix::t(A)
+    v <- rnorm(n)
+    v <- v / sqrt(sum(v^2))
+    for (taylor in c(FALSE, TRUE)) {
+      degree <- if (taylor) 16L else 13L
+      trial <- .Call(eigencore:::eigencore_arnoldi_ks_filter,
+                     At@i, At@p, At@x, At@Dim, 1, v, 2L, 6L, degree, taylor, 1e-10, 1L)
+      expect_lte(trial$native_workspace_bytes, 16 * n + 12 * length(A@x))
+      # Independently build the six directions before Schur truncation.
+      Q <- matrix(v, n, 1L)
+      for (j in 1:5) {
+        x <- Q[, j]
+        for (i in degree:1L) {
+          x <- as.numeric(A %*% x)
+          if (taylor) x <- Q[, j] + x / i
+        }
+        for (i in 1:2) x <- x - drop(Q %*% crossprod(Q, x))
+        Q <- cbind(Q, x / sqrt(sum(x^2)))
+      }
+      X <- trial$V
+      expect_lt(max(abs(X - Q %*% crossprod(Q, X))), 1e-11)
+    }
+  }
+})
+
 test_that("the retained trial space preserves residuals on the unscaled operator", {
   set.seed(377L)
   A <- Matrix::rsparsematrix(571L, 571L, 5 / 571L)

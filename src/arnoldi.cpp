@@ -672,6 +672,7 @@ struct SparseArnoldiFilter {
   bool taylor;
   double* scratch;
   CSCOperator* original_t;
+  double* permuted;
 };
 
 static SEXP native_krylov_schur_impl(void* impl,
@@ -1705,12 +1706,35 @@ static int arnoldi_filtered_apply(void* impl, EigencoreTranspose op, int64_t col
   const int n = static_cast<int>(filter->rows.matrix->cols);
   if (op != EIGENCORE_TRANSPOSE_NONE || cols != 1 || ldx < n || ldy < n ||
       alpha != 1.0 || beta != 0.0) return -1;
+  // In a chain of products keep both the matrix and vectors in row
+  // order. Scatter just the final result, before any Krylov projections.
+  auto& rows = filter->rows;
+  double* last = y;
+  double* other = filter->scratch;
+  if (filter->permuted) {
+    if (!rows.order) {
+      eigencore_unwind_protect([&]() {
+        rows.group(n, workspace, true);
+        return R_NilValue;
+      });
+      ++workspace->allocation_count;
+      workspace->bytes_allocated += static_cast<int64_t>(n) * sizeof(double);
+    }
+    for (int i = 0; i < n; ++i) filter->permuted[i] = x[rows.order[i]];
+    x = filter->permuted;
+    // Finish in the scratch array to leave the output free for the scatter.
+    std::swap(last, other);
+  }
   const double* prev = x;
   for (int j = filter->degree; j > 0; --j) {
-    double* next = (j % 2) ? y : filter->scratch;
-    int rc = krylov::apply_arnoldi_csc(&filter->rows, op, 1, prev, n, 1.0, 0.0,
-                               next, n, workspace);
-    if (rc) return rc;
+    double* next = (j % 2) ? last : other;
+    if (filter->permuted) {
+      rows.product<true>(prev, next);
+    } else {
+      int rc = krylov::apply_arnoldi_csc(&rows, op, 1, prev, n, 1.0, 0.0,
+                                         next, n, workspace);
+      if (rc) return rc;
+    }
     // Horner evaluation of sum_{j=0}^d M^j / j!, where M is the
     // signed, scaled matrix. For a magnitude search use M^d directly.
     if (filter->taylor) {
@@ -1718,6 +1742,9 @@ static int arnoldi_filtered_apply(void* impl, EigencoreTranspose op, int64_t col
       for (int i = 0; i < n; ++i) next[i] = x[i] + weight * next[i];
     }
     prev = next;
+  }
+  if (filter->permuted) {
+    for (int i = 0; i < n; ++i) y[rows.order[i]] = last[i];
   }
   return 0;
 }
@@ -1745,8 +1772,11 @@ extern "C" SEXP eigencore_arnoldi_ks_filter(SEXP i_, SEXP p_, SEXP x_, SEXP dim_
   double* scaled = reinterpret_cast<double*>(R_alloc(nnz, sizeof(double)));
   for (int i = 0; i < nnz; ++i) scaled[i] = scale * original.values[i];
   CSCOperator matrix = {n, n, original.row_idx, original.col_ptr, scaled};
+  const bool permute = n >= 512 && n <= 4096 && nnz <= 12 * n &&
+    eigencore_thread_count() == 1;
   SparseArnoldiFilter filter = {{&matrix, true}, degree, asLogical(taylor_) == TRUE,
-    reinterpret_cast<double*>(R_alloc(n, sizeof(double))), &original};
+    reinterpret_cast<double*>(R_alloc(n, sizeof(double))), &original,
+    permute ? reinterpret_cast<double*>(R_alloc(n, sizeof(double))) : nullptr};
   return native_krylov_schur_impl(
     &filter, arnoldi_filtered_apply, n, REAL(start_), asInteger(k_), asInteger(m_),
     {ARNOLDI_TARGET_LARGEST_MAGNITUDE, nullptr, 0}, asReal(tol_), asInteger(maxit_),

@@ -7,6 +7,20 @@ the same easy-to-resolve pairs while a larger pair lies in a crowded arc.
 
 ## Extracting vectors from the power trial
 
+On one thread, the [sparse product](../src/krylov_sparse.h) groups short
+rows by length. It fills groups of eight by carrying leftover rows into
+the next group and appending zero terms. If padding would exceed the
+original entry count, the last group stays unpacked. Each length boundary
+can add at most seven terms, so one full group of the longest packed
+length always covers the excess.
+
+For a power or Taylor trial with 512–4,096 rows and at most twelve entries
+per row on average, the [polynomial loop](../src/arnoldi.cpp) applies
+the same permutation to both matrix axes and the input vector. The loop
+retains this order across products. It restores the original order before
+orthogonalization. Every dot product keeps the original order of its terms.
+The additional inverse permutation and input vector use twelve bytes per row.
+
 The [primary trial](../R/arnoldi_filter.R) uses a scaled thirteenth power
 to separate moduli. It keeps extra directions across all restarts. After
 convergence the [Schur reduction](../src/arnoldi.cpp) can drop trailing
