@@ -394,7 +394,13 @@ SEXP triangular_solve(SEXP i_, SEXP p_, SEXP x_, SEXP k_, SEXP target_,
       }
       Rcomplex* v = V + static_cast<R_xlen_t>(r) * n;
       if (r && A.mate[j] == selected[r - 1] && im[j] != 0.0) {
-        for (int i = 0; i < n; ++i) write_entry(v[i], std::conj(read_entry(v[i - n])));
+        if (closed) {
+          // The previous vector is zero outside this same closed pair.
+          std::fill_n(v, n, Rcomplex{0., -0.});
+          for (int i : {j, A.mate[j]}) write_entry(v[i], std::conj(read_entry(v[i - n])));
+        } else {
+          for (int i = 0; i < n; ++i) write_entry(v[i], std::conj(read_entry(v[i - n])));
+        }
       } else {
         int first;
         if (closed) {

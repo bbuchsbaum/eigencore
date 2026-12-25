@@ -3202,8 +3202,10 @@ extern "C" SEXP eigencore_csc_is_symmetric(SEXP i_, SEXP p_, SEXP x_,
   const double* x = REAL(x_);
   double scale = 0.0;
   for (int j = 0; j < n; ++j) {
+    int previous = -1;
     for (int h = p[j]; h < p[j + 1]; ++h) {
-      if (h > p[j] && i[h] <= i[h - 1]) error("CSC rows must be strictly increasing");
+      if (i[h] <= previous) error("CSC rows must be strictly increasing");
+      previous = i[h];
       if (!std::isfinite(x[h])) return ScalarLogical(FALSE);
       scale = std::max(scale, std::abs(x[h]));
     }

@@ -177,6 +177,58 @@ test_that("complex sparse certificates measure the submitted vector on either si
                "row indices")
 })
 
+test_that("sparse certificates retain isolated entries and last-row conjugacy differences", {
+  n <- 521L
+  j <- seq_len(n)
+  down <- c(j[-1L], 1L)
+  up <- c(n, j[-n])
+  A <- Matrix::sparseMatrix(i = c(j, down), j = rep(j, 2L),
+                            x = rep(c(2, -1), each = n))
+  op <- as_operator(A)
+  lambda <- c(2 + 1i, 2 - 1i)
+  v <- complex(length.out = n, real = -0, imaginary = 0)
+  v[c(8L, 9L, 16L, 17L)] <- c(1i, 1, -2i, 3)
+  V <- unname(cbind(v, Conj(v)))
+  for (delta in c(0i, 3i, -2 + 0i)) {
+    V[n, 2L] <- delta
+    expect_equal(eigencore:::ritz_overlap(V, V, TRUE), Conj(t(V)) %*% V)
+    expect_equal(eigencore:::ritz_overlap(V, V), t(V) %*% V)
+    for (left in c(FALSE, TRUE)) {
+      AV <- 2 * V - V[if (left) down else up, ]
+      R <- AV - sweep(V, 2L, lambda, "*")
+      for (scale in c(2^-600, 1, 2^600)) {
+        a <- eigencore:::general_ritz_norms(op, lambda, V * scale, left)
+        expect_equal(a$vectors / scale, sqrt(colSums(Mod(V)^2)))
+        expect_equal(a$applied / scale, sqrt(colSums(Mod(AV)^2)))
+        expect_equal(a$residuals / scale, sqrt(colSums(Mod(R)^2)))
+      }
+    }
+  }
+
+  # A nonzero component can be smaller than the least normal double.
+  # Multiplying by another column makes a dropped term visible.
+  x <- y <- matrix(0i, n, 1L)
+  x[512L] <- 2^1022
+  y[512L] <- (2^-1023) * 1i
+  if (Im(y[512L]) > 0) {
+    expect_equal(eigencore:::ritz_overlap(x, y)[1L], .5i)
+  }
+})
+
+test_that("sparse symmetry checks every column before rejecting a missing transpose", {
+  symmetric <- function(i, x = rep(1, length(i))) {
+    .Call("eigencore_csc_is_symmetric", i, c(0L, 1L, 1L, 3L), x, c(3L, 3L),
+          0, PACKAGE = "eigencore")
+  }
+  # A[2,1] has no transpose partner. An empty column separates the two runs.
+  expect_false(symmetric(c(1L, 0L, 1L)))
+  expect_error(symmetric(c(1L, 0L, 0L)), "strictly increasing")
+  expect_error(symmetric(c(1L, 2L, 1L)), "strictly increasing")
+  expect_error(symmetric(c(1L, -1L, 1L)), "row indices")
+  expect_false(symmetric(c(1L, 0L, 1L), c(0, 0, Inf)))
+  expect_true(symmetric(c(1L, 0L, 1L), c(0, -0, 0)))
+})
+
 test_that("sparse symmetry compares implicit and stored zeros at the relative tolerance", {
   for (s in 2^c(-600, 0, 600)) {
     M <- Matrix::sparseMatrix(i = c(1, 2, 1), j = c(1, 1, 2),

@@ -860,6 +860,40 @@ SEXP native_operator_svd_certificate_cached_av(void* impl,
                                          d_, u_, v_, tol_);
 }
 
+// Return the first row at or after j with either component nonzero.
+// A grouped comparison skips long runs of zeros. Test each component
+// directly, including signed zeros, subnormal values and NaNs.
+static inline int next_complex_nonzero(const Rcomplex* v, int j, int n) {
+  if (j == n || v[j].r != 0. || v[j].i != 0.) return j;
+  constexpr int block = 8;
+  for (; j <= n - block; j += block) {
+    unsigned nonzero = 0;
+    for (int i = 0; i < block; ++i) {
+      nonzero |= static_cast<unsigned>(v[j + i].r != 0.);
+      nonzero |= static_cast<unsigned>(v[j + i].i != 0.);
+    }
+    if (nonzero) break;
+  }
+  while (j < n && v[j].r == 0. && v[j].i == 0.) ++j;
+  return j;
+}
+
+static bool conjugate_ritz_columns(int n, const Rcomplex* v, const Rcomplex* u) {
+  constexpr int block = 8;
+  int j = 0;
+  for (; j <= n - block; j += block) {
+    unsigned differ = 0;
+    for (int i = 0; i < block; ++i) {
+      differ |= static_cast<unsigned>(v[j + i].r != u[j + i].r);
+      differ |= static_cast<unsigned>(v[j + i].i != -u[j + i].i);
+    }
+    if (differ) return false;
+  }
+  for (; j < n; ++j)
+    if (v[j].r != u[j].r || v[j].i != -u[j].i) return false;
+  return true;
+}
+
 // The right vectors of a triangular problem can have very small support.
 // Skip only exact zeros. Use BLAS for dense columns and exceptional inputs.
 static bool sparse_ritz_overlap(int n, int p, int q, const Rcomplex* X,
@@ -872,8 +906,8 @@ static bool sparse_ritz_overlap(int n, int p, int q, const Rcomplex* X,
   for (int col = 0; col < q; ++col) {
     const Rcomplex* y = Y + static_cast<R_xlen_t>(col) * n;
     rows.clear();
-    for (int row = 0; row < n; ++row) {
-      if (y[row].r == 0 && y[row].i == 0) continue;
+    for (int row = next_complex_nonzero(y, 0, n); row < n;
+         row = next_complex_nonzero(y, row + 1, n)) {
       if (rows.size() >= static_cast<size_t>(n / 16) ||
           !std::isfinite(y[row].r) || !std::isfinite(y[row].i)) return false;
       rows.push_back(row);
@@ -975,9 +1009,7 @@ extern "C" SEXP eigencore_csc_ritz_norms(SEXP i_, SEXP p_, SEXP x_,
       const Rcomplex previous = COMPLEX(values_)[col - 1];
       if (lambda.r == previous.r && lambda.i == -previous.i) {
         const Rcomplex* u = v - n;
-        int j = 0;
-        while (j < n && v[j].r == u[j].r && v[j].i == -u[j].i) ++j;
-        if (j == n) {
+        if (conjugate_ritz_columns(n, v, u)) {
           for (R_xlen_t j = 0; j < 3; ++j) {
             norms[col + j * k] = norms[col + j * k - 1];
           }
@@ -987,9 +1019,8 @@ extern "C" SEXP eigencore_csc_ritz_norms(SEXP i_, SEXP p_, SEXP x_,
     }
     if (limit && std::isfinite(lambda.r) && std::isfinite(lambda.i)) {
       support.clear();
-      int j = 0;
-      for (; j < n; ++j) {
-        if (v[j].r == 0.0 && v[j].i == 0.0) continue;
+      int j = next_complex_nonzero(v, 0, n);
+      for (; j < n; j = next_complex_nonzero(v, j + 1, n)) {
         if (ptr[j + 1] - ptr[j] >= limit - static_cast<int>(support.size())) break;
         support.push_back(j);
         for (int p = ptr[j]; p < ptr[j + 1]; ++p) support.push_back(idx[p]);
