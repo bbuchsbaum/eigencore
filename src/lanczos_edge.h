@@ -552,14 +552,15 @@ struct Search {
     Projection proj(limit);
     std::vector<double> d(limit), e(limit);
     Panels panels;
-    const bool can_pack = tol >= 1e-10 && tol <= 1e-6 && (use_factor || kind != 3);
+    const bool can_pack = tol >= 1e-10 && tol <= 1e-6;
+    const bool unfactored_magnitude = !use_factor && kind == 3;
     // A large column compared with the RMS column, but still small
     // compared with the whole matrix, often means a distributed leading
-    // direction. Start the packed recurrence immediately in that case.
+    // direction. This can justify preparing the packed recurrence early.
     // Exclude large scalar shifts and localized columns. This predicts
     // cost only. Keep the very same start and certify on the original A.
     const double root_n = std::sqrt(static_cast<double>(n));
-    const bool pack_first = limit >= 14 && n >= 1024 &&
+    const bool concentrated = limit >= 14 && n >= 1024 &&
         norm_a * root_n > 2. * spread.norm && norm_a < .2 * spread.norm &&
         std::abs(spread.center) * root_n < .5 * spread.norm;
     bool isolated = false, collecting = false;
@@ -568,15 +569,20 @@ struct Search {
       ++steps;
       double* v = V.get() + static_cast<size_t>(m - 1) * n;
       double* next = v + n;
-      // Otherwise allow two original products to expose breakdowns
-      // and very isolated edges before allocating a packed triangle.
-      if (can_pack && (pack_first ? steps == 1 :
-          steps == 3 && !separated_dense_edge(spread, kind, d[1], e[1], v - n, n))) {
+      // Without a factor, resolving both ends needs a tight correction.
+      // Before packing, require the second Lanczos direction to capture
+      // a substantial fraction of the centered Frobenius norm.
+      const bool pack_now = unfactored_magnitude ?
+          (concentrated && steps == 3 &&
+           std::hypot(d[1] - spread.center, e[1]) > .35 * spread.norm) :
+          (concentrated ? steps == 1 : steps == 3);
+      if (can_pack && pack_now && (steps == 1 ||
+          !separated_dense_edge(spread, kind, d[1], e[1], v - n, n))) {
         const auto pack = native_timer_now();
         // On smaller matrices packing only pays for longer searches.
         // If the second product already captures much of the centered
         // Frobenius norm, expect an isolated root and stay in double.
-        const bool long_search = !pack_first &&
+        const bool long_search = steps == 3 &&
             std::abs(d[1] - spread.center) + e[1] < .15 * spread.norm;
         if (panels.prepare(n, op.dense.values, norm_a, long_search, workspace))
           op.calls_until_pack = 0;

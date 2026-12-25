@@ -14,7 +14,7 @@ subspace or enough separation to skip packing entirely.
 
 Let $c$ be the mean of the diagonal, $F$ the inflated Frobenius norm of
 $A-cI$, and $b$ the maximum Euclidean column norm of $A$. If the following
-conditions hold, try packing from the first product.
+conditions hold, the search can usually pack from the first product.
 
 - The matrix has at least 1,024 rows and the iteration limit is at least 14.
 - $2 F / \sqrt n < b < 0.2 F$.
@@ -23,6 +23,17 @@ conditions hold, try packing from the first product.
 The largest column is then relatively long compared with the average
 column, but accounts for little of the total energy by itself. The shift
 test avoids confusing a large scalar shift with a dominant direction.
+
+For largest magnitude without a factorization budget, the first two
+products always use double precision. The search must resolve both ends
+of the spectrum. Rounding too early can prolong the correction when many
+roots are close together. In this case, packing requires all three
+conditions above, a second product that has yet to isolate the edge, and
+$\sqrt{(d_2-c)^2+e_2^2} > 0.35 F$. Here $d_2$ is the second Lanczos diagonal
+and $e_2$ is the norm of the next residual. This estimates how much of the
+centered matrix the second direction captures, omitting the component
+along the first direction.
+
 These thresholds only schedule work. Packing still requires the usual
 tolerance, target, BLAS and 24 MiB workspace checks. The Rayleigh quotient,
 residual and any auxiliary eigenvalue intervals use the original doubles.
@@ -105,3 +116,13 @@ varies their separation, signs and overall scale, and adds a perturbation
 orthogonal to both known eigenvectors. Exact ties test rejection of a
 spurious disjoint count. [check-dense-counts.R](../benchmarks/check-dense-counts.R)
 checks the more general interior intervals on the full analytic spectra.
+
+[check-unfactored-magnitude.R](../benchmarks/check-unfactored-magnitude.R)
+checks 384 scaled matrices with known largest magnitudes. It checks the
+vector against the generating direction for simple roots and rejects a
+spurious separation proof on ties. Use an installed package and a new
+output path.
+
+```sh
+R_LIBS=/path/to/library Rscript --vanilla benchmarks/check-unfactored-magnitude.R magnitude.csv
+```

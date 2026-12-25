@@ -300,6 +300,42 @@ test_that("a probe alone cannot excuse stopping at the second of two close roots
   }
 })
 
+test_that("magnitude searches without a factor check concentration in double", {
+  old <- options(eigencore.completeness_inertia_seconds = 0,
+                 eigencore.completeness_inertia_ratio = 0)
+  on.exit(options(old), add = TRUE)
+  n <- 1031L
+  # The first two examples have a separated root at -1. The last has
+  # four equal roots. Give all three a column of norm 0.125 times ||A||_F.
+  spectra <- list(c(1, -.9999998), (1:31)^(-.75), c(rep(1, 4), seq(.997, .93, length.out = 7)))
+  seeds <- c(1010760L, 1010892L, 1011123L)
+  for (i in seq_along(spectra)) {
+    set.seed(seeds[i])
+    d <- -spectra[[i]]
+    Q <- rbind(numeric(length(d)), qr.Q(qr(matrix(rnorm((n - 1L) * length(d)), n - 1L))))
+    Q[1, 1] <- .125 * sqrt(sum(d^2))
+    Q[-1, 1] <- sqrt(1 - Q[1, 1]^2) * Q[-1, 1]
+    A <- tcrossprod(sweep(Q, 2L, d, "*"), Q)
+    A <- (A + t(A)) / 2
+    fit <- eig_partial(A, 1L, largest_magnitude(), seed = seeds[i] + 38229L,
+                       allow_dense_fallback = "never")
+    ed <- fit$restart$edge_trial
+    expect_true(fit$certificate$passed)
+    expect_equal(fit$values, -1, tolerance = 1e-10)
+    expect_lt(sqrt(sum((A %*% fit$vectors + fit$vectors)^2)), 1e-8)
+    expect_equal(ed$factorizations, 0)
+    expect_lte(ed$single_steps + ed$pair_steps, ed$steps - 2L)
+    expect_gte(fit$operator_columns, ed$steps + ed$residual_checks + ed$probe_columns)
+    if (i == 3L) {
+      expect_equal(ed$single_steps, 0)
+      expect_false(identical(fit$certificate$completeness$proof, "frobenius_separation"))
+    } else {
+      expect_gt(abs(sum(Q[, 1] * fit$vectors)), 1 - 1e-8)
+      expect_identical(fit$certificate$completeness$proof, "frobenius_separation")
+    }
+  }
+})
+
 test_that("packed edge products respect scale, panel tails and the memory budget", {
   set.seed(841)
   n <- 1061L
