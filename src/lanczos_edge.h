@@ -425,7 +425,11 @@ struct Search {
       if (steps == 3 && tol >= 1e-10 && tol <= 1e-6 && (use_factor || kind != 3) &&
           !separated_dense_edge(spread, kind, d[1], e[1], v - n, n)) {
         const auto pack = native_timer_now();
-        if (panels.prepare(n, op.dense.values, norm_a, workspace))
+        // On smaller matrices packing only pays for longer searches.
+        // If the second product already captures much of the centered
+        // Frobenius norm, expect an isolated root and stay in double.
+        const bool long_search = std::abs(d[1] - spread.center) + e[1] < .15 * spread.norm;
+        if (panels.prepare(n, op.dense.values, norm_a, long_search, workspace))
           op.calls_until_pack = 0;
         stage.apply += native_timer_elapsed(pack);
       }

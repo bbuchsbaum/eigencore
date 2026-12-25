@@ -37,6 +37,23 @@ inline Sgemv single_product() {
 #endif
 }
 
+// Select Apple silicon layouts only when both package bindings resolve
+// to Accelerate. A process can have more than one BLAS loaded.
+inline bool arm_accelerate() {
+#if defined(__APPLE__) && defined(__aarch64__) && !defined(EIGENCORE_REFERENCE_BLAS)
+  static const bool available = []() {
+    Dl_info mv{}, mm{};
+    return dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) &&
+           dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) &&
+           mv.dli_fbase == mm.dli_fbase && mv.dli_fname &&
+           std::strstr(mv.dli_fname, "/Accelerate.framework/");
+  }();
+  return available;
+#else
+  return false;
+#endif
+}
+
 inline int packed_stride(int h) {
   int ld = (h + 15) & ~15;
   if (ld % 256 == 0) ld += 16;

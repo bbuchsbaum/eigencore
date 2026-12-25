@@ -14,17 +14,22 @@ namespace lanczos_edge {
 // quotient, complement and any factorization always use the original A.
 struct Panels {
   static constexpr int width = 128, group = 8, rows = 4;
-  bool fused = false;
+  bool fused = false, aligned = false;
+  float* first = nullptr;
   std::unique_ptr<float[]> data;
   std::vector<float> x, y;
   double scale = 1;
   krylov::Sgemv gemv = nullptr;
 
-  bool prepare(int n, const double* A, double norm, EigencoreWorkspace& workspace) {
-    // Keep the same eligibility limit for both layouts. Each ordinary
-    // panel keeps its diagonal square and up to 31 padding rows.
+  bool prepare(int n, const double* A, double norm, bool long_search,
+               EigencoreWorkspace& workspace) {
+    // The space for 32 extra rows per column covers either the ordinary
+    // stride (at most 31), or up to 63 floats of initial alignment and
+    // 63 zero rows in the last partial panel only (at most 127 columns).
+    aligned = krylov::arm_accelerate();
+    const int minimum = aligned && long_search ? 768 : 1024;
     const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
-    if (n < 1024 || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
+    if (n < minimum || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
       return false;
     gemv = krylov::single_product();
     if (!gemv) return false;
@@ -35,9 +40,20 @@ struct Panels {
     const int64_t size = fused ? static_cast<int64_t>(m) * (m + group) / 2 : count;
     data.reset(new (std::nothrow) float[static_cast<size_t>(size)]);
     if (!data) return false;
+    if (aligned) {
+      void* buffer = data.get();
+      size_t bytes = size * sizeof(float);
+      first = static_cast<float*>(std::align(256, bytes - 63 * sizeof(float), buffer, bytes));
+      if (!first) {
+        data.reset();
+        return false;
+      }
+    } else {
+      first = data.get();
+    }
     ++workspace.allocation_count;
     workspace.bytes_allocated += size * sizeof(float);
-    x.assign(m, 0.f);
+    x.assign(product_length(m), 0.f);
     y.resize(m);
     // Scale by a power of two near the largest column norm, keeping the
     // cast in range without a change to the relative spacing of the entries.
@@ -47,12 +63,13 @@ struct Panels {
       pack_fused(n, A, inv);
       return true;
     }
-    float* dst = data.get();
+    float* dst = first;
     for (int j = 0; j < n; j += width) {
-      const int h = j + std::min(width, n - j), ld = krylov::packed_stride(h);
+      const int h = j + std::min(width, n - j), ld = stride(h);
       for (int c = j; c < h; ++c) {
         const double* col = A + static_cast<size_t>(c) * n;
         for (int i = 0; i < h; ++i) dst[i] = static_cast<float>(col[i] * inv);
+        if (aligned) std::fill(dst + h, dst + ld, 0.f);
         dst += ld;
       }
     }
@@ -69,14 +86,20 @@ struct Panels {
   }
 
  private:
+  // Full panels already span a multiple of 64 floats. Zero-pad only the
+  // final dot products. The reverse products still have exactly j rows.
+  int product_length(int h) const { return aligned ? (h + 63) & ~63 : h; }
+  int stride(int h) const { return aligned ? product_length(h) : krylov::packed_stride(h); }
+
   void apply_blas(int n) {
-    const float* part = data.get();
+    const float* part = first;
     const int inc = 1;
     const float one = 1, zero = 0;
     const char trans = 'T', normal = 'N';
     for (int j = 0; j < n; j += width) {
-      const int b = std::min(width, n - j), h = j + b, ld = krylov::packed_stride(h);
-      gemv(&trans, &h, &b, &one, part, &ld, x.data(), &inc, &zero, y.data() + j,
+      const int b = std::min(width, n - j), h = j + b, ld = stride(h);
+      const int inner = product_length(h);
+      gemv(&trans, &inner, &b, &one, part, &ld, x.data(), &inc, &zero, y.data() + j,
            &inc FCONE);
       if (j)
         gemv(&normal, &j, &b, &one, part, &ld, x.data() + j, &inc, &one, y.data(),

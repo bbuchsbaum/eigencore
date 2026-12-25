@@ -7,19 +7,6 @@
 namespace arnoldi_panel {
 constexpr int width = 4;
 
-inline bool available() {
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(EIGENCORE_REFERENCE_BLAS)
-  static const bool accelerated = []() {
-    Dl_info info{};
-    return dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &info) &&
-           info.dli_fname && std::strstr(info.dli_fname, "/Accelerate.framework/");
-  }();
-  return accelerated;
-#else
-  return false;
-#endif
-}
-
 // V has j+1 active columns. Its preceding d columns hold D. Generate
 // K = [C v_j, C^2 v_j, ...] with per-column scales in the unused part of
 // the basis. The scalar expansion can overwrite that part on any failure.

@@ -821,7 +821,7 @@ static SEXP native_krylov_schur_impl(void* impl,
   bool panels = allow_panels && eligible && n >= 512 && n <= 2048 &&
     m >= 28 && m_limit <= 96 && m_limit < n_eff &&
     arnoldi_panel_target(target) &&
-    (m + extra + 1) * width <= m * m && arnoldi_panel::available();
+    (m + extra + 1) * width <= m * m && krylov::arm_accelerate();
   int grouped = 0, discarded = 0;
   ArnoldiOrthogonality monitor;
   int max_keep = (m < n_eff) ? m - 1 : m;
@@ -1472,7 +1472,7 @@ struct Rows {
     count = static_cast<size_t>(ld) * n + (screen ? 2 * n : 0);
     // Align the start and length of every Accelerate dot product. Avoid
     // power-of-two strides and keep larger copies in their original layout.
-    if (!krylov::use_local_vectors(n) && arnoldi_panel::available()) {
+    if (krylov::arm_accelerate()) {
       const int length = (n + line - 1) & ~(line - 1);
       const int stride = length + (length % 256 == 0 ? line : 0);
       const size_t padded = static_cast<size_t>(stride) * n + line - 1 +
