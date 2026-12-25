@@ -154,6 +154,40 @@ test_that("separate interior roots prove an extreme on mixed-sign spectra", {
   }
 })
 
+test_that("a broad tail can require more than four distinct interior roots", {
+  n <- 1039L
+  targets <- list(largest(), smallest(), largest_magnitude(), largest_magnitude())
+  for (j in seq_along(targets)) {
+    seed <- 349724L + 3L * j
+    set.seed(seed)
+    d <- (-1)^(j - 1L) * seq_len(n)^(-.62)
+    f <- edge_fixture(d)
+    fit <- eig_partial(f$A, 1L, targets[[j]], seed = seed + 111L, allow_dense_fallback = "never")
+    trial <- fit$restart$edge_trial
+    proof <- fit$certificate$completeness
+    inner <- proof$interior
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "inertia_verified")
+    expect_identical(proof$proof, "frobenius_separation")
+    expect_equal(trial$factorizations, 0L)
+    expect_equal(trial$probe_columns, 0L)
+    expect_gt(length(inner$values), 4L)
+    expect_lte(length(inner$values), 8L)
+    expect_equal(inner$values, trial$interior_values)
+    hits <- sweep(abs(outer(d, inner$values, "-")), 2L, inner$rho, "<=")
+    expect_true(all(colSums(hits) > 0L))
+    expect_true(all(rowSums(hits) <= 1L))
+    expect_false(any(hits[1L, ]))
+    expect_lt(abs(fit$values - d[1L]), 1e-10)
+    expect_gt(abs(sum(fit$vectors * f$first)), 1 - 1e-9)
+    residual <- f$A %*% fit$vectors - fit$vectors * fit$values[[1L]]
+    expect_lt(sqrt(sum(residual^2)), 2e-8)
+    expect_gte(trial$residual_checks, length(inner$values) + 1L)
+    expect_equal(fit$operator_columns, trial$steps + trial$residual_checks)
+    expect_equal(work(fit)$certification_operator_columns, 1L)
+  }
+})
+
 test_that("interior bounds cannot count ties, overlapping intervals or the wrong tail", {
   n <- 513L
   check <- function(d, values, res = numeric(length(values)), target = largest_magnitude(),

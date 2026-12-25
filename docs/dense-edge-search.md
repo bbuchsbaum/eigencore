@@ -35,6 +35,37 @@ The diagonal squares are stored in full and the last square is padded
 with zeros. Accelerate uses pairs of matrix-vector products on aligned
 128-column panels.
 
+## Counting other roots before factoring
+
+Suppose the leading eigenvalue and a second hypothetical eigenvalue in
+the requested tail would have distances of at least $a$ and $b_2$ from
+$c$. Each disjoint interval outside that tail that encloses another
+eigenvalue contributes a separate lower bound $d_i$ on its distance
+from $c$. The identity $\sum_j (\lambda_j-c)^2 = \|A-cI\|_F^2$ rules
+out the second extreme if
+
+$$
+\sqrt{a^2+b_2^2+\sum_i d_i^2} > 1.01 F.
+$$
+
+Here $F$ is the inflated bound used in the final test. For a magnitude
+request, $b_2$ covers either sign. The final test uses up to eight
+interior intervals. Each radius includes twice the residual on the
+original matrix and a rounding allowance. Intervals must be strictly
+disjoint, lie outside the counted tail and exclude the center. The
+[completeness check](../R/completeness_inertia.R) repeats these tests
+independently of the projected spectrum.
+
+The search usually tries the small projected problem after 10 and 14
+steps. When the estimated leading distance is between $0.55F$ and
+$0.70F$, it can try every four steps up to step 26 within the existing
+iteration limit. It projects out the existing Lanczos basis while
+searching for distinct interior directions. Since the two calls to
+`DSTEVR` can round the leading root differently, the search excludes
+the selected endpoint by its index. The projected values guide the
+order and amount of work. Only fresh products in double precision
+supply intervals. A failed count leaves the ordinary fallback available.
+
 ## Two close roots
 
 A rounded recurrence can produce nearly duplicate Ritz values. For a single

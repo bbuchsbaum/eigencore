@@ -37,7 +37,8 @@ check_one <- function(suite, z, d, rep) {
   if (used) {
     # Check coverage against every known root, including the opposite end.
     hit <- sweep(abs(outer(d, aux$values, "-")), 2L, aux$rho, "<=")
-    stopifnot(separated, !trial$factored, trial$accepted, used <= 4L,
+    stopifnot(separated, !trial$factored, trial$accepted,
+              used <= if (args[3] == "previous") 4L else 8L,
               trial$residual_checks > used, all(colSums(hit) > 0L),
               fit$operator_columns == trial$steps + trial$residual_checks + trial$probe_columns,
               all(rowSums(hit) <= 1L), !any(hit[1L, ]),

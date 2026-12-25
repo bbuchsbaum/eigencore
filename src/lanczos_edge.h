@@ -16,6 +16,7 @@ struct Projection {
   std::vector<double> z, diag, off, values, vectors, work;
   std::vector<int> iwork;
   double theta = 0, gap = 0, estimate = 0, opposite = 0;
+  bool upper_end = false;
   explicit Projection(int m)
       : z(m), diag(m), off(m), values(m), vectors(2 * m), work(20 * m), iwork(10 * m) {}
 
@@ -42,6 +43,7 @@ struct Projection {
         }
         opposite = std::abs(theta) + .5 * estimate;
       }
+      upper_end = upper;
       theta = values[upper];
       gap = values[1] - values[0];
       std::copy_n(vectors.data() + upper * m, m, z.data());
@@ -101,7 +103,7 @@ inline bool normalize(int n, double* x, double norm) {
 // strictly outside the requested tail contribute separately to the
 // centered norm, in addition to the two hypothetical extreme roots.
 struct Interior {
-  static constexpr int limit = 4;
+  static constexpr int limit = 8;
   int count = 0;
   double values[limit], residuals[limit];
 
@@ -138,7 +140,7 @@ struct Interior {
 // both ends even on a one-sided request. For example a negative interior
 // root can help prove that a positive root really is the largest.
 struct InteriorTrial {
-  static constexpr int cap = 14;
+  static constexpr int cap = 26;
   double vectors[cap * cap];
   int pick[Interior::limit], count = 0;
   bool extend = false;
@@ -157,10 +159,11 @@ struct InteriorTrial {
     F77_CALL(dstevr)(&job, &range, &m, a, b, &lo, &hi, &il, &iu, &abstol,
                      &found, w, vectors, &m, support, work, &lw, iwork, &liw, &info FCONE FCONE);
     if (info || found != m) return;
-    // DSTEVR orders w from smallest to largest. Take the next value
-    // farthest from the center, skipping the requested end and ties.
+    // The two DSTEVR ranges can round the same root differently.
+    // Exclude the selected endpoint by position before comparing gaps.
+    // Visit the remaining values farthest from the center first.
     Interior trial, optimistic;
-    int left = 0, right = m - 1;
+    int left = proj.upper_end ? 0 : 1, right = proj.upper_end ? m - 2 : m - 1;
     while (left <= right && trial.count < Interior::limit) {
       const int i = std::abs(w[left] - spread.center) > std::abs(w[right] - spread.center)
                         ? left++ : right--;
@@ -559,7 +562,7 @@ struct Search {
     const bool pack_first = limit >= 14 && n >= 1024 &&
         norm_a * root_n > 2. * spread.norm && norm_a < .2 * spread.norm &&
         std::abs(spread.center) * root_n < .5 * spread.norm;
-    bool isolated = false;
+    bool isolated = false, collecting = false;
     for (int m = 1; steps < limit; ++m) {
       active = m;
       ++steps;
@@ -593,6 +596,12 @@ struct Search {
       for (int i = 0; i < n; ++i) next[i] -= a * v[i];
       if (m > 1)
         for (int i = 0; i < n; ++i) next[i] -= e[m - 2] * v[i - n];
+      // Suppress copies of converged directions while resolving the
+      // smaller roots. All selected intervals still get fresh products.
+      if (collecting && !corrections && !interior.count && m <= InteriorTrial::cap) {
+        double coef[InteriorTrial::cap];
+        krylov::subtract_projection(n, m, V.get(), next, coef, nullptr, 0);
+      }
       const double beta = trl_norm2(next, n);
       e[m - 1] = beta;
       const bool stop = beta <= 32 * DBL_EPSILON * norm_a;
@@ -613,15 +622,24 @@ struct Search {
       stage.projected_solve = stage.projected_eigensolve;
       if (steps == 6)
         isolated = separated_dense_edge(spread, kind, proj.theta, proj.estimate);
+      // If the extreme explains about 30 to 49 percent of the centered
+      // squared norm, several smaller roots can complete the count.
+      // Bound the extra work even when the spectrum is too flat.
+      if (!isolated && m >= 6 && m <= InteriorTrial::cap && !corrections &&
+          !interior.count && spread.norm > 0.) {
+        const double distance = std::abs(proj.theta - spread.center);
+        collecting = distance > .55 * spread.norm && distance < .70 * spread.norm;
+      }
       if (!isolated && !interior.count && !corrections && !factors &&
-          (m == 10 || m == InteriorTrial::cap || (stop && m < InteriorTrial::cap)) &&
+          (m >= 10 || stop) && m <= InteriorTrial::cap && (m <= 14 || collecting) &&
           !separated_dense_edge(spread, kind, proj.theta, proj.estimate)) {
         const auto begin = native_timer_now();
         InteriorTrial trial;
         trial.select(spread, kind, proj, m, d.data(), e.data());
         stage.projected_eigensolve += native_timer_elapsed(begin);
         stage.projected_solve = stage.projected_eigensolve;
-        if (trial.extend && !stop && m == 10 && steps + 4 <= limit) continue;
+        if (!stop && !trial.count && steps + 4 <= limit &&
+            ((trial.extend && m == 10) || (collecting && m < InteriorTrial::cap))) continue;
         measure_interior(trial, m, V.get());
         isolated = isolated_pair(proj.theta, proj.estimate);
       }
