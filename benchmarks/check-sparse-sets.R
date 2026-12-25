@@ -1,0 +1,124 @@
+# Shared tests of real sparse operators with known conjugate pairs.
+# Each front end supplies a spectrum, ranks, seeds and target directions.
+blocks <- function(z) {
+  j <- 2L * seq_along(z)
+  sparseMatrix(i = c(j - 1L, j, j - 1L, j), j = c(j - 1L, j - 1L, j, j),
+               x = c(Re(z), Im(z), -Im(z), Re(z)))
+}
+
+exercise_sparse_set <- function(d, spectrum, study, route, powered) {
+  ns <- asNamespace("eigencore")
+  check <- ns$nonsym_completeness_check
+  tol <- 1e-8
+  real_edge <- !is.null(d$dir)
+  set.seed(d$seed, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
+  n <- d$n
+  k <- d$k
+  h <- (k + 1L) %/% 2L
+  z <- spectrum(d$style, n / 2L, h)
+  if (real_edge) z <- d$dir * z
+  target <- if (!real_edge) largest_magnitude() else if (d$dir == 1L) largest_real() else smallest_real()
+  perm <- sample.int(n)
+  U <- blocks(exp(1i * runif(n / 2, .15, 1.4)))[, perm]
+  D <- Diagonal(x = exp(runif(n, -log(d$cond) / 2, log(d$cond) / 2)))
+  L <- D %*% U
+  A <- L %*% blocks(z) %*% t(U) %*% Diagonal(x = 1 / diag(D))
+  s <- 2^d$power
+  op <- as_operator(A * s)
+  certificate_op <- ns$arnoldi_certificate_operator(op)
+  certify <- function(values, vectors) {
+    ns$certify_general_eigen_operator(certificate_op, values, vectors, tol = tol)
+  }
+  # Use the known similarity for vectors, and rank the full original
+  # spectrum independently. For odd k either sign of the last pair works.
+  pair <- function(index) {
+    j <- 2L * index
+    V <- as.matrix(L[, j - 1L]) - 1i * as.matrix(L[, j])
+    V <- sweep(V, 2, sqrt(colSums(Mod(V)^2)), "/")
+    ix <- seq_len(k)
+    list(values = c(z[index], Conj(z[index]))[ix] * s,
+         vectors = cbind(V, Conj(V))[, ix, drop = FALSE])
+  }
+  key <- if (real_edge) d$dir * Re(z) else Mod(z)
+  wanted <- order(key, decreasing = TRUE)[seq_len(h)]
+  stopifnot(max(wanted) == h + 1L, !h %in% wanted)
+  correct <- pair(wanted)
+  wrong <- pair(seq_len(h))
+  value_error <- function(v) {
+    if (length(v) != k || any(!is.finite(v))) return(Inf)
+    v <- v / s
+    distance <- numeric(k)
+    for (i in seq_len(k)) {
+      root <- correct$values[i] / s
+      diff <- Mod(v - root)
+      if (k %% 2L && i == h) diff <- pmin(diff, Mod(v - Conj(root)))
+      j <- which.min(diff)
+      distance[i] <- diff[j]
+      v <- v[-j]
+    }
+    max(distance) / max(Mod(z))
+  }
+  residual <- function(v, X) {
+    AX <- as.matrix(A %*% Re(X)) + 1i * as.matrix(A %*% Im(X))
+    max(sqrt(colSums(Mod(AX - sweep(X, 2L, v / s, "*"))^2)) /
+          (sqrt(colSums(Mod(X)^2)) * (norm(A, "I") + Mod(v / s))))
+  }
+  stopifnot(value_error(wrong$values) > tol, value_error(correct$values) < tol,
+            residual(wrong$values, wrong$vectors) < 1e-12,
+            residual(correct$values, correct$vectors) < 1e-12)
+  one <- function(task) {
+    supplied <- if (task == "valid") correct else wrong
+    verify <- if (task == "repair") certify else function(...) list(passed = FALSE)
+    params <- c(list(op = op), supplied, list(target = target, tol = tol, certify_fn = verify))
+    if (route != "ordinary") {
+      params$screen_width <- if (real_edge) 40L else 36L
+      if (powered && route == "screen") {
+        params$start_steps <- if (real_edge) 256L else if (n <= 1024L) 144L else 384L
+      }
+    }
+    state <- .Random.seed
+    result <- do.call(check, params)
+    stopifnot(identical(.Random.seed, state))
+    r <- result$record
+    starts <- r$power_starts
+    if (real_edge && !is.null(r$taylor_start)) {
+      stopifnot(r$taylor_start$degree == 16L, r$taylor_start$argument == 12,
+                r$taylor_start$steps == 256L, r$taylor_start$columns %% 16L == 0L)
+      starts <- list(r$taylor_start)
+    }
+    charged <- sum(vapply(starts, function(a) a$columns, integer(1)))
+    used <- sum(vapply(starts, function(a) if (a$used) a$columns else 0L, integer(1)))
+    stopifnot(charged >= used, charged <= r$operator_columns, charged <= r$operator_block_calls)
+    if (powered && route == "screen") stopifnot(charged > 0L)
+    if (real_edge && route != "screen") stopifnot(charged == 0L)
+    err <- value_error(result$values)
+    res <- residual(result$values, result$vectors)
+    passed <- result$status %in% c("probed", "repaired")
+    if (result$status == "repaired") stopifnot(task == "repair", result$certificate$passed)
+    data.frame(d, study, route, task, powered, status = result$status,
+               passed, err, res, miss = passed && (err > tol || res > tol),
+               charged, used, columns = r$operator_columns, restarts = r$restarts,
+               reason = if (is.null(r$reason)) "" else r$reason)
+  }
+  do.call(rbind, lapply(c("omit", "repair", "valid"), one))
+}
+
+run_set_checks <- function(cases, spectrum, study, route, out) {
+  check <- asNamespace("eigencore")$nonsym_completeness_check
+  powered <- "start_steps" %in% names(formals(check))
+  if (!is.null(cases$dir) && route == "screen") stopifnot(powered)
+  cat(find.package("eigencore"), sessionInfo()$BLAS, study, route, "start support", powered, "\n")
+  stopifnot(!anyDuplicated(cases$seed))
+  for (i in seq_len(nrow(cases))) {
+    rows <- exercise_sparse_set(cases[i, ], spectrum, study, route, powered)
+    write.table(rows, out, row.names = FALSE, sep = ",", col.names = i == 1L, append = i > 1L)
+    if (i %% 32L == 0L) cat(i, "of", nrow(cases), "\n")
+  }
+  x <- read.csv(out)
+  print(with(x, table(task, status)))
+  print(subset(x, miss))
+  print(subset(x, task == "valid" & status == "failed"))
+  stopifnot(nrow(x) == 3L * nrow(cases), !any(x$miss), !any(x$passed[x$task == "omit"]),
+            !any(x$status[x$task == "valid"] == "failed"),
+            any(x$passed[x$task == "valid"]), any(x$passed[x$task == "repair"]))
+}

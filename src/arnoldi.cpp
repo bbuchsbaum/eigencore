@@ -806,9 +806,9 @@ static SEXP native_krylov_schur_impl(void* impl,
   bool start_used = false;
   if (start_steps) {
     const auto tm = native_timer_now();
-    start_used = arnoldi_panel::power_start(
+    start_used = arnoldi_panel::filtered_start(
       impl, apply, n, dcols, D, V, Wbuf, dcoeff, &workspace, start_columns,
-      start_edge, start_steps, start_growth);
+      start_edge, start_steps, target.code, start_growth);
     state.matvecs += start_columns;
     state.apply_seconds += native_timer_elapsed(tm);
   }
@@ -1875,7 +1875,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       SEXP spec = VECTOR_ELT(op_, 7);
       // powers() needs a bounded deflation basis and five scratch columns.
       if (!isReal(spec) || XLENGTH(spec) != 2 || !transposed ||
-          target.code != ARNOLDI_TARGET_LARGEST_MAGNITUDE ||
+          !arnoldi_panel_target(target) ||
           n < 512 || n > 2048 || dcols < 1 || dcols > 24 ||
           asInteger(max_subspace_) < arnoldi_panel::width + 1 ||
           asInteger(max_subspace_) >= n - dcols) {
@@ -1886,6 +1886,11 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       if (!(edge > 0. && std::isfinite(edge) && count > 0. && count <= 4096. &&
             std::fmod(count, arnoldi_panel::width) == 0.)) {
         error("invalid CSC complement power start scale or length");
+      }
+      if (target.code != ARNOLDI_TARGET_LARGEST_MAGNITUDE &&
+          (edge < 1e-100 || edge > 1e100 || count > 256. ||
+           std::fmod(count, arnoldi_panel::degree) != 0.)) {
+        error("invalid CSC complement power start for a real edge");
       }
       steps = static_cast<int>(count);
     }

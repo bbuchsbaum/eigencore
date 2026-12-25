@@ -710,7 +710,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       record$operator_block_calls <<- record$operator_block_calls +
         (probe$block_calls %||% probe$matvecs)
       if (!is.null(probe$screen)) record$mixed_screen <<- probe$screen
-      if (!is.null(probe$power_start)) {
+      if (!is.null(probe$power_start) && kind %in% c("largest_real", "smallest_real")) {
+        record$taylor_start <<- c(list(degree = 16L, argument = 12), probe$power_start)
+      } else if (!is.null(probe$power_start)) {
         record$power_starts <<- c(record$power_starts, list(probe$power_start))
       }
       if (!is.null(probe$panel_columns)) {
@@ -750,10 +752,15 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       if (first) subspace <- screen_width
       guard <- sparse_magnitude && stream == round && screened &&
         is.finite(edge) && edge > 0 && ncol(Q) > 0L && ncol(Q) <= 24L
+      # Only the first automatic screen may bias the real-part start.
+      # All retries and boundary checks retain their own ordinary starts.
+      taylor <- first && !is.null(start_steps) && kind %in% c("largest_real", "smallest_real") &&
+        n >= 512L && n <= 2048L && ncol(Q) > 0L && ncol(Q) <= 24L &&
+        is.finite(edge) && edge >= 1e-100 && edge <= 1e100
       limit <- if (guard) 8L else if (screened) 100L else controls$restarts
       probe <- run_probe(loose_tol, min(controls$restarts, limit),
                          wanted = wanted, subspace = subspace, stream = stream,
-                         screen = first, power = if (guard && first) start_steps)
+                         screen = first, power = if (first && (guard || taylor)) start_steps)
       verdict <- assess(probe)
       reason <- NULL
       # P23: when a suspect of the screen already converged at the solve
@@ -775,9 +782,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       if (screened && !screen_merge && probe$subspace < nc &&
           (any(verdict$suspect) || any(verdict$ambiguous) || one_side ||
            !isTRUE(probe$converged))) {
+        prior_suspect <- any(verdict$suspect)
         if (guard && !can_exhaust) {
           # Recheck with an independent start and a wider basis on C itself.
-          prior_suspect <- any(verdict$suspect)
           subspace <- min(nonsym_probe_subspace_cap(op$dim[[1L]], nc), max(subspace, 72L))
           stream <- stream + 911L
           probe <- run_probe(tol, min(controls$restarts, 64L), wanted, subspace,
@@ -795,6 +802,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
           if (!isTRUE(probe$converged) && can_exhaust) subspace <- nc
           probe <- tight_probe(wanted, subspace, stream)
           verdict <- assess(probe)
+          if (taylor && prior_suspect && !any(verdict$suspect) && !isTRUE(probe$exhausted)) {
+            reason <- "ordinary probe lost a suspected real-part intruder"
+          }
         }
         screened <- FALSE
       }
@@ -996,7 +1006,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         record$most_preferred_complement <- verdict$theta[[which.max(verdict$key)]]
       }
       if (!any(verdict$suspect)) {
-        if (sparse_magnitude && isTRUE(record$intruder_confirmed)) {
+        if ((sparse_magnitude || !is.null(record$taylor_start)) &&
+            isTRUE(record$intruder_confirmed)) {
           status <- "inconclusive"
           record$reason <- "tight probe lost a previously resolved sparse intruder"
           break
@@ -1109,7 +1120,8 @@ nonsym_completeness_apply <- function(op, values, vectors, certificate, k,
                               certify_fn = certify_fn,
                               norm_scale = norm_scale,
                               screen_width = plan$controls$complement_screen,
-                              start_steps = plan$controls$complement_power,
+                              start_steps = plan$controls$complement_power %||%
+                                plan$controls$complement_taylor,
                               guard_gap = guard_gap),
     error = function(e) list(
       status = "inconclusive", repaired = FALSE,

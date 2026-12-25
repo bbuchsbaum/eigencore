@@ -7,6 +7,27 @@
 namespace arnoldi_panel {
 constexpr int width = 4;
 
+// Remove D after each product. A small invariance defect in D would
+// otherwise propagate through every later power. Callers bound d by 32.
+inline void project_out(int n, int d, const double* base, double* v) {
+  double coeff[32];
+  int k = 0;
+  for (; k <= d - 4; k += 4) krylov::dots<4, 12>(n, base + k * n, v, coeff + k);
+  for (; k < d; ++k) krylov::dots<1, 12>(n, base + k * n, v, coeff + k);
+  k = 0;
+  for (; k <= d - 4; k += 4) {
+    const double* a = base + k * n;
+    const double a0 = coeff[k], a1 = coeff[k + 1], a2 = coeff[k + 2], a3 = coeff[k + 3];
+    for (int i = 0; i < n; ++i) {
+      v[i] -= (a0 * a[i] + a1 * a[i + n]) + (a2 * a[i + 2 * n] + a3 * a[i + 3 * n]);
+    }
+  }
+  for (; k < d; ++k) {
+    const double c = coeff[k];
+    for (int i = 0; i < n; ++i) v[i] -= c * base[i + k * n];
+  }
+}
+
 // V has j+1 active columns. Its preceding d columns hold D. Generate
 // K = [C v_j, C^2 v_j, ...] with per-column scales in the unused part of
 // the basis. The scalar expansion can overwrite that part on any failure.
@@ -17,24 +38,7 @@ inline bool powers(void* impl, EigencoreApplyFn apply, int n, int d, const doubl
     double* v = K + c * n;
     arnoldi_apply_column(impl, apply, n, v - n, v, workspace, "Arnoldi panel product");
     ++products;
-    // Remove D at each step. A small invariance defect in D would
-    // otherwise propagate through every later power.
-    double coeff[32];
-    int k = 0;
-    for (; k <= d - 4; k += 4) krylov::dots<4, 12>(n, base + k * n, v, coeff + k);
-    for (; k < d; ++k) krylov::dots<1, 12>(n, base + k * n, v, coeff + k);
-    k = 0;
-    for (; k <= d - 4; k += 4) {
-      const double* a = base + k * n;
-      const double a0 = coeff[k], a1 = coeff[k + 1], a2 = coeff[k + 2], a3 = coeff[k + 3];
-      for (int i = 0; i < n; ++i) {
-        v[i] -= (a0 * a[i] + a1 * a[i + n]) + (a2 * a[i + 2 * n] + a3 * a[i + 3 * n]);
-      }
-    }
-    for (; k < d; ++k) {
-      const double c = coeff[k];
-      for (int i = 0; i < n; ++i) v[i] -= c * base[i + k * n];
-    }
+    project_out(n, d, base, v);
     const double norm = arnoldi_norm2(n, v);
     // With a unit input and a new component >= 1/4, leave a safety
     // margin for the scalar breakdown test. Let DGKS resolve small steps.
@@ -48,30 +52,66 @@ inline bool powers(void* impl, EigencoreApplyFn apply, int n, int d, const doubl
   return true;
 }
 
-// Bias a fresh complement start toward the outer circle. Only the start
-// changes. The following Schur iteration still applies C, never C^steps.
-// work has at least width + 1 columns. Leave the original start intact on
-// breakdown or excessive scaling and charge every attempted product.
-inline bool power_start(void* impl, EigencoreApplyFn apply, int n, int d,
-                        const double* D, double* start, double* work, double* coeff,
-                        EigencoreWorkspace* workspace, int& products,
-                        double edge, int steps, double& growth) {
-  double scales[width];
+// E(z) = sum_{k=0}^16 z^k/k!. For Re(z) >= 12, |E(z)| >= E(12).
+// See docs/sparse-real.md for the exact polynomial bound. Keep work
+// unchanged until the entire Horner chain finishes and its growth is safe.
+constexpr int degree = 16;
+constexpr double argument = 12.;
+inline bool real_start(void* impl, EigencoreApplyFn apply, int n, int d, const double* D,
+                       double* work, EigencoreWorkspace* workspace, int& products,
+                       double edge, int steps, int sign, double& growth) {
+  double bound = 1.;
+  for (int j = degree; j > 0; --j) bound = 1. + bound * argument / j;
+  for (int step = 0; step < steps; step += degree) {
+    eigencore_check_interrupt();
+    const double* prev = work;
+    for (int j = degree; j > 0; --j) {
+      double* v = work + n * (1 + j % 2);
+      arnoldi_apply_column(impl, apply, n, prev, v, workspace, "Arnoldi probe product");
+      ++products;
+      project_out(n, d, D, v);
+      const double a = sign * argument / (j * edge);
+      for (int i = 0; i < n; ++i) v[i] = work[i] + a * v[i];
+      prev = v;
+    }
+    const double norm = arnoldi_norm2(n, prev);
+    growth *= norm / bound;
+    if (!(growth > 1e-5 && growth < 1e3 && norm > DBL_MIN)) return false;
+    const double inv = 1. / norm;
+    for (int i = 0; i < n; ++i) work[i] = prev[i] * inv;
+  }
+  return true;
+}
+
+// Only the independent start changes. The subsequent Schur iteration
+// applies C. Leave the original start intact on breakdown or excessive
+// scaling and charge every product. Work has at least width + 1 columns.
+inline bool filtered_start(void* impl, EigencoreApplyFn apply, int n, int d,
+                           const double* D, double* start, double* work, double* coeff,
+                           EigencoreWorkspace* workspace, int& products,
+                           double edge, int steps, int target, double& growth) {
   growth = 1.;
   std::copy_n(start, n, work);
-  for (int j = 0; j < steps; j += width) {
-    if (j % 32 == 0) eigencore_check_interrupt();
-    if (!powers(impl, apply, n, d, D, work + n, scales, workspace, products, 0.)) {
-      growth = NA_REAL;
-      return false;
+  if (target != ARNOLDI_TARGET_LARGEST_MAGNITUDE) {
+    const int sign = target == ARNOLDI_TARGET_LARGEST_REAL ? 1 : -1;
+    if (!real_start(impl, apply, n, d, D, work, workspace, products,
+                    edge, steps, sign, growth)) return false;
+  } else {
+    double scales[width];
+    for (int j = 0; j < steps; j += width) {
+      if (j % 32 == 0) eigencore_check_interrupt();
+      if (!powers(impl, apply, n, d, D, work + n, scales, workspace, products, 0.)) {
+        growth = NA_REAL;
+        return false;
+      }
+      // At step p this is ||C^p start|| / edge^p.
+      for (double s : scales) growth *= s / edge;
+      if (!(growth > 1e-5 && growth < 1e3)) return false;
+      std::copy_n(work + width * n, n, work);
     }
-    // The product of the normalizers is ||C^(j+width) start|| / edge^(j+width).
-    for (double s : scales) growth *= s / edge;
-    if (!(growth > 1e-5 && growth < 1e3)) return false;
-    std::copy_n(work + width * n, n, work);
   }
-  // Keep a component of the original direction. For |lambda| >= edge,
-  // the magnitude of the normalized power multiplier is at least 1e-3.
+  // In the target region the normalized multiplier has magnitude at
+  // least 1e-3. A small original component cannot cancel it there.
   for (int i = 0; i < n; ++i) work[i] += 1e-7 * start[i];
   arnoldi_deflate(n, d, D, work, coeff);
   const double norm = arnoldi_norm2(n, work);

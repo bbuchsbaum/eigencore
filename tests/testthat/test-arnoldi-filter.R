@@ -32,6 +32,15 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
   large <- Matrix::rsparsematrix(1300L, 1300L, 6 / 1300)
   expect_identical(steps(eigen_problem(large, target = largest_magnitude())), 384L)
   expect_null(steps(P))
+  real_steps <- function(problem = P, ...) {
+    plan_solver(problem, k = 4L, left_vectors = "none", ...)$controls$complement_taylor
+  }
+  expect_identical(real_steps(), 256L)
+  expect_identical(real_steps(eigen_problem(A, target = smallest_real())), 256L)
+  expect_null(real_steps(magnitude))
+  expect_null(real_steps(maxit = 1L))
+  expect_null(real_steps(certify = FALSE))
+  expect_null(real_steps(method = auto(max_subspace = 28L)))
   expect_null(steps(maxit = 1L))
   expect_null(steps(method = auto(max_subspace = 28L)))
   expect_null(steps(certify = FALSE))
@@ -44,6 +53,83 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
   on.exit(options(old))
   expect_null(trial())
   expect_null(steps())
+  expect_null(real_steps())
+})
+
+test_that("a real-part start uses the projected Taylor series and leaves Arnoldi unfiltered", {
+  set.seed(3471)
+  n <- 523L
+  A <- Matrix::rsparsematrix(n, n, 6 / n) / sqrt(6)
+  D <- qr.Q(qr(matrix(rnorm(n * 5L), n)))
+  project <- function(x) x - D %*% crossprod(D, x)
+  start <- rnorm(n)
+  probe <- function(code, spec = NULL, scale = 1) {
+    At <- Matrix::t(scale * A)
+    kernel <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, FALSE)
+    if (!is.null(spec)) kernel[[8L]] <- spec
+    .Call(eigencore:::eigencore_arnoldi_ks_deflated,
+          kernel, start, 6L, 40L, code, 1e-8, 1L, D)
+  }
+  for (code in 0:1) {
+    # Sum the series directly, with a projection after every product.
+    z <- project(start)
+    z <- z / sqrt(sum(z^2))
+    term <- sum_terms <- z
+    for (j in 1:16) {
+      term <- (1 - 2 * code) * (12 / j) * project(as.matrix(A %*% term))
+      sum_terms <- sum_terms + term
+    }
+    growth <- sqrt(sum(sum_terms^2)) / sum(12^(0:16) / factorial(0:16))
+    for (s in 2^c(-170, 0, 170)) {
+      cycle <- probe(code, c(s, 16), s)
+      expect_true(cycle$start_used)
+      expect_identical(cycle$start_columns, 16L)
+      expect_equal(cycle$start_growth, growth, tolerance = 1e-10)
+      X <- cycle$V[, seq_len(cycle$iterations), drop = FALSE]
+      expect_lt(max(abs(crossprod(D, X))), 1e-11)
+      expect_lt(max(abs(project(as.matrix(A %*% X)) - cycle$V %*% (cycle$H / s))), 1e-10)
+    }
+    plain <- probe(code)
+    for (edge in c(1e-5, 1e5)) {
+      retry <- probe(code, c(edge, 256))
+      expect_false(retry$start_used)
+      expect_equal(retry$matvecs, plain$matvecs + retry$start_columns)
+      expect_equal(retry$V, plain$V, tolerance = 1e-12)
+    }
+    for (bad in list(c(1, 20), c(1, 272), c(1e-110, 16), c(1e110, 16))) {
+      expect_error(probe(code, bad), "power start")
+    }
+  }
+})
+
+test_that("losing a real-part intruder on retry cannot clear the original set", {
+  n <- 512L
+  A <- Matrix::sparseMatrix(i = c(1:5, 6L), j = c(1:5, 7L),
+                            x = c(4:1, 1.5, .03), dims = c(n, n))
+  X <- diag(n)[, 1:5]
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      first <- !is.null(controls$start_steps)
+      list(theta = if (first) 1.5 else 0, residuals = if (first) err else 0,
+           basis = X[, 5L, drop = FALSE], converged = TRUE, exhausted = FALSE,
+           power_start = if (first) list(steps = 256L, used = TRUE, columns = 256L),
+           matvecs = if (first) 296L else 40L, restarts = 0L, subspace = 40L)
+    },
+    .package = "eigencore"
+  )
+  for (err in c(1e-5, 0)) {
+    # A loose suspect prompts a tight search. A resolved one first
+    # prompts a merge whose certification deliberately fails here.
+    check <- eigencore:::nonsym_completeness_check(
+      as_operator(A), 4:1, X[, 1:4], largest_real(), 1e-8,
+      certify_fn = function(...) list(passed = FALSE),
+      screen_width = 40L, start_steps = 256L
+    )
+    expect_identical(check$status, "inconclusive")
+    expect_match(check$record$reason, "lost .*intruder")
+    expect_equal(check$record$merge_certifications, as.integer(err == 0))
+    expect_gte(check$record$operator_columns, 4L + 296L + 40L)
+  }
 })
 
 test_that("the retained trial space preserves residuals on the unscaled operator", {
@@ -174,7 +260,13 @@ test_that("a successful filtered search certifies the original matrix", {
     expect_true(trial$accepted)
     expect_identical(fit$certificate$target_completeness, "probed")
     expect_true(fit$certificate$passed)
-    expect_gt(trial$probe_columns, 0L)
+    initial <- fit$certificate$completeness$taylor_start
+    expect_identical(initial$steps, 256L)
+    expect_identical(initial$degree, 16L)
+    expect_equal(initial$argument, 12)
+    expect_gt(initial$columns, 0L)
+    expect_gt(trial$probe_columns, initial$columns)
+    expect_equal(work(fit)$operator_columns, fit$matvecs)
     expect_equal(fit$matvecs, trial$attempt$matvecs + trial$probe_columns)
     expect_equal(sign * Re(fit$values), rep(c(2, 1.98), each = 2), tolerance = 1e-8)
     X <- fit$vectors

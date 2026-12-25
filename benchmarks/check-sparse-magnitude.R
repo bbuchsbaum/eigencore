@@ -9,11 +9,6 @@ stopifnot(length(args) == 3L, !file.exists(args[1L]),
 out <- args[1L]
 study <- match.arg(args[2L], c("replay", "confirm", "validate"))
 route <- match.arg(args[3L], c("screen", "ordinary"))
-ns <- asNamespace("eigencore")
-check <- ns$nonsym_completeness_check
-powered <- "start_steps" %in% names(formals(check))
-cat(find.package("eigencore"), sessionInfo()$BLAS, study, route, "power support", powered, "\n")
-tol <- 1e-8
 
 # Reproduce the first 252 omissions and the extra cases found during
 # development. Keep them separate from different dimensions, ranks and seeds.
@@ -48,7 +43,6 @@ if (study == "replay") {
   cases <- design(c(regular, sectors), c(4L, 5L, 7L, 8L, 11L),
                   c(592L, 1004L, 1492L, 1964L), c(1, 3.5), 5102423L, 1L)
 }
-stopifnot(!anyDuplicated(cases$seed))
 
 spectrum <- function(style, m, h) {
   if (style %in% regular) {
@@ -93,104 +87,6 @@ spectrum <- function(style, m, h) {
   }
   c(seq(1.02, 1.006, length.out = h - 1), 1, edge, bulk) * exp(1i * f)
 }
-blocks <- function(z) {
-  j <- 2L * seq_along(z)
-  sparseMatrix(i = c(j - 1L, j, j - 1L, j), j = c(j - 1L, j - 1L, j, j),
-               x = c(Re(z), Im(z), -Im(z), Re(z)))
-}
 
-exercise <- function(d) {
-  set.seed(d$seed, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
-  n <- d$n
-  k <- d$k
-  h <- (k + 1L) %/% 2L
-  z <- spectrum(d$style, n / 2L, h)
-  perm <- sample.int(n)
-  U <- blocks(exp(1i * runif(n / 2, .15, 1.4)))[, perm]
-  D <- Diagonal(x = exp(runif(n, -log(d$cond) / 2, log(d$cond) / 2)))
-  L <- D %*% U
-  A <- L %*% blocks(z) %*% t(U) %*% Diagonal(x = 1 / diag(D))
-  s <- 2^d$power
-  op <- as_operator(A * s)
-  certificate_op <- ns$arnoldi_certificate_operator(op)
-  certify <- function(values, vectors) {
-    ns$certify_general_eigen_operator(certificate_op, values, vectors, tol = tol)
-  }
-  # Use the known similarity for vectors, and rank the full original
-  # spectrum independently. For odd k either sign of the last pair works.
-  pair <- function(index) {
-    j <- 2L * index
-    V <- as.matrix(L[, j - 1L]) - 1i * as.matrix(L[, j])
-    V <- sweep(V, 2, sqrt(colSums(Mod(V)^2)), "/")
-    ix <- seq_len(k)
-    list(values = c(z[index], Conj(z[index]))[ix] * s,
-         vectors = cbind(V, Conj(V))[, ix, drop = FALSE])
-  }
-  wanted <- order(Mod(z), decreasing = TRUE)[seq_len(h)]
-  stopifnot(max(wanted) == h + 1L, !h %in% wanted)
-  correct <- pair(wanted)
-  wrong <- pair(seq_len(h))
-  value_error <- function(v) {
-    if (length(v) != k || any(!is.finite(v))) return(Inf)
-    v <- v / s
-    distance <- numeric(k)
-    for (i in seq_len(k)) {
-      root <- correct$values[i] / s
-      diff <- Mod(v - root)
-      if (k %% 2L && i == h) diff <- pmin(diff, Mod(v - Conj(root)))
-      j <- which.min(diff)
-      distance[i] <- diff[j]
-      v <- v[-j]
-    }
-    max(distance) / max(Mod(z))
-  }
-  residual <- function(v, X) {
-    AX <- as.matrix(A %*% Re(X)) + 1i * as.matrix(A %*% Im(X))
-    max(sqrt(colSums(Mod(AX - sweep(X, 2L, v / s, "*"))^2)) /
-          (sqrt(colSums(Mod(X)^2)) * (norm(A, "I") + Mod(v / s))))
-  }
-  stopifnot(value_error(wrong$values) > tol, value_error(correct$values) < tol,
-            residual(wrong$values, wrong$vectors) < 1e-12,
-            residual(correct$values, correct$vectors) < 1e-12)
-  one <- function(task) {
-    supplied <- if (task == "valid") correct else wrong
-    verify <- if (task == "repair") certify else function(...) list(passed = FALSE)
-    params <- c(list(op = op), supplied, list(target = largest_magnitude(), tol = tol,
-                                             certify_fn = verify))
-    if (route == "screen") {
-      params$screen_width <- 36L
-      if (powered) params$start_steps <- if (n <= 1024L) 144L else 384L
-    }
-    state <- .Random.seed
-    result <- do.call(check, params)
-    stopifnot(identical(.Random.seed, state))
-    r <- result$record
-    starts <- r$power_starts
-    charged <- sum(vapply(starts, function(a) a$columns, integer(1)))
-    used <- sum(vapply(starts, function(a) if (a$used) a$columns else 0L, integer(1)))
-    stopifnot(charged >= used, charged <= r$operator_columns, charged <= r$operator_block_calls)
-    if (powered && route == "screen") stopifnot(charged > 0L)
-    err <- value_error(result$values)
-    res <- residual(result$values, result$vectors)
-    passed <- result$status %in% c("probed", "repaired")
-    if (result$status == "repaired") stopifnot(task == "repair", result$certificate$passed)
-    data.frame(d, study, route, task, powered, status = result$status,
-               passed, err, res, miss = passed && (err > tol || res > tol),
-               charged, used, columns = r$operator_columns, restarts = r$restarts,
-               reason = if (is.null(r$reason)) "" else r$reason)
-  }
-  do.call(rbind, lapply(c("omit", "repair", "valid"), one))
-}
-
-for (i in seq_len(nrow(cases))) {
-  rows <- exercise(cases[i, ])
-  write.table(rows, out, row.names = FALSE, sep = ",", col.names = i == 1L, append = i > 1L)
-  if (i %% 32L == 0L) cat(i, "of", nrow(cases), "\n")
-}
-x <- read.csv(out)
-print(with(x, table(task, status)))
-print(subset(x, miss))
-print(subset(x, task == "valid" & status == "failed"))
-stopifnot(nrow(x) == 3L * nrow(cases), !any(x$miss), !any(x$passed[x$task == "omit"]),
-          !any(x$status[x$task == "valid"] == "failed"),
-          any(x$passed[x$task == "valid"]), any(x$passed[x$task == "repair"]))
+source("benchmarks/check-sparse-sets.R", local = TRUE)
+run_set_checks(cases, spectrum, study, route, out)
