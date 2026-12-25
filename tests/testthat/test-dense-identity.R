@@ -25,6 +25,25 @@ test_that("dense statistics preserve the full identity stream and column reducti
   }
 })
 
+test_that("digest alignment cannot move a full group into the scalar norm tail", {
+  # Rounding 0.4^2 before adding 0.1^2 can change the final norm by
+  # one bit. Compare to the standalone reduction in the same process
+  # without assuming either rounding choice.
+  for (n in c(16:18, 128:130)) {
+    A <- matrix(0, n, n)
+    last <- n - n %% 8L
+    A[last - 15L, ] <- 0.1
+    A[last - 7L, ] <- 0.4
+    norms <- eigencore:::col_norms(A)
+    for (prefix in 0:3) {
+      payload <- list(numeric(prefix), A)
+      scan <- scan_dense_identity(payload, A)
+      expect_identical(scan[[2L]], norms)
+      expect_identical(scan[[1L]], eigencore:::stable_raw_hash(payload))
+    }
+  }
+})
+
 test_that("overflow and nonfinite columns fall back without losing NA and NaN distinctions", {
   A <- diag(33L)
   hashes <- character()

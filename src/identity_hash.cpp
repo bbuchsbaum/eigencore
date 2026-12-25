@@ -235,13 +235,19 @@ class StreamHash {
     while (i < n) {
       const int end = i + std::min(128, n - i);
       double squares[8] = {}, absolute[8] = {};
-      for (; i <= end - 8 && i <= n - lead - 8; i += 8) {
+      // Use the same groups of eight as real_norm::sum_blocks even
+      // when the digest reads ahead. Moving a full group to the scalar
+      // tail can change the rounding of a multiply-add.
+      for (; i <= end - 8; i += 8) {
         for (int r = 0; r < 8; ++r) {
           const double x = col[i + r];
           const double square = x * x;
           squares[r] += square;
           absolute[r] += std::abs(x);
         }
+        // The last group may leave fewer than eight words to hash.
+        // Those words go through word() below, starting at next.
+        if (i > n - lead - 8) continue;
         std::uint64_t words[8];
         std::memcpy(words, col + i + lead, sizeof(words));
         for (auto& w : words) w = (w << 1) == 0 ? 0 : w;
@@ -256,8 +262,8 @@ class StreamHash {
       for (int r = 0; i < end; ++i, ++r) {
         const double x = col[i];
         const double square = x * x;
-        squares[r % 8] += square;
-        absolute[r % 8] += std::abs(x);
+        squares[r] += square;
+        absolute[r] += std::abs(x);
       }
       real_norm::add_block(squares, ss, ds);
       real_norm::add_block(absolute, total, dt);
