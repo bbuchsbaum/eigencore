@@ -871,6 +871,23 @@ new_state_transition <- function(
   ), class = "eigencore_state_transition")
 }
 
+# The two no-restart records contain only ordinary R values. A change
+# to a result or to its reuse policy copies the corresponding list.
+initial_transition <- local({
+  cold <- new_state_transition()
+  supplied <- new_state_transition(
+    relation = "initial_subspace",
+    reason = new_state_reason(
+      "initial_subspace", "plan contains an initial_subspace basis hint"
+    )
+  )
+  function(plan, reuse = "auto") {
+    value <- if (is.null(plan$execution$initial_subspace)) cold else supplied
+    if (!identical(reuse, "auto")) value$reuse <- reuse
+    value
+  }
+})
+
 #' @keywords internal
 runtime_actual_method <- function(plan, method_label, iter) {
   planned <- plan$planned_method %||% plan$method %||% method_label
@@ -916,20 +933,7 @@ result_workflow_fields <- function(plan, actual_method, iter, result = NULL) {
     fallback_reason = fallback_reason,
     work = typed_work_record(iter, result, plan),
     memory = new_memory_record(list(metadata = list(plan = planned_method))),
-    state_transition = new_state_transition(
-      relation = if (is.null(plan$execution$initial_subspace)) {
-        "cold_start"
-      } else {
-        "initial_subspace"
-      },
-      reason = if (is.null(plan$execution$initial_subspace)) {
-        new_state_reason("cold_start", "no restart state supplied")
-      } else {
-        new_state_reason(
-          "initial_subspace", "plan contains an initial_subspace basis hint"
-        )
-      }
-    ),
+    state_transition = initial_transition(plan),
     restart_state = NULL
   )
 }

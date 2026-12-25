@@ -83,6 +83,27 @@ test_that("typed work schema is stable and preserves legacy matvecs", {
   )))
 })
 
+test_that("default records stay independent across work contexts and solves", {
+  fit <- eig_partial(diag(c(5, 3, 1)), 2L)
+  first <- eigencore:::new_work_context(fit$plan)
+  second <- eigencore:::new_work_context(fit$plan)
+  first$counters$certification_operator_columns <- 17L
+  expect_identical(second$counters$certification_operator_columns, 0L)
+  expect_identical(eigencore:::new_work_context(fit$plan)$counters, second$counters)
+  finish <- function(context) {
+    eigencore:::finalize_work_record(fit, context, 0, 1, 1)
+  }
+  expect_identical(finish(first)$certification_operator_columns, 17L)
+  expect_identical(finish(second)$certification_operator_columns,
+                   fit$work$certification_operator_columns)
+
+  fit$state_transition$reason$message <- "changed by the caller"
+  again <- solve(fit$plan, reuse = "basis_only")
+  expect_identical(again$state_transition$reuse, "basis_only")
+  expect_identical(again$state_transition$reason$message, "no restart state supplied")
+  expect_identical(solve(fit$plan)$state_transition, eigencore:::new_state_transition())
+})
+
 test_that("Lanczos callback work separates solve and certification exactly", {
   set.seed(11)
   counted <- counted_operator(diag(seq(60, 1)), operator_id = "work-lanczos")

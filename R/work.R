@@ -33,16 +33,17 @@ work_record_fields <- function() {
   )
 }
 
+.empty_work_counters <- stats::setNames(
+  as.list(integer(length(work_counter_fields()))), work_counter_fields()
+)
+
 #' @keywords internal
 new_work_context <- function(plan) {
   context <- new.env(parent = emptyenv())
   context$phase <- "solve"
   context$operator_depth <- 0L
   context$phase_seconds <- c(solve = 0, certification = 0)
-  context$counters <- stats::setNames(
-    as.list(integer(length(work_counter_fields()))),
-    work_counter_fields()
-  )
+  context$counters <- .empty_work_counters
   context$identity_A <- plan$operator_identity$A %||% NULL
   context$identity_B <- plan$operator_identity$B %||% NULL
   context$operator_observations_authoritative <-
@@ -436,7 +437,12 @@ finalize_work_record <- function(result, context, setup_seconds,
   }
   values <- unclass(current)
   counters <- context$counters
-  for (kind in c("operator", "adjoint")) {
+  # Most native solves already have typed counts and no observations
+  # to merge. Callback counts are authoritative even when all are zero.
+  observed <- isTRUE(context$operator_observations_authoritative) ||
+    !identical(counters, .empty_work_counters)
+  kinds <- if (observed) c("operator", "adjoint")
+  for (kind in kinds) {
     block_field <- paste0(kind, "_block_calls")
     column_field <- paste0(kind, "_columns")
     cert_block_field <- paste0("certification_", block_field)

@@ -946,26 +946,10 @@ restart_prepared_provenance <- function(state, fitted, method_state_used) {
 #' @keywords internal
 prepare_restart_state_for_plan <- function(state, plan, reuse) {
   if (is.null(state)) {
-    relation <- if (is.null(plan$execution$initial_subspace)) {
-      "cold_start"
-    } else {
-      "initial_subspace"
-    }
     return(list(
       state_supplied = FALSE,
       prepared_start = NULL,
-      transition = new_state_transition(
-        relation = relation,
-        reason = new_state_reason(
-          relation,
-          if (identical(relation, "cold_start")) {
-            "no restart state supplied"
-          } else {
-            "plan contains an initial_subspace basis hint"
-          }
-        ),
-        reuse = reuse
-      )
+      transition = initial_transition(plan, reuse)
     ))
   }
   if (!is.null(plan$execution$initial_subspace)) {

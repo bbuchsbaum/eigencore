@@ -474,18 +474,18 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL, triangular = NU
   k <- plan$requested
   vectors_requested <- isTRUE(plan$execution$vectors)
   mode <- target_completeness_mode(plan$method_descriptor)
-  need_vectors <- !identical(mode, "none") &&
-    isTRUE(plan$execution$certify) &&
-    identical(target_completeness_route_class(plan, a), "krylov") &&
-    (target_completeness_eligible(a, k) ||
-       (mode %in% c("auto", "inertia") && inertia_completeness_eligible(a, k)))
-  need_vectors <- need_vectors ||
+  need_vectors <- vectors_requested ||
+    (!identical(mode, "none") &&
+       isTRUE(plan$execution$certify) &&
+       identical(target_completeness_route_class(plan, a), "krylov") &&
+       (target_completeness_eligible(a, k) ||
+          (mode %in% c("auto", "inertia") && inertia_completeness_eligible(a, k)))) ||
     hermitian_completeness_wants_vectors(plan, a, k, mode)
   # Only Hermitian solves use a CPU-based budget for an inertia check.
   started <- if (!identical(a$A$structure$kind, "general")) completeness_clock()
   result <- execute_eigen_plan_dispatch(
     plan, restart_preparation = restart_preparation,
-    vectors = vectors_requested || need_vectors, triangular = triangular
+    vectors = need_vectors, triangular = triangular
   )
   solve_seconds <- if (is.null(started)) NA_real_ else completeness_seconds_since(started)
   seed <- result$transform$inertia_seed %||% NULL
