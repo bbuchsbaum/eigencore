@@ -407,7 +407,12 @@ inertia_context <- function(A, B = NULL) {
   ctx$kind <- kind
   ctx$generalized <- !is.null(b)
   ctx$complex <- FALSE
-  ctx$normA <- inertia_norm1(a)
+  ctx$normA <- if (identical(a$kind, "dense") && isFALSE(a$complex) &&
+                   inherits(A, "eigencore_operator") && identical(A$metadata$source, a$matrix)) {
+    operator_memoised_value(A, "dense_one_norm", inertia_norm1(a))
+  } else {
+    inertia_norm1(a)
+  }
   ctx$normB <- if (is.null(b)) 1 else inertia_norm1(b)
   ctx$factor <- NULL
   ctx$factorizations <- 0L

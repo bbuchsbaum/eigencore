@@ -304,7 +304,7 @@ builtin_identity_from_digest <- function(digest, dim, dtype, structure_kind) {
 }
 
 #' @keywords internal
-builtin_identity_from_parts <- function(dim, dtype, structure, metadata) {
+builtin_identity_from_parts <- function(dim, dtype, structure, metadata, cache = NULL) {
   proto <- list(
     dim = as.integer(dim),
     apply = NULL,
@@ -313,7 +313,25 @@ builtin_identity_from_parts <- function(dim, dtype, structure, metadata) {
     structure = structure,
     metadata = metadata
   )
-  digest <- stable_raw_hash(builtin_operator_identity_payload(proto))
+  payload <- builtin_operator_identity_payload(proto)
+  src <- payload$source
+  if (isTRUE(cache$dense_exact_symmetric) && !is.object(src) &&
+      is.matrix(src) && is.double(src) && nrow(src) >= 512L && nrow(src) == ncol(src)) {
+    # Hash the same payload and accumulate the column norms at the same
+    # time. Save only three scalars in the session memo, never in a plan.
+    scan <- .Call(eigencore_dense_identity, payload, src)
+    digest <- scan[[1L]]
+    if (!is.null(scan[[2L]])) {
+      proto$cache <- cache
+      proto$apply <- cache$wrapped_apply
+      operator_memoised_value(proto, "two_norm_structural_bound",
+                              cert_norm_bound(max(scan[[2L]]), source = "column_norms"))
+      operator_memoised_value(proto, "frobenius_norm_exact", residual_norm(scan[[2L]]))
+      operator_memoised_value(proto, "dense_one_norm", scan[[3L]])
+    }
+  } else {
+    digest <- stable_raw_hash(payload)
+  }
   builtin_identity_from_digest(digest, dim, dtype, structure$kind)
 }
 
@@ -329,7 +347,7 @@ operator_identity_cache_resolve <- function(cache) {
   resolved <- cache$resolved_identity
   if (is.null(resolved)) {
     resolved <- builtin_identity_from_parts(
-      cache$dim, cache$dtype, cache$structure, cache$metadata
+      cache$dim, cache$dtype, cache$structure, cache$metadata, cache
     )
     cache$resolved_identity <- resolved
   }
