@@ -1,3 +1,17 @@
+test_that("probe policy observes live prefix overrides including empty values", {
+  old <- options(eigencore.completeness_max_rounds = NULL,
+                 eigencore.nonsym_probe_future = NULL, eigencore.nonsym_probe = 1L)
+  on.exit(options(old))
+  overridden <- eigencore:::nonsym_probe_overridden
+  expect_false(overridden())
+  options(eigencore.nonsym_probe_future = integer())
+  expect_true(overridden())
+  options(eigencore.nonsym_probe_future = NULL)
+  expect_false(overridden())
+  options(eigencore.completeness_max_rounds = 0L)
+  expect_true(overridden())
+})
+
 # Each dense four-by-four diagonal block has the two supplied roots and
 # their conjugates. A real orthogonal change of basis hides the 2x2 blocks.
 filter_blocks <- function(z) {

@@ -11,8 +11,7 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
       n < 512L || n > 4096L || k < 3L || k > 12L || !inherits(A, "dgCMatrix") ||
       !kind %in% c("largest_magnitude", "largest_real", "smallest_real") ||
       length(A@x) < 3 * n || length(A@x) > 12 * n) return(NULL)
-  if (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
-      !is.null(getOption("eigencore.completeness_max_rounds"))) return(NULL)
+  if (nonsym_probe_overridden()) return(NULL)
   rms <- op$metadata$frobenius_norm / sqrt(n)
   if (length(rms) != 1L || !is.finite(rms) || rms < 1e-100 || rms > 1e100 ||
       !isTRUE(max(op$metadata$column_sum_squares) <= (4 * rms)^2)) return(NULL)

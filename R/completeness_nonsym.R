@@ -62,6 +62,13 @@
 # the largest-magnitude target (nearest sigma in A's spectrum). The sparse
 # general-pencil route probes B^-1 A, the operator its Arnoldi run used.
 
+# Check the current names at both planning and execution. Reading the
+# documented pairlist avoids sorting or copying unrelated option values.
+nonsym_probe_overridden <- function() {
+  !is.null(getOption("eigencore.completeness_max_rounds")) ||
+    any(startsWith(names(base::.Options), "eigencore.nonsym_probe_"))
+}
+
 #' @keywords internal
 nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL, dense = FALSE) {
   # Keep the full search on small complements. A k-vector solution spans
@@ -74,7 +81,8 @@ nonsym_completeness_controls <- function(n = Inf, k = 0L, kind = NULL, dense = F
     !is.null(kind) && kind %in% c("largest_real", "smallest_real", "largest_magnitude")
   width <- if (narrow) 56L else 80L
   as_count <- function(value, default, lo) {
-    value <- suppressWarnings(as.integer(value %||% default))
+    if (is.null(value)) return(default)
+    value <- suppressWarnings(as.integer(value))
     if (length(value) != 1L || is.na(value) || value < lo) default else value
   }
   list(
@@ -593,9 +601,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
   # The rounded search cannot certify a crowded boundary. If the main
   # Schur form already suggests one, start in double precision. Only the
   # independent complement searches below decide which roots are present.
-  if ((!is.null(screen_width) || sparse_magnitude) &&
-      (any(startsWith(names(options()), "eigencore.nonsym_probe_")) ||
-       !is.null(getOption("eigencore.completeness_max_rounds")))) {
+  if ((!is.null(screen_width) || sparse_magnitude) && nonsym_probe_overridden()) {
     screen_width <- NULL
     sparse_magnitude <- FALSE
   }

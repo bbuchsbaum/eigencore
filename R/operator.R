@@ -124,7 +124,7 @@ next_operator_memo_token <- local({
   counter <- 0
   function() {
     counter <<- counter + 1
-    paste0(eigencore_session_id(), ":", format(counter, scientific = FALSE))
+    sprintf("%s:%.0f", eigencore_session_id(), counter)
   }
 })
 
