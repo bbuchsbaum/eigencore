@@ -78,7 +78,8 @@ class ThreeBuildComparison(unittest.TestCase):
         check = audit["check_clock"]
         check("focus31", {}, "historical")
         check("prior33", {"cpu_clock": "getrusage"}, "paired")
-        for panel in ("focus41", "prior42", "main43", "focus48"):
+        for panel in ("focus41", "prior42", "main43", "focus48",
+                      "focus49", "main50", "prior51", "focus56"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -93,7 +94,8 @@ class ThreeBuildComparison(unittest.TestCase):
         used = set(audit["ORIGINAL"]) | set(audit["REPLAY"])
         for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24)),
                              ("FOLLOWUP", (25, 26)), ("EXTREMES", (27, 28)),
-                             ("EDGE", (29, 30)), ("REAL", (31, 32)), ("DENSE_SETUP", (41, 42))):
+                             ("EDGE", (29, 30)), ("REAL", (31, 32)),
+                             ("DENSE_SETUP", (41, 42)), ("INTERIOR", (49, 50))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
@@ -131,6 +133,27 @@ class ThreeBuildComparison(unittest.TestCase):
                 external = prefix == "focus"
                 timed = reps * sum(len(audit["schedule"](name, case, external)) for case in cases)
                 self.assertEqual(timed, 126 if external else 36)
+
+    def test_concentrated_spectra_are_separate_and_keep_target_and_size(self):
+        panels = audit["CONCENTRATED"]
+        self.assertEqual(len(panels), 18)
+        self.assertFalse(set(panels) & set(audit["DECAY"]))
+        cases = ("power066", "power073", "power079", "power085", "power099", "mixed076")
+        for j, n in enumerate((893, 1195, 1537, 1879, 2221, 2581)):
+            for prefix in ("main", "prior", "focus"):
+                name = f"{prefix}{51 + j}"
+                external = prefix == "focus"
+                sample, reps, ids = panels[name]
+                self.assertEqual((sample, ids), (51 + j, cases))
+                timed = reps * sum(len(audit["schedule"](name, case, external)) for case in cases)
+                self.assertEqual(timed, 252 if external else 72)
+                targets = (("LA", "SA", "LM"), ("SA", "LM", "LA"), ("LM", "LA", "SA"))
+                for pos, target in enumerate(targets[j % 3] * 2, 1):
+                    row = dict(n=str(n), k="1", target=target, general="FALSE")
+                    audit["check_spectrum"](name, sample, pos, row, name)
+                    for col, value in (("target", "LR"), ("n", "0"), ("k", "2"), ("general", "TRUE")):
+                        with self.assertRaisesRegex(ValueError, "spectrum"):
+                            audit["check_spectrum"](name, sample, pos, dict(row, **{col: value}), name)
 
     def test_reselect_after_omitting_a_round_without_readmitting_failures(self):
         def rounds(*times):

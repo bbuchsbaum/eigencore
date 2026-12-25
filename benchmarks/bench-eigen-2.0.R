@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:48))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:56))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -140,7 +140,7 @@ if (profile == "focus") {
     })
   }
   # Keep dimensions fixed when drawing fresh matrices for the same task.
-  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42)) {
+  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42, 49:50)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
@@ -169,15 +169,27 @@ if (profile == "focus") {
   }
   # Vary decay on independent orthogonal similarities. Rotate the three
   # requests so that each exponent gets each target at two dimensions.
-  if (sample_id %in% 43:48) {
-    j <- sample_id - 43L
-    n <- c(771L, 1033L, 1525L, 1967L, 2297L, 2653L)[j + 1L]
-    cases <- setNames(lapply(0:2, function(i) {
-      target <- c("LA", "SA", "LM")[(i + j) %% 3L + 1L]
+  if (sample_id %in% c(43:48, 51:56)) {
+    if (sample_id <= 48L) {
+      j <- sample_id - 43L
+      n <- c(771L, 1033L, 1525L, 1967L, 2297L, 2653L)[j + 1L]
+      rates <- c(power085 = .85, power115 = 1.15, power165 = 1.65)
+    } else {
+      # Include a slow decay for which the residual count may fall short,
+      # and a spectrum that alternates signs on both sides of zero.
+      j <- sample_id - 51L
+      n <- c(893L, 1195L, 1537L, 1879L, 2221L, 2581L)[j + 1L]
+      rates <- c(power066 = .66, power073 = .73, power079 = .79,
+                 power085 = .85, power099 = .99, mixed076 = .76)
+    }
+    cases <- setNames(lapply(seq_along(rates), function(i) {
+      target <- c("LA", "SA", "LM")[(i - 1L + j) %% 3L + 1L]
       sign <- if (target == "SA" || (target == "LM" && j %% 2L)) -1 else 1
-      list(family = "power", n = n, k = 1L, which = target, sign = sign,
-           exponent = c(.85, 1.15, 1.65)[i + 1L])
-    }), c("power085", "power115", "power165"))
+      spec <- list(family = "power", n = n, k = 1L, which = target, sign = sign,
+                   exponent = rates[[i]])
+      if (names(rates)[i] == "mixed076") spec$mixed <- TRUE
+      spec
+    }), names(rates))
   }
   # Hold size and expected degree fixed while varying target and rank.
   # Each cell uses a different matrix. Keep this study separate from the
@@ -327,6 +339,7 @@ make_case <- function(id, z) {
     } else if (id == "power") {
       seq_len(n)^(-if (confirm) 1.08 else if (held) 1.15 else 1)
     } else c(top, runif(n - length(top), 0, 0.7))
+    if (isTRUE(z$mixed)) full[seq(2L, n, by = 2L)] <- -full[seq(2L, n, by = 2L)]
     A <- Q %*% (full * t(Q))
     A <- (A + t(A)) / 2
   } else if (id == "sparse_edge") {
@@ -612,7 +625,7 @@ audit <- function(z, result) {
 # On the smallest problems proc.time() can round a successful solve to
 # zero. Use process user + system time in microseconds for every size-study
 # method. Resolve the symbol on the warm-up, outside both timed regions.
-size_study <- sample_id %in% 33:48
+size_study <- sample_id %in% 33:56
 size_cpu <- local({
   clock <- NULL
   function() {
@@ -708,9 +721,9 @@ read_case <- function(id, directory = load_inputs) {
     3718219L + 10000019L * sample_id + 71L * index
   # is.finite() on implicit zeros would materialize a dense logical matrix.
   entries <- if (inherits(z$A, "sparseMatrix")) z$A@x else z$A
-  if (sample_id %in% 43:48) {
+  if (sample_id %in% c(43:48, 51:56)) {
     stopifnot(identical(z$exponent, spec$exponent), identical(z$sign, spec$sign),
-              identical(z$ref, spec$sign))
+              identical(z$mixed, spec$mixed), identical(z$ref, spec$sign))
   }
   stopifnot(!is.na(z$input_md5), identical(z$id, id), z$n > 0L,
             profile == "applications" || z$n == spec$n,
