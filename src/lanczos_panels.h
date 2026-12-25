@@ -13,7 +13,7 @@ namespace lanczos_edge {
 // The packed triangle is only a search operator. The residual, Rayleigh
 // quotient, complement and any factorization always use the original A.
 struct Panels {
-  static constexpr int width = 128, group = 8, rows = 4;
+  static constexpr int width = 128, group = 4;
   bool fused = false, aligned = false;
   float* first = nullptr;
   std::unique_ptr<float[]> data;
@@ -27,13 +27,13 @@ struct Panels {
     // stride (at most 31), or up to 63 floats of initial alignment and
     // 63 zero rows in the last partial panel only (at most 127 columns).
     aligned = krylov::arm_accelerate();
-    const int minimum = aligned && long_search ? 768 : 1024;
+    fused = krylov::products() == krylov::Products::arm_openblas;
+    const int minimum = (aligned || fused) && long_search ? 768 : 1024;
     const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
     if (n < minimum || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
       return false;
     gemv = krylov::single_product();
     if (!gemv) return false;
-    fused = krylov::products() == krylov::Products::arm_openblas;
     const int m = fused ? (n + group - 1) / group * group : n;
     // With full diagonal squares the fused layout holds m/group groups
     // of heights group, 2*group, ..., m. Its size never exceeds count.
@@ -109,21 +109,21 @@ struct Panels {
   }
 
   // A pair of SGEMVs reads an off-diagonal panel twice. On Apple silicon
-  // with OpenBLAS, interleave short rows of eight columns instead. Each
-  // load then feeds both products. Keep the diagonal square in full.
+  // with OpenBLAS, a 4-by-4 square feeds both products from the same
+  // loads. Keep the diagonal square in full.
   void pack_fused(int n, const double* A, double inv) {
     float* dst = data.get();
     for (int j = 0; j < n; j += group) {
       const int b = std::min(group, n - j);
       // The last group can be short. Pad its rows and columns with zeros.
       if (b < group) std::fill_n(dst, (j + group) * group, 0.f);
-      for (int i = 0; i < j; i += rows) {
+      for (int i = 0; i < j; i += group) {
         for (int c = 0; c < b; ++c) {
           const double* col = A + static_cast<size_t>(j + c) * n + i;
-          for (int k = 0; k < rows; ++k)
-            dst[c * rows + k] = static_cast<float>(col[k] * inv);
+          for (int k = 0; k < group; ++k)
+            dst[c * group + k] = static_cast<float>(col[k] * inv);
         }
-        dst += group * rows;
+        dst += group * group;
       }
       for (int c = 0; c < b; ++c) {
         const double* col = A + static_cast<size_t>(j + c) * n + j;
@@ -137,28 +137,24 @@ struct Panels {
   void apply_fused(int n) {
     const float* src = data.get();
     for (int j = 0; j < n; j += group) {
-      float sums[group][rows] = {}, weights[group];
+      float sums[group][group] = {}, weights[group];
       for (int c = 0; c < group; ++c) weights[c] = x[j + c];
-      // All earlier groups have initialized their part of y. Independent
-      // even and odd sums shorten the dependency chain for each row.
-      for (int i = 0; i < j; i += rows) {
-        float u[rows], even[rows], odd[rows] = {};
-        for (int k = 0; k < rows; ++k) {
+      // Each 4-by-4 square updates both directions while in registers.
+      for (int i = 0; i < j; i += group) {
+        float u[group], dst[group];
+        for (int k = 0; k < group; ++k) {
           u[k] = x[i + k];
-          even[k] = y[i + k];
+          dst[k] = y[i + k];
         }
         for (int c = 0; c < group; ++c) {
-          for (int k = 0; k < rows; ++k) {
-            const float a = src[c * rows + k];
+          for (int k = 0; k < group; ++k) {
+            const float a = src[c * group + k];
             sums[c][k] += a * u[k];
-            if (c % 2)
-              odd[k] += a * weights[c];
-            else
-              even[k] += a * weights[c];
+            dst[k] += a * weights[c];
           }
         }
-        for (int k = 0; k < rows; ++k) y[i + k] = even[k] + odd[k];
-        src += rows * group;
+        for (int k = 0; k < group; ++k) y[i + k] = dst[k];
+        src += group * group;
       }
       for (int c = 0; c < group; ++c) {
         float dot = 0;

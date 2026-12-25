@@ -27,6 +27,14 @@ These thresholds only schedule work. Packing still requires the usual
 tolerance, target, BLAS and 24 MiB workspace checks. The Rayleigh quotient,
 residual and any auxiliary eigenvalue intervals use the original doubles.
 
+On Apple silicon the packed search normally starts at 1,024 rows.
+Accelerate and OpenBLAS can pack from 768 rows if the first two
+double products suggest a longer search. On OpenBLAS each 4-by-4
+square above the diagonal contributes to both halves of the product.
+The diagonal squares are stored in full and the last square is padded
+with zeros. Accelerate uses pairs of matrix-vector products on aligned
+128-column panels.
+
 ## Two close roots
 
 A rounded recurrence can produce nearly duplicate Ritz values. For a single

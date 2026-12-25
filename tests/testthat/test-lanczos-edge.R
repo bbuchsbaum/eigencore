@@ -288,7 +288,7 @@ test_that("packed edge products respect scale, panel tails and the memory budget
 test_that("four Lanczos steps include partial columns and padded dot products", {
   # Give the last coordinate substantial weight. Stop before refinement
   # so a later solve cannot hide a missing row or a stale partial product.
-  for (n in c(767:769, 1024:1031, 1087:1089, 1151:1153)) {
+  for (n in c(767:771, 1021:1031, 1087:1089, 1151:1153)) {
     j <- seq_len(n)
     u <- c(.8, sin(j[2:(n - 1L)]) / sqrt(n), -.9)
     d <- seq(-1, 1, length.out = n)
@@ -311,8 +311,12 @@ test_that("four Lanczos steps include partial columns and padded dot products", 
     edge <- attr(trial, "edge_trial")
     expect_equal(edge$steps, 4L)
     if (n < 768L) expect_equal(trial$operator_allocations, 0)
-    if (n < 1024L && edge$single_steps > 0L) {
-      expect_equal(trial$operator_bytes_allocated, 4 * floor(n * (n + 192) / 2))
+    if (edge$single_steps > 0L) {
+      # The aligned panels reserve space for padding. The fused
+      # product stores one square per block of the padded triangle.
+      aligned <- 4 * floor(n * (n + 192) / 2)
+      squares <- 4 * 4^2 * sum(seq_len(ceiling(n / 4)))
+      expect_true(trial$operator_bytes_allocated %in% c(aligned, squares))
     }
     expect_equal(edge$single_steps, if (trial$operator_allocations > 0) 2L else 0L)
     expect_lte(trial$operator_bytes_allocated, 24 * 2^20)
