@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <type_traits>
 #include <vector>
 #include "eigencore_common.h"
 #include <R.h>
@@ -1415,7 +1416,8 @@ static int arnoldi_subspace_limit(SEXP maxit_) {
 namespace arnoldi_rows {
 constexpr int width = 16;
 template <class T>
-inline void pack(int n, const double* A, double inv, T* out, int ld, bool strips) {
+inline void pack(int n, const double* __restrict__ A, double inv,
+                 T* __restrict__ out, int ld, bool strips) {
   if (strips) {
     for (int j = 0; j < n; j += width) {
       const int b = std::min(width, n - j);
@@ -1427,14 +1429,72 @@ inline void pack(int n, const double* A, double inv, T* out, int ld, bool strips
     }
     return;
   }
-  // Transpose for GEMV and the ordinary dot product kernels.
-  for (int i = 0; i < n; i += 32) {
-    const int end = std::min(i + 32, n);
-    for (int j = 0; j < n; ++j) {
-      for (int r = i; r < end; ++r) out[j + r * ld] = static_cast<T>(A[r + j * n] * inv);
+  // Read adjacent pairs and write eight consecutive entries per row.
+  // Bound the number of open output rows, including the last short tile.
+  for (int i = 0; i < n; i += 256) {
+    const int end = std::min(i + 256, n);
+    int j = 0;
+    for (; j <= n - 8; j += 8) {
+      int r = i;
+      for (; r <= end - 2; r += 2) {
+        double tmp[2][8];
+        for (int b = 0; b < 8; ++b) {
+          for (int c = 0; c < 2; ++c) tmp[c][b] = A[(j + b) * n + r + c] * inv;
+        }
+        for (int c = 0; c < 2; ++c) {
+          for (int b = 0; b < 8; ++b) out[(r + c) * ld + j + b] = static_cast<T>(tmp[c][b]);
+        }
+      }
+      if (r < end) {
+        for (int b = 0; b < 8; ++b) out[r * ld + j + b] = static_cast<T>(A[(j + b) * n + r] * inv);
+      }
+    }
+    for (; j < n; ++j) {
+      for (int r = i; r < end; ++r) out[r * ld + j] = static_cast<T>(A[j * n + r] * inv);
     }
   }
 }
+
+// The screen always converts both vectors. A double product needs a
+// separate input only if the dot products themselves have zero tails.
+template <class T>
+struct Rows {
+  T* data = nullptr;
+  int ld, inner;
+  size_t count;
+
+  Rows(int n, const double* A, double inv, bool strips) {
+    constexpr bool screen = std::is_same<T, float>::value;
+    constexpr int line = 256 / sizeof(T);
+    ld = screen && !strips ? krylov::packed_stride(n) : n;
+    inner = n;
+    size_t slack = 0;
+    count = static_cast<size_t>(ld) * n + (screen ? 2 * n : 0);
+    // Align the start and length of every Accelerate dot product. Avoid
+    // power-of-two strides and keep larger copies in their original layout.
+    if (!krylov::use_local_vectors(n) && arnoldi_panel::available()) {
+      const int length = (n + line - 1) & ~(line - 1);
+      const int stride = length + (length % 256 == 0 ? line : 0);
+      const size_t padded = static_cast<size_t>(stride) * n + line - 1 +
+                            (screen || length > n ? length : 0) + (screen ? n : 0);
+      if (padded * sizeof(T) <= 12 * 1024 * 1024) {
+        ld = stride;
+        inner = length;
+        count = padded;
+        slack = line - 1;
+      }
+    }
+    void* buffer = R_alloc(count, sizeof(T));
+    size_t bytes = count * sizeof(T);
+    if (slack && !std::align(256, (count - slack) * sizeof(T), buffer, bytes)) return;
+    data = static_cast<T*>(buffer);
+    pack(n, A, inv, data, ld, strips);
+    if (inner > n) {
+      // Include the input tail. The leading n entries are set at each apply.
+      for (int j = 0; j <= n; ++j) std::fill(data + j * ld + n, data + j * ld + inner, T(0));
+    }
+  }
+};
 
 template <class T>
 inline void apply(int n, const T* __restrict__ p, const T* __restrict__ x,
@@ -1476,6 +1536,8 @@ struct ArnoldiDense {
   int before_copy = 40;
   bool transposed = false;
   const double* strips = nullptr;
+  int inner = n;
+  double* padded = nullptr;
 };
 
 static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
@@ -1489,39 +1551,21 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
   constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
   if (!A->strips && !A->transposed && n >= 384 && entries <= max_entries &&
       A->before_copy-- == 0) {
-    size_t count = static_cast<size_t>(entries);
-#if defined(__APPLE__) && defined(__aarch64__)
-    // Keep successive dot products on 256-byte boundaries for the
-    // Accelerate transpose kernel. Near the cache limit a larger copy
-    // can cost more than the alignment saves. The local projection
-    // kernel always needs an unpadded array.
-    if (n % 32 && !krylov::use_local_vectors(n)) {
-      int ld = (n + 31) & ~31;
-      if (ld % 256 == 0) ld += 32;
-      const size_t padded = static_cast<size_t>(ld) * n + 31;
-      if (padded * sizeof(double) <= 12 * 1024 * 1024) {
-        A->ld = ld;
-        count = padded;
-      }
-    }
-#endif
-    void* buffer = R_alloc(count, sizeof(double));
-    if (A->ld != n) {
-      size_t size = count * sizeof(double);
-      if (!std::align(256, sizeof(double) * A->ld * n, buffer, size)) return -1;
-    }
-    double* rows = static_cast<double*>(buffer);
     const bool strips = krylov::products() == krylov::Products::arm_openblas;
-    arnoldi_rows::pack(n, A->values, 1., rows, A->ld, strips);
+    const arnoldi_rows::Rows<double> rows(n, A->values, 1., strips);
+    if (!rows.data) return -1;
     if (strips) {
-      A->strips = rows;
+      A->strips = rows.data;
     } else {
-      A->values = rows;
+      A->values = rows.data;
+      A->ld = rows.ld;
+      A->inner = rows.inner;
+      if (rows.inner > n) A->padded = rows.data + rows.ld * n;
       A->transposed = true;
     }
     if (workspace) {
       ++workspace->allocation_count;
-      workspace->bytes_allocated += count * sizeof(double);
+      workspace->bytes_allocated += rows.count * sizeof(double);
     }
   }
   if (A->strips && op == EIGENCORE_TRANSPOSE_NONE && alpha == 1.0 && beta == 0.0) {
@@ -1539,7 +1583,13 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
     return 0;
   }
   const int inc = 1;
-  F77_CALL(dgemv)(&trans, &n, &n, &alpha, A->values, &A->ld, x, &inc, &beta, y, &inc FCONE);
+  int m = n;
+  if (A->padded && trans == 'T') {
+    std::copy_n(x, n, A->padded);
+    x = A->padded;
+    m = A->inner;
+  }
+  F77_CALL(dgemv)(&trans, &m, &n, &alpha, A->values, &A->ld, x, &inc, &beta, y, &inc FCONE);
   return 0;
 }
 
@@ -1708,7 +1758,7 @@ extern "C" SEXP eigencore_arnoldi_ks_r_operator(SEXP dim_, SEXP apply_,
 // span survives: R rebuilds the entire projection and measures residuals
 // against the original deflated operator before considering a verdict.
 struct ArnoldiScreen {
-  int n, ld;
+  int n, ld, inner;
   float* rows;
   double scale;
   krylov::Sgemv gemv;
@@ -1724,7 +1774,7 @@ static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
   if (cols != 1 || op == EIGENCORE_TRANSPOSE_ADJOINT || ldx < n || ldy < n ||
       alpha != 1 || beta != 0) return -1;
   float* u = A->rows + A->ld * n;
-  float* v = u + n;
+  float* v = u + A->inner;
   for (int i = 0; i < n; ++i) u[i] = static_cast<float>(x[i]);
   if (A->strips) {
     arnoldi_rows::apply(n, A->rows, u, v);
@@ -1732,7 +1782,7 @@ static int arnoldi_screen_apply(void* impl, EigencoreTranspose op,
     const int inc = 1;
     const float one = 1.f, zero = 0.f;
     const char trans = 'T';
-    A->gemv(&trans, &n, &n, &one, A->rows, &A->ld, u, &inc, &zero, v, &inc FCONE);
+    A->gemv(&trans, &A->inner, &n, &one, A->rows, &A->ld, u, &inc, &zero, v, &inc FCONE);
   }
   for (int i = 0; i < n; ++i) y[i] = A->scale * static_cast<double>(v[i]);
   return 0;
@@ -1784,12 +1834,10 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
           !real_norm::finite_scale(REAL(A_), XLENGTH(A_), peak) ||
           peak < 1e-90 || peak > 1e90) return R_NilValue;
       const bool strips = krylov::products() == krylov::Products::arm_openblas;
-      const int ld = strips ? n : krylov::packed_stride(n);
-      const double scale = std::scalbn(1., std::ilogb(peak)), inv = 1 / scale;
-      const double* src = REAL(A_);
-      float* rows = reinterpret_cast<float*>(R_alloc((ld + 2) * n, sizeof(float)));
-      arnoldi_rows::pack(n, src, inv, rows, ld, strips);
-      ArnoldiScreen impl = {n, ld, rows, scale, gemv, strips};
+      const double scale = std::scalbn(1., std::ilogb(peak));
+      const arnoldi_rows::Rows<float> rows(n, REAL(A_), 1. / scale, strips);
+      if (!rows.data) return R_NilValue;
+      ArnoldiScreen impl = {n, rows.ld, rows.inner, rows.data, scale, gemv, strips};
       return native_krylov_schur_impl(
         &impl, arnoldi_screen_apply, n, REAL(start_), asInteger(k_),
         asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),

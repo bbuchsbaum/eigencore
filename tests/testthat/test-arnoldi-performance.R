@@ -287,10 +287,12 @@ test_that("grouped complement columns and rejected work preserve ordinary Arnold
   }
 })
 
-test_that("dense Arnoldi and its rounded screen cover every short row strip", {
+test_that("Arnoldi products cover short strips, zero tails and unpadded fallbacks", {
   skip_on_cran()
   set.seed(10311)
-  for (n in 512:527) {
+  # Cross the 64-float and 256-row boundaries, then exceed the
+  # aligned-copy limit in each precision.
+  for (n in c(512:527, 575:577, 767:769, 1249L, 1729L)) {
     # A nonsymmetric rank-one update with extra weight on the final row.
     # Evaluate its action independently of the packed matrix.
     d <- seq(-1, 1, length.out = n)
@@ -308,6 +310,14 @@ test_that("dense Arnoldi and its rounded screen cover every short row strip", {
       cycle <- .Call(eigencore:::eigencore_arnoldi_ks_deflated,
                      list(kernel, scale * A), start, 4L, 47L, 2L, 1e-8, 1L, D)
       if (kernel == "dense_screen" && is.null(cycle)) next
+      if (kernel == "dense") {
+        if (n == 767L) {
+          # The dot product covers 768 doubles, the stride skips 32 more.
+          expect_true(cycle$native_workspace_bytes %in% (8 * c(n * n, 800 * n + 768 + 31)))
+        }
+        if (n == 1249L) expect_equal(cycle$native_workspace_bytes, 8 * n * n)
+        if (n == 1729L) expect_equal(cycle$native_workspace_bytes, 0)
+      }
       V <- cycle$V
       X <- V[, seq_len(cycle$iterations), drop = FALSE]
       AX <- d * X + u %*% crossprod(w, X)
@@ -351,8 +361,8 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
         expect_lte(cycle$native_workspace_bytes, 4 * n + 12 * length(M@x))
       }
       if (is.matrix(M) && !transpose) {
-        # The aligned copy has stride 544 and room for a 31-double offset.
-        expect_true(cycle$native_workspace_bytes %in% (8 * c(n * n, 544 * n + 31)))
+        # The aligned copy includes a padded input and up to 31 doubles of slack.
+        expect_true(cycle$native_workspace_bytes %in% (8 * c(n * n, 544 * (n + 1) + 31)))
       }
       expect_equal(crossprod(V), diag(ncol(V)), tolerance = 1e-11)
       expect_lt(max(abs(as.matrix(AX) - V %*% cycle$H)), 1e-11)
