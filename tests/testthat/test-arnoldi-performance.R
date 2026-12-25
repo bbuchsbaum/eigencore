@@ -88,6 +88,39 @@ test_that("the real complement basis keeps the missing half of a conjugate pair"
   expect_error(basis(X, B[-1, ]), "basis inputs")
 })
 
+test_that("deflation survives a full search with a separate excluded basis", {
+  set.seed(10408L)
+  for (d in c(2L, 33L, 97L)) {
+    n <- d + 58L
+    D <- qr.Q(qr(matrix(rnorm(n * d), n)))
+    A <- diag(.9 + 1e-3 * seq(1, 0, length.out = n))
+    A[cbind(seq_len(n - 1L), 2:n)] <- 2e-3 / n
+    fit <- .Call(eigencore:::eigencore_arnoldi_ks_deflated, list("dense", A),
+                 rnorm(n), 6L, 58L, 0L, 1e-10, 1L, D)
+    expect_equal(fit$matvecs, n - d)
+    X <- fit$V[, seq_len(fit$iterations), drop = FALSE]
+    AX <- A %*% X
+    C <- AX - D %*% crossprod(D, AX)
+    expect_lt(max(abs(crossprod(D, X))), 1e-11)
+    expect_lt(max(abs(crossprod(X) - diag(ncol(X)))), 1e-11)
+    expect_lt(max(abs(C - fit$V %*% fit$H)), 1e-11)
+  }
+})
+
+test_that("merging nearly dependent columns preserves the excluded directions", {
+  set.seed(1689L)
+  n <- 32L
+  D <- qr.Q(qr(matrix(rnorm(n * 2L), n)))
+  X <- qr.Q(qr(matrix(rnorm(n * 3L), n)))
+  input <- cbind(X[, 1] + D[, 1], X[, 1] + 1e-9 * X[, 2] + .3 * D[, 2],
+                 X[, 1] + 1e-9 * X[, 3] + .5 * D[, 1])
+  Y <- eigencore:::nonsym_orthonormalize(input, D)
+  expect_equal(ncol(Y), 3L)
+  expect_lt(max(abs(crossprod(D, Y))), 1e-11)
+  expect_lt(max(abs(crossprod(Y) - diag(3))), 1e-11)
+  expect_lt(max(abs(input - tcrossprod(cbind(D, Y)) %*% input)), 1e-12)
+})
+
 test_that("refined conjugate Ritz vectors realize both residual estimates", {
   H <- rbind(c(1, -3, 1), c(3, 1, 2), c(0, 0, -2), c(.1, .2, .3))
   cycle <- list(V = diag(4), H = H, iterations = 3L)

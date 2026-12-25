@@ -142,6 +142,15 @@ static void arnoldi_gemv_n_sub(int n, int cols, const double* __restrict__ V,
   }
 }
 
+// One projection pass. For deflated Arnoldi the excluded directions
+// D and the growing Krylov basis V may reside in separate arrays.
+static void arnoldi_project_out(int n, int cols, const double* V,
+                                double* w, double* h) {
+  if (cols <= 0 || V == nullptr) return;
+  arnoldi_gemv_t(n, cols, V, w, h);
+  arnoldi_gemv_n_sub(n, cols, V, h, w);
+}
+
 // Classical Gram-Schmidt against the first `cols` columns of V (leading
 // dimension n) with the DGKS reorthogonalization test: a second CGS pass runs
 // whenever the first pass removed more than 1 - 1/sqrt(2) of ||w|| (always
@@ -152,18 +161,23 @@ static void arnoldi_gemv_n_sub(int n, int cols, const double* __restrict__ V,
 // Returns the number of passes performed.
 static int arnoldi_cgs2(int n, int cols, const double* V, double* w,
                         double* coeff, double* tmp, double norm_before,
-                        double* norm_after, bool local = false) {
-  if (cols <= 0) {
+                        double* norm_after, bool local = false,
+                        const double* D = nullptr, int dcols = 0,
+                        double* dcoeff = nullptr) {
+  if (cols <= 0 && dcols <= 0) {
     *norm_after = (norm_before >= 0.0) ? norm_before : arnoldi_norm2(n, w);
     return 0;
   }
   auto project = [&](double* h) {
-    if (local) {
+    // Include D on each pass. Projecting twice against D and then
+    // twice against V can restore components along D. Normalizing a
+    // nearly dependent column would amplify them at every step.
+    arnoldi_project_out(n, dcols, D, w, dcoeff);
+    if (local && cols > 0) {
       krylov::local_project(n, cols, V, w, h);
       krylov::local_add(n, cols, -1., V, h, w);
     } else {
-      arnoldi_gemv_t(n, cols, V, w, h);
-      arnoldi_gemv_n_sub(n, cols, V, h, w);
+      arnoldi_project_out(n, cols, V, w, h);
     }
   };
   project(coeff);
@@ -211,12 +225,8 @@ struct ArnoldiOrthogonality {
 // compression (I - D D^T) A (I - D D^T) to the orthogonal complement of D.
 static void arnoldi_deflate(int n, int dcols, const double* D, double* w,
                             double* dcoeff) {
-  if (dcols <= 0 || D == nullptr) {
-    return;
-  }
   for (int pass = 0; pass < 2; ++pass) {
-    arnoldi_gemv_t(n, dcols, D, w, dcoeff);
-    arnoldi_gemv_n_sub(n, dcols, D, dcoeff, w);
+    arnoldi_project_out(n, dcols, D, w, dcoeff);
   }
 }
 
@@ -258,8 +268,10 @@ extern "C" SEXP eigencore_arnoldi_real_basis(SEXP X_, SEXP B_) {
     }
     const double before = real_norm::vector(n, x);
     if (!std::isfinite(before) || before == 0.0) continue;
-    arnoldi_deflate(n, b, B, x, coeff.data());
-    arnoldi_deflate(n, kept, Q.data(), x, coeff.data());
+    for (int pass = 0; pass < 2; ++pass) {
+      arnoldi_project_out(n, b, B, x, coeff.data());
+      arnoldi_project_out(n, kept, Q.data(), x, coeff.data());
+    }
     const double after = real_norm::vector(n, x);
     if (!std::isfinite(after) || after <= 1e-10 * before) continue;
     for (int i = 0; i < n; ++i) x[i] /= after;
@@ -301,9 +313,8 @@ static bool arnoldi_random_orthonormal(int n, int cols, const double* V,
     }
     PutRNGstate();
     const double before = arnoldi_norm2(n, v);
-    arnoldi_deflate(n, dcols, D, v, dcoeff);
     double after = 0.0;
-    arnoldi_cgs2(n, cols, V, v, coeff, tmp, -1.0, &after);
+    arnoldi_cgs2(n, cols, V, v, coeff, tmp, -1.0, &after, false, D, dcols, dcoeff);
     if (std::isfinite(after) && after > 1e-3 * before) {
       for (int i = 0; i < n; ++i) {
         v[i] /= after;
@@ -727,8 +738,8 @@ static SEXP native_krylov_schur_impl(void* impl,
   int lds = m + 1;
   const size_t n_sz = static_cast<size_t>(n);
 
-  // Project against [D, V] in a single DGKS pass when the deflated
-  // subspace is small. Keep the separate kernels for very wide panels.
+  // Store [D, V] together to combine the two projections on each pass
+  // when the copy is small and the BLAS work justifies it.
   const bool joint = dcols > 0 && dcols <= 32 && n >= 384 &&
     eigencore_int_indexable(n64 * (static_cast<int64_t>(m_limit) + 1 + dcols));
   const int extra = joint ? dcols : 0;
@@ -891,16 +902,15 @@ static SEXP native_krylov_schur_impl(void* impl,
       state.apply_seconds += native_timer_elapsed(stage_start);
       stage_start = native_timer_now();
       ++state.matvecs;
-      if (!joint) arnoldi_deflate(n, dcols, D, w, dcoeff);
       const double wnorm = arnoldi_norm2(n, w);
       double* scol = S + static_cast<int64_t>(j) * lds;
       double beta = 0.0;
       state.reorthogonalization_passes +=
         arnoldi_cgs2(n, j + 1 + extra, V - n_sz * extra, w,
                      joint ? projected : scol, tmp, monitor.two_passes ? -1.0 : wnorm, &beta,
-                     j + 1 + extra <= local_width);
-      if (joint) {
-        std::copy_n(projected + extra, j + 1, scol);
+                     j + 1 + extra <= local_width, D, joint ? 0 : dcols, dcoeff);
+      if (joint) std::copy_n(projected + extra, j + 1, scol);
+      if (dcols > 0) {
         // The breakdown scale is ||(I-DD') A v||. Exclude the
         // coefficients along D even when they dominate ||A v||.
         scale = std::max(scale, std::hypot(arnoldi_norm2(j + 1, scol), beta));

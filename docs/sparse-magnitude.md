@@ -83,6 +83,13 @@ each restart. An inner product above 48 times double precision epsilon
 switches the rest of that search to two projection passes per column.
 Grouped expansions also stop. This costs no extra operator applications.
 
+When the excluded directions $D$ and the growing basis $V$ are stored
+separately, each pass removes components along $D$ and then $V$.
+Subtracting a multiple of $V$ can reintroduce a small component along $D$.
+A second pass over both blocks removes it before a small residual is
+normalized. The same ordering applies to random replacements after
+breakdown and to merging candidate directions into a repair.
+
 Before using the retained Schur vectors $X$, the verifier checks every
 entry of $X^T X-I$ and $D^T X$. If any entry is nonfinite or exceeds
 $10^{-10}$ in magnitude, it discards the probe's roots and charges its
@@ -128,6 +135,7 @@ root, with an unused output path for each run.
 Rscript --vanilla benchmarks/check-sparse-magnitude.R replay.csv replay screen
 Rscript --vanilla benchmarks/check-sparse-magnitude.R ordinary.csv replay ordinary
 Rscript --vanilla benchmarks/check-arnoldi-basis.R basis.csv
+Rscript --vanilla benchmarks/check-arnoldi-deflation.R deflation.csv
 Rscript --vanilla benchmarks/check-power-trials.R power.csv
 ```
 
@@ -142,6 +150,11 @@ It reports withheld certificates separately from incorrect approvals and
 false rejections. The [basis check](../benchmarks/check-arnoldi-basis.R)
 measures orthogonality, the projected Arnoldi equation and a known upper
 bound on the modulus of every Ritz value in 794 searches.
+The [deflation check](../benchmarks/check-arnoldi-deflation.R) excludes
+between 2 and 341 directions. It compares 252 full searches and 252
+limited-budget searches against the projected operator, then checks 108
+merges of nearly dependent columns. The invariant cases also check the
+first remaining root after a full search.
 
 The [full-solve check](../benchmarks/check-power-trials.R) starts from
 scratch on 240 sparse matrices with known spectra and ranks 3 through 12.
