@@ -1926,7 +1926,8 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     return native_krylov_schur_impl(
       &rows, krylov::apply_arnoldi_csc,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,
-      asReal(tol_), asInteger(maxit_), REAL(D_), dcols, 0, nullptr, panel, edge, steps);
+      asReal(tol_), asInteger(maxit_), REAL(D_), dcols,
+      arnoldi_subspace_limit(maxit_), nullptr, panel, edge, steps);
   }
   if (std::strcmp(kind, "r") == 0 && LENGTH(op_) >= 3) {
     SEXP dim_ = VECTOR_ELT(op_, 1);

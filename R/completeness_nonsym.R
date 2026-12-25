@@ -474,7 +474,7 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     as.integer(wanted), as.integer(m),
     arnoldi_target_code(nonsym_completeness_target(kind)),
     as.numeric(max(tol, 100 * .Machine$double.eps)),
-    as.integer(if (exhausted) 1L else controls$restarts),
+    as.integer(if (exhausted) 1L else c(controls$restarts, controls$growth_limit)),
     Q, PACKAGE = "eigencore"
   )
   cycle <- screen <- NULL
@@ -548,7 +548,7 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     },
     panel_columns = cycle$panel_columns,
     discarded_columns = cycle$discarded_columns,
-    subspace = as.integer(m)
+    subspace = cycle$max_subspace
   )
 }
 
@@ -693,11 +693,13 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     }
     run_probe <- function(probe_tol, restarts = controls$restarts,
                           wanted = controls$wanted, subspace = controls$subspace,
-                          stream = round, screen = FALSE, power = NULL) {
+                          stream = round, screen = FALSE, power = NULL,
+                          growth_limit = NULL) {
       probe_controls <- controls
       probe_controls$restarts <- restarts
       probe_controls$wanted <- wanted
       probe_controls$subspace <- subspace
+      probe_controls$growth_limit <- growth_limit
       probe_controls$panel_probe <- automatic_panel && probe_tol > tol && probe_tol >= 1e-4
       if (screen || !is.null(power)) probe_controls$screen_edge <- edge
       probe_controls$start_steps <- power
@@ -791,10 +793,15 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         prior_suspect <- any(verdict$suspect)
         if (guard && !can_exhaust) {
           # Recheck with an independent start and a wider basis on C itself.
-          subspace <- min(nonsym_probe_subspace_cap(op$dim[[1L]], nc), max(subspace, 72L))
+          cap <- nonsym_probe_subspace_cap(op$dim[[1L]], nc)
+          subspace <- min(cap, max(subspace, 72L))
+          # A second stall can recycle the retained Schur decomposition
+          # in a larger search. Keep the same restart budget and tolerance.
+          growth <- if (!isTRUE(probe$converged)) min(cap, 96L)
           stream <- stream + 911L
           probe <- run_probe(tol, min(controls$restarts, 64L), wanted, subspace,
-                             stream, power = 4096L)
+                             stream, power = 4096L, growth_limit = growth)
+          subspace <- probe$subspace
           verdict <- assess(probe)
           if (!any(verdict$suspect) && isTRUE(probe$converged)) {
             if (prior_suspect) {

@@ -85,6 +85,10 @@ and at most 12 requested roots. Explicit probe controls disable this policy.
 * If an eight-cycle screen stalls, sees only one real half-plane or finds
   an unresolved candidate, a fresh solve-tolerance probe uses at least 72
   basis columns, up to 4,096 starting products and at most 64 cycles.
+  If the screen stalled and the new search still needs another cycle
+  after 12 restarts, it can expand to 96 columns. The larger basis keeps
+  the retained Schur vectors. A later independent boundary check starts
+  from the width actually reached.
   A resolved intruder can go directly to the usual merge. A later search
   cannot silently clear an earlier suspect.
 * For normal $C$, $g_p \le (\rho(C)/r)^p$. Growth beyond that predicted by

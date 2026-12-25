@@ -433,6 +433,37 @@ test_that("Arnoldi rejects nonfinite products in the middle or at the tail", {
   }
 })
 
+test_that("a stalled sparse complement expands only with another cycle left", {
+  # The cyclic shift has no gap in modulus, even after removing its
+  # constant eigenvector. Its compression exercises the entire budget.
+  set.seed(50423)
+  n <- 521L
+  A <- Matrix::sparseMatrix(i = c(2:n, 1L), j = 1:n, x = 1)
+  At <- Matrix::t(A)
+  D <- matrix(1 / sqrt(n), n)
+  start <- rnorm(n)
+  kernel <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, FALSE, c(1, 144))
+  probe <- function(budget) {
+    .Call(eigencore:::eigencore_arnoldi_ks_deflated,
+          kernel, start, 6L, 72L, 2L, 1e-10, budget, D)
+  }
+  last <- probe(c(12L, 96L))
+  fixed <- probe(13L)
+  grown <- probe(c(13L, 96L))
+  expect_identical(last$max_subspace, 72L)
+  expect_identical(fixed$max_subspace, 72L)
+  expect_identical(grown$max_subspace, 96L)
+  expect_identical(grown$subspace_growths, 1L)
+  expect_identical(grown$start_columns, 144L)
+  expect_equal(grown$matvecs - fixed$matvecs, 96L - 72L)
+  V <- grown$V
+  AV <- as.matrix(A %*% V[, seq_len(grown$iterations), drop = FALSE])
+  AV <- AV - D %*% crossprod(D, AV)
+  expect_lt(max(abs(crossprod(V) - diag(ncol(V)))), 1e-11)
+  expect_lt(max(abs(crossprod(D, V))), 1e-11)
+  expect_lt(max(abs(AV - V %*% grown$H)), 1e-10)
+})
+
 test_that("the last Arnoldi restart returns estimates from the retained factorization", {
   set.seed(622)
   n <- 211L
