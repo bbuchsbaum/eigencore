@@ -190,7 +190,7 @@ struct Search {
   NativeBlockStageSeconds stage;
   std::vector<double> x, ax;
   int steps = 0, checks = 0, probe = 0, factors = 0, solves = 0;
-  int single_steps = 0, corrections = 0, active = 0;
+  int single_steps = 0, pair_steps = 0, corrections = 0, active = 0;
   double theta = 0, residual = R_PosInf;
   double sign = 0, shift = 0, bump = 0, x2 = 0, frob2 = 0;
   double factor_seconds = 0, solve_seconds = 0;
@@ -469,6 +469,79 @@ struct Search {
     return false;
   }
 
+  // If two nearby extremes could account for almost all the norm, try
+  // one small subspace iteration before abandoning a failed scalar run.
+  // The size test is a cost heuristic. Acceptance needs two fresh double
+  // residuals and a disjoint interior interval on the original matrix.
+  bool finish_pair(const double* start, int limit) {
+    if (!checks || factors || steps + 3 > limit ||
+        !(residual < .001 * std::abs(theta)) ||
+        !(std::abs(std::sqrt(2.) * std::abs(theta) - spread.norm) < .02 * spread.norm))
+      return false;
+    // Reuse A*x from the last residual. For rank two, its span with
+    // A*start is already the full range if the two are independent.
+    std::vector<double> u(n), v(n), w(n);
+    for (int i = 0; i < n; ++i) u[i] = theta * x[i] + ax[i];
+    std::copy_n(start, n, w.data());
+    if (!normalize(n, w.data(), trl_norm2(w.data(), n))) return false;
+    apply(w.data(), v.data());
+    ++pair_steps;
+    ++steps;
+    ++corrections;
+    active = 2;
+    Projection proj(2);
+    for (int k = 0; k < 5 && steps + 2 <= limit; ++k) {
+      eigencore_check_interrupt();
+      const auto basis = native_timer_now();
+      if (!normalize(n, u.data(), trl_norm2(u.data(), n))) return false;
+      double tmp;
+      trl_orthogonalise(nullptr, 0, u.data(), 1, v.data(), &tmp, n);
+      if (!normalize(n, v.data(), trl_norm2(v.data(), n))) return false;
+      stage.recurrence += native_timer_elapsed(basis);
+      apply(u.data(), w.data());
+      apply(v.data(), ax.data());
+      pair_steps += 2;
+      steps += 2;
+      const auto projected = native_timer_now();
+      const double d[2] = {krylov::dot(n, u.data(), w.data()),
+                           krylov::dot(n, v.data(), ax.data())};
+      const double e[2] = {krylov::dot(n, v.data(), w.data()), 0.};
+      if (!R_FINITE(d[0]) || !R_FINITE(d[1]) || !R_FINITE(e[0]) ||
+          !proj.update(kind, 2, d, e)) return false;
+      stage.projected_eigensolve += native_timer_elapsed(projected);
+      stage.projected_solve = stage.projected_eigensolve;
+      const auto form = native_timer_now();
+      const double c = proj.z[0], s = proj.z[1];
+      // Use the two images to estimate the residual. Unless the small
+      // remaining spectrum is dying out quickly, use ordinary Lanczos.
+      for (int i = 0; i < n; ++i)
+        x[i] = c * (w[i] - proj.theta * u[i]) + s * (ax[i] - proj.theta * v[i]);
+      const double err = trl_norm2(x.data(), n);
+      if (!(err <= tol * std::abs(proj.theta))) {
+        if (!(err < .01 * std::abs(proj.theta))) return false;
+        u.swap(w);
+        v.swap(ax);
+        stage.ritz_vector_form += native_timer_elapsed(form);
+        continue;
+      }
+      for (int i = 0; i < n; ++i) {
+        x[i] = c * u[i] + s * v[i];
+        v[i] = c * v[i] - s * u[i];
+      }
+      if (!normalize(n, v.data(), trl_norm2(v.data(), n)) ||
+          !normalize(n, x.data(), trl_norm2(x.data(), n))) return false;
+      stage.ritz_vector_form += native_timer_elapsed(form);
+      // Discard any overlapping intervals from the failed run.
+      accurate(v.data());
+      if (!R_FINITE(theta) || !R_FINITE(residual)) return false;
+      interior.values[0] = theta;
+      interior.residuals[0] = residual;
+      interior.count = 1;
+      return accurate(x.data()) && isolated_pair(theta, residual);
+    }
+    return false;
+  }
+
   bool run(const double* start, int limit, bool use_factor) {
     std::unique_ptr<double[]> V(new double[static_cast<size_t>(n) * (limit + 1)]);
     std::copy_n(start, n, V.get());
@@ -476,21 +549,32 @@ struct Search {
     Projection proj(limit);
     std::vector<double> d(limit), e(limit);
     Panels panels;
+    const bool can_pack = tol >= 1e-10 && tol <= 1e-6 && (use_factor || kind != 3);
+    // A large column compared with the RMS column, but still small
+    // compared with the whole matrix, often means a distributed leading
+    // direction. Start the packed recurrence immediately in that case.
+    // Exclude large scalar shifts and localized columns. This predicts
+    // cost only. Keep the very same start and certify on the original A.
+    const double root_n = std::sqrt(static_cast<double>(n));
+    const bool pack_first = limit >= 14 && n >= 1024 &&
+        norm_a * root_n > 2. * spread.norm && norm_a < .2 * spread.norm &&
+        std::abs(spread.center) * root_n < .5 * spread.norm;
     bool isolated = false;
     for (int m = 1; steps < limit; ++m) {
       active = m;
       ++steps;
       double* v = V.get() + static_cast<size_t>(m - 1) * n;
       double* next = v + n;
-      // Two original products expose exact low-rank breakdowns and
-      // very isolated edges before allocating a packed triangle.
-      if (steps == 3 && tol >= 1e-10 && tol <= 1e-6 && (use_factor || kind != 3) &&
-          !separated_dense_edge(spread, kind, d[1], e[1], v - n, n)) {
+      // Otherwise allow two original products to expose breakdowns
+      // and very isolated edges before allocating a packed triangle.
+      if (can_pack && (pack_first ? steps == 1 :
+          steps == 3 && !separated_dense_edge(spread, kind, d[1], e[1], v - n, n))) {
         const auto pack = native_timer_now();
         // On smaller matrices packing only pays for longer searches.
         // If the second product already captures much of the centered
         // Frobenius norm, expect an isolated root and stay in double.
-        const bool long_search = std::abs(d[1] - spread.center) + e[1] < .15 * spread.norm;
+        const bool long_search = !pack_first &&
+            std::abs(d[1] - spread.center) + e[1] < .15 * spread.norm;
         if (panels.prepare(n, op.dense.values, norm_a, long_search, workspace))
           op.calls_until_pack = 0;
         stage.apply += native_timer_elapsed(pack);
@@ -576,9 +660,11 @@ struct Search {
         if (corrections || steps + 1 >= limit) return false;
         const double min_gap = 1e-4 * std::max(norm_a, std::abs(theta));
         // A ghost Ritz value can collapse the projected gap. In that case
-        // require the interior count to exclude the same full margin.
+        // require the norm bound to exclude the same full margin.
+        const double margin = std::max(20. * residual, min_gap);
         if (!(residual < .05 * proj.gap && proj.gap > min_gap) &&
-            !interior_separation(theta, std::max(20. * residual, min_gap))) return false;
+            !separated_dense_edge(spread, kind, theta, margin) &&
+            !interior_separation(theta, margin)) return false;
         ++corrections;
         std::copy_n(x.data(), n, V.get());
         std::copy_n(ax.data(), n, V.get() + n);

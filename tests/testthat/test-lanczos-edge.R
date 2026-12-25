@@ -64,6 +64,51 @@ test_that("an isolated edge finishes its short correction with a fresh residual"
   }
 })
 
+test_that("two close roots in separate blocks are distinguished on the original matrix", {
+  # The largest diagonal entries belong to the less desirable root.
+  # An exact starting vector supported there would miss the answer.
+  u <- c(rep(1 / 32, 1024L), numeric(16L))
+  v <- c(numeric(1024L), rep(1 / 4, 16L))
+  for (kind in c("LA", "SA", "LM")) {
+    target <- switch(kind, LA = largest(), SA = smallest(), LM = largest_magnitude())
+    scale <- switch(kind, LA = 1, SA = -2^-180, LM = 2^180)
+    second <- (if (kind == "LM") -1 else 1) * (1 - 2.8e-6)
+    A <- tcrossprod(u) + second * tcrossprod(v)
+    fit <- eig_partial(scale * A, 1L, target, seed = 338453L,
+                       allow_dense_fallback = "never")
+    trial <- fit$restart$edge_trial
+    proof <- fit$certificate$completeness
+    expect_true(fit$certificate$passed)
+    expect_equal(fit$values / scale, 1, tolerance = 1e-10)
+    expect_gt(abs(sum(u * fit$vectors)), 1 - 1e-8)
+    r <- A %*% fit$vectors - fit$values / scale * fit$vectors
+    expect_lt(sqrt(sum(r^2)), 2e-8)
+    expect_lt(abs(sqrt(sum(r^2)) - fit$certificate$residuals / abs(scale)), 1e-13)
+    expect_lte(trial$steps, fit$plan$controls$max_subspace)
+    expect_lte(trial$single_steps + trial$pair_steps, trial$steps)
+    if (trial$accepted) {
+      expect_equal(fit$operator_columns,
+                   trial$steps + trial$residual_checks + trial$probe_columns)
+      if (trial$pair_steps) {
+        expect_true(trial$pair_steps %in% seq(3, 11, 2))
+        expect_identical(proof$proof, "frobenius_separation")
+        expect_length(proof$interior$values, 1L)
+        expect_lte(abs(proof$interior$values - scale * second), proof$interior$rho)
+        expect_gt(abs(proof$interior$values - fit$values), proof$interior$rho + proof$rho)
+      }
+    }
+  }
+
+  # A tied root must not be passed off as a disjoint interior witness.
+  A <- tcrossprod(u) + tcrossprod(v)
+  tie <- eig_partial(A, 1L, largest(), seed = 338453L, allow_dense_fallback = "never")
+  expect_true(tie$certificate$passed)
+  expect_false(identical(tie$certificate$completeness$proof, "frobenius_separation"))
+  expect_equal(tie$values, 1, tolerance = 1e-10)
+  expect_lte(tie$restart$edge_trial$steps + tie$restart$edge_trial$residual_checks,
+             tie$operator_columns)
+})
+
 test_that("separate interior roots prove an extreme on mixed-sign spectra", {
   n <- 577L
   d <- (-1)^(seq_len(n) - 1L) * seq_len(n)^(-.77)

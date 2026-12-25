@@ -3423,6 +3423,7 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   }
   lanczos_edge::Search trial(REAL(A_), n, kind, tol, norm_a, spread);
   int success = trial.run(REAL(start_), limit, asLogical(factor_) == TRUE && n <= 4096);
+  if (!success) success = trial.finish_pair(REAL(start_), limit);
   const int calls = trial.steps + trial.probe + trial.checks;
   int zero = 0, one = 1;
   double backward = trial.residual / (norm_a + std::abs(trial.theta));
@@ -3447,7 +3448,8 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
                          "sign",           "shift",          "bump",
                          "deflator_norm2", "factor_norm2",   "single_steps", "corrections",
                          "guarded_attempts", "guarded_factors", "diagonal_guard", "update_width",
-                         "interior_values", "interior_residuals", "rounded_factor_bound", ""};
+                         "interior_values", "interior_residuals", "rounded_factor_bound",
+                         "pair_steps", ""};
   SEXP detail = PROTECT(mkNamed(VECSXP, names));
   SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
   SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
@@ -3472,6 +3474,7 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
                                           guarded_cholesky::width));
   if (trial.rounded_width)
     SET_VECTOR_ELT(detail, 22, ScalarReal(trial.rounded_bound));
+  SET_VECTOR_ELT(detail, 23, ScalarInteger(trial.pair_steps));
   if (trial.interior.count) {
     const int count = trial.interior.count;
     SEXP values = PROTECT(allocVector(REALSXP, count));
