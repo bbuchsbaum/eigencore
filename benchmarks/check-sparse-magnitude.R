@@ -7,7 +7,7 @@ args <- commandArgs(TRUE)
 stopifnot(length(args) == 3L, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 out <- args[1L]
-study <- match.arg(args[2L], c("replay", "confirm"))
+study <- match.arg(args[2L], c("replay", "confirm", "validate"))
 route <- match.arg(args[3L], c("screen", "ordinary"))
 ns <- asNamespace("eigencore")
 check <- ns$nonsym_completeness_check
@@ -41,9 +41,12 @@ if (study == "replay") {
                  angle(419471L, c(429641L, 450320L, 450885L)), angle(849715L, 899887L),
                  angle(1276313L, 1323999L), angle(1612709L, 1671017L))
   stopifnot(nrow(cases) == 264L)
-} else {
+} else if (study == "confirm") {
   cases <- design(c(regular, sectors), c(3L, 6L, 9L, 10L), c(552L, 912L, 1240L, 1820L),
                   c(1, 2.5), 3562391L, 1L)
+} else {
+  cases <- design(c(regular, sectors), c(4L, 5L, 7L, 8L, 11L),
+                  c(592L, 1004L, 1492L, 1964L), c(1, 3.5), 5102423L, 1L)
 }
 stopifnot(!anyDuplicated(cases$seed))
 
@@ -187,5 +190,7 @@ for (i in seq_len(nrow(cases))) {
 x <- read.csv(out)
 print(with(x, table(task, status)))
 print(subset(x, miss))
+print(subset(x, task == "valid" & status == "failed"))
 stopifnot(nrow(x) == 3L * nrow(cases), !any(x$miss), !any(x$passed[x$task == "omit"]),
+          !any(x$status[x$task == "valid"] == "failed"),
           any(x$passed[x$task == "valid"]), any(x$passed[x$task == "repair"]))

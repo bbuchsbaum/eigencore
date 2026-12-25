@@ -380,12 +380,22 @@ nonsym_probe_kernel <- function(op) {
   list("r", as.integer(op$dim), closure)
 }
 
+# A small Arnoldi residual row can coexist with a nearly singular basis.
+# Check all retained directions before using any root, including a suspect
+# from a stalled search. Exclude the last, possibly zero, residual column.
+nonsym_probe_basis <- function(cycle, Q) {
+  X <- cycle$V[, seq_len(cycle$iterations), drop = FALSE]
+  loss <- max(abs(crossprod(X) - diag(ncol(X))), abs(crossprod(Q, X)))
+  if (is.finite(loss) && loss <= 1e-10) X
+}
+
 # Use only the span from the rounded search. Rebuild the Ritz problem
 # for C = (I - QQ') A on Q's complement, and measure C X y - theta X y
 # for its eigenvectors y. A clean screen needs the entire wanted window
 # to agree and lie well inside the cutoff. Otherwise run ordinary Arnoldi.
-nonsym_check_screen <- function(A, Q, cycle, kind, wanted, tol, edge, gap) {
-  X <- cycle$V[, seq_len(cycle$iterations), drop = FALSE]
+nonsym_check_screen <- function(A, Q, cycle, kind, wanted, tol, edge, gap,
+                                X = nonsym_probe_basis(cycle, Q)) {
+  if (is.null(X)) return(NULL)
   AX <- dense_block_apply(A, X)
   AX <- AX - Q %*% crossprod(Q, AX)
   H <- crossprod(X, AX)
@@ -469,11 +479,14 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     if (!is.null(trial)) {
       checked <- NULL
       if (isTRUE(trial$converged) && trial$iterations >= wanted) {
-        extra <- trial$iterations
-        blocks <- 1L
-        checked <- tryCatch(nonsym_check_screen(
-          kernel[[2L]], Q, trial, kind, wanted, tol, controls$screen_edge,
-          controls$crowded_gap), error = function(e) NULL)
+        X <- nonsym_probe_basis(trial, Q)
+        if (!is.null(X)) {
+          extra <- trial$iterations
+          blocks <- 1L
+          checked <- tryCatch(nonsym_check_screen(
+            kernel[[2L]], Q, trial, kind, wanted, tol, controls$screen_edge,
+            controls$crowded_gap, X), error = function(e) NULL)
+        }
       }
       screen <- list(accepted = !is.null(checked), search_columns = trial$matvecs,
                      projection_columns = extra)
@@ -490,17 +503,23 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
   }
   if (is.null(cycle)) {
     cycle <- search(kernel)
+    X <- nonsym_probe_basis(cycle, Q)
     if (!is.null(screen) && !is.null(trial$panel_columns)) {
       cycle$panel_columns <- cycle$panel_columns + trial$panel_columns
       cycle$discarded_columns <- cycle$discarded_columns + trial$discarded_columns
     }
   }
-  p <- cycle$iterations
   # The native Schur step already computed |b' y| / ||y|| for every
   # retained root. Keep the previous modulus ordering on tied target keys.
   theta <- cycle$schur_values
   res <- cycle$residual_estimates
-  if (exhausted) {
+  if (is.null(X)) {
+    # A failed basis check must not prove an omission or completeness.
+    # Keep all work counters, including those of an exhaustive search.
+    exhausted <- FALSE
+    theta <- complex()
+    res <- numeric()
+  } else if (exhausted) {
     res[] <- 0
   }
   key <- nonsym_completeness_key(theta, kind)
@@ -508,8 +527,9 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
   list(
     theta = theta[ord],
     residuals = res[ord],
-    basis = cycle$V[, seq_len(p), drop = FALSE],
-    converged = isTRUE(cycle$converged) || exhausted,
+    basis = if (is.null(X)) matrix(0, n, 0L) else X,
+    basis_rejected = is.null(X),
+    converged = !is.null(X) && (isTRUE(cycle$converged) || exhausted),
     exhausted = exhausted,
     matvecs = as.integer(cycle$matvecs + extra),
     block_calls = as.integer(cycle$matvecs + blocks),
@@ -750,7 +770,10 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       # A stalled search or one confined to a single half-plane can
       # converge a whole sector while missing a larger pair elsewhere.
       one_side <- guard && (all(Re(probe$theta) >= 0) || all(Re(probe$theta) <= 0))
-      if (screened && !screen_merge && !isTRUE(probe$exhausted) &&
+      # A full-width search already used one complete expansion. If its
+      # basis was rejected, repeating it at a tighter tolerance with the
+      # same start would give exactly the same basis.
+      if (screened && !screen_merge && probe$subspace < nc &&
           (any(verdict$suspect) || any(verdict$ambiguous) || one_side ||
            !isTRUE(probe$converged))) {
         if (guard && !can_exhaust) {
@@ -920,7 +943,9 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       status <- if (!probe$converged || unresolved) {
         "inconclusive"
       } else if (repaired) "repaired" else "probed"
-      if (!probe$converged) {
+      if (isTRUE(probe$basis_rejected)) {
+        record$reason <- "complement probe lost orthogonality"
+      } else if (!probe$converged) {
         record$reason <- "complement probe did not converge within its restart budget"
       } else if (!is.null(pass$reason)) {
         record$reason <- pass$reason

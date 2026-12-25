@@ -172,6 +172,30 @@ static int arnoldi_cgs2(int n, int cols, const double* V, double* w,
   return 2;
 }
 
+// A long sequence of individually well-scaled CGS steps can still amplify
+// old projection errors. Check a normalized direction against the entire
+// prefix every eight columns and at the restart boundary. Once drift is
+// measurable, use two passes on every later column, across all restarts.
+struct ArnoldiOrthogonality {
+  int unchecked = 0;
+  bool two_passes = false;
+
+  void observe(int n, int cols, const double* base, double* tmp,
+               int added, bool boundary) {
+    if (two_passes) return;
+    unchecked += added;
+    if (unchecked < 8 && !boundary) return;
+    unchecked = 0;
+    arnoldi_gemv_t(n, cols, base, base + static_cast<int64_t>(cols) * n, tmp);
+    for (int i = 0; i < cols; ++i) {
+      if (!(std::abs(tmp[i]) <= 48 * DBL_EPSILON)) {
+        two_passes = true;
+        return;
+      }
+    }
+  }
+};
+
 // Deflation (target-completeness probe, R/completeness_nonsym.R): remove the
 // components of w along the orthonormal columns of D (n x dcols) with two
 // classical Gram-Schmidt passes. Arnoldi on vectors orthogonal to D with this
@@ -331,6 +355,7 @@ static SEXP native_arnoldi_cycle_impl(void* impl,
   int iterations = 0;
   int matvecs = 0;
   int reorthogonalization_passes = 0;
+  ArnoldiOrthogonality monitor;
   double scale = 0.0;
 
   for (int j = 0; j < m_budget; ++j) {
@@ -342,7 +367,8 @@ static SEXP native_arnoldi_cycle_impl(void* impl,
     scale = std::max(scale, wnorm);
     double* hcol = H + static_cast<int64_t>(j) * ldh;
     double beta = 0.0;
-    reorthogonalization_passes += arnoldi_cgs2(n, j + 1, V, w, hcol, tmp, wnorm, &beta);
+    reorthogonalization_passes += arnoldi_cgs2(
+      n, j + 1, V, w, hcol, tmp, monitor.two_passes ? -1.0 : wnorm, &beta);
 
     iterations = j + 1;
     if (!std::isfinite(beta)) {
@@ -359,6 +385,7 @@ static SEXP native_arnoldi_cycle_impl(void* impl,
     for (int row = 0; row < n; ++row) {
       vnext[row] = w[row] / beta;
     }
+    monitor.observe(n, j + 1, V, tmp, 1, false);
   }
 
   SEXP out_ = PROTECT(allocVector(VECSXP, 6));
@@ -795,6 +822,7 @@ static SEXP native_krylov_schur_impl(void* impl,
     arnoldi_panel_target(target) &&
     (m + extra + 1) * width <= m * m && arnoldi_panel::available();
   int grouped = 0, discarded = 0;
+  ArnoldiOrthogonality monitor;
   int max_keep = (m < n_eff) ? m - 1 : m;
   int restarts_at_size = 0;
   int l = 0;
@@ -806,7 +834,7 @@ static SEXP native_krylov_schur_impl(void* impl,
     eigencore_check_interrupt();
     // 1. Expand A V_j = V_{j+1} S_j from size l to size m.
     int j = l;
-    for (; panels && j + width <= m; j += width) {
+    for (; panels && !monitor.two_passes && j + width <= m; j += width) {
       eigencore_check_interrupt();
       double scales[width];
       double* base = V - n_sz * extra;
@@ -826,6 +854,7 @@ static SEXP native_krylov_schur_impl(void* impl,
         break;
       }
       arnoldi_panel::extend(j, l, extra, scales, Q, S, lds, scale);
+      monitor.observe(n, extra + j + width, base, tmp, width, j + width == m);
       state.orthogonalization_seconds += native_timer_elapsed(begin);
       state.reorthogonalization_passes += width;
       grouped += width;
@@ -844,7 +873,7 @@ static SEXP native_krylov_schur_impl(void* impl,
       double beta = 0.0;
       state.reorthogonalization_passes +=
         arnoldi_cgs2(n, j + 1 + extra, V - n_sz * extra, w,
-                     joint ? projected : scol, tmp, wnorm, &beta);
+                     joint ? projected : scol, tmp, monitor.two_passes ? -1.0 : wnorm, &beta);
       if (joint) {
         std::copy_n(projected + extra, j + 1, scol);
         // The breakdown scale is ||(I-DD') A v||. Exclude the
@@ -876,6 +905,7 @@ static SEXP native_krylov_schur_impl(void* impl,
           vnext[row] = w[row] / beta;
         }
       }
+      monitor.observe(n, extra + j + 1, V - n_sz * extra, tmp, 1, j + 1 == m);
       state.orthogonalization_seconds += native_timer_elapsed(stage_start);
     }
 

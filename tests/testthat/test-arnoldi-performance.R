@@ -108,6 +108,73 @@ test_that("restarted complement solves preserve the projected matrix equation", 
   }
 })
 
+test_that("restarted Arnoldi preserves an orthonormal basis on arcs of the unit disk", {
+  # The first four conjugate pairs are deflated exactly. The remaining
+  # normal blocks have norm at most one, so every Ritz value lies inside
+  # the unit disk even if the search has not converged. Checking the
+  # Arnoldi equation alone missed spurious roots of modulus over 10.
+  n <- 688L
+  D <- diag(n)[, 1:8]
+  j <- 2L * seq_len(n / 2L)
+  for (i in c(15L, 17L, 112L)) {
+    set.seed(2386L + 73L * i + n)
+    arc <- seq(.44, 2.65, length.out = 23L)[1L + (i - 1L) %% 23L]
+    angle <- runif(n / 2L, .04, arc)
+    r <- runif(n / 2L, .98, 1)
+    r[1:4] <- 1.03
+    if (i == 112L) r[-(1:4)] <- runif(n / 2L - 4L, .85, 1)
+    z <- r * exp(1i * angle)
+    A <- Matrix::sparseMatrix(i = c(j - 1L, j, j - 1L, j), j = c(j - 1L, j - 1L, j, j),
+                              x = c(Re(z), Im(z), -Im(z), Re(z)))
+    start <- rnorm(n)
+    scale <- c(2^-70, 2^70, 1)[match(i, c(15L, 17L, 112L))]
+    At <- Matrix::t(A * scale)
+    op <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, i == 17L)
+    if (i == 15L) op[[8L]] <- c(scale, 4096)
+    cycle <- .Call(eigencore:::eigencore_arnoldi_ks_deflated, op, start, 6L,
+                   if (i == 112L) 72L else 36L, 2L,
+                   if (i == 17L) 1e-4 else 1e-10, 16L, D)
+    V <- cycle$V
+    AX <- as.matrix(A %*% V[, seq_len(cycle$iterations), drop = FALSE])
+    AX[1:8, ] <- 0
+    expect_gt(cycle$krylov_schur_restarts, 0L)
+    expect_lt(max(abs(crossprod(D, V))), 1e-11)
+    expect_lt(max(abs(crossprod(V) - diag(ncol(V)))), 1e-11)
+    expect_lt(max(abs(AX - V %*% (cycle$H / scale))), 1e-11)
+    expect_lte(max(Mod(cycle$schur_values / scale)), 1 + 1e-11)
+    # The single-cycle entry point uses the same scalar projection.
+    U <- .Call(eigencore:::eigencore_arnoldi_csc_cycle,
+               A@i, A@p, A@x, A@Dim, start, 160L)$V[, 1:160]
+    expect_lt(max(abs(crossprod(U) - diag(ncol(U)))), 1e-11)
+  }
+})
+
+test_that("a defective retained basis cannot confirm or reject an eigenvalue set", {
+  D <- diag(12)[, 1:2]
+  x <- list(V = cbind(diag(12)[, 3:6], 0), iterations = 4L)
+  expect_equal(eigencore:::nonsym_probe_basis(x, D), diag(12)[, 3:6])
+  x$V[, 3L] <- x$V[, 1L]
+  expect_null(eigencore:::nonsym_probe_basis(x, D))
+  x$V[, 3L] <- D[, 1L]
+  expect_null(eigencore:::nonsym_probe_basis(x, D))
+  # Simulate failure on an otherwise complete search. Neither the zero
+  # residuals nor exhaustion can override it. All products still count.
+  testthat::local_mocked_bindings(nonsym_probe_basis = function(...) NULL,
+                                  .package = "eigencore")
+  A <- diag(as.double(12:1))
+  for (idx in list(1:2, 2:3)) {
+    result <- eigencore:::nonsym_completeness_check(
+      eigencore:::as_operator(A), diag(A)[idx], diag(12)[, idx], largest_magnitude(),
+      tol = 1e-8, certify_fn = function(...) stop("unexpected repair")
+    )
+    expect_identical(result$status, "inconclusive")
+    expect_match(result$record$reason, "lost orthogonality")
+    expect_false(result$record$exhausted)
+    expect_false(result$record$probe_converged)
+    expect_equal(result$record$operator_columns, 12L)
+  }
+})
+
 test_that("adaptive dense exterior searches retain the Arnoldi relation through growth", {
   set.seed(52019)
   n <- 517L

@@ -41,6 +41,23 @@ start and measured growth under `completeness$power_starts`.
 
 ## When the result is uncertain
 
+On a crowded arc of the unit circle, the columns of a Krylov basis can
+gradually become parallel even when each projection removes little of the
+input norm. The Arnoldi equation can still have a small defect. A Ritz
+value from that basis can lie well outside the disk.
+
+The [Arnoldi iteration](../src/arnoldi.cpp) checks the newest normalized
+direction against all earlier directions every eight columns and before
+each restart. An inner product above 48 times double precision epsilon
+switches the rest of that search to two projection passes per column.
+Grouped expansions also stop. This costs no extra operator applications.
+
+Before using the retained Schur vectors $X$, the verifier checks every
+entry of $X^T X-I$ and $D^T X$. If any entry is nonfinite or exceeds
+$10^{-10}$ in magnitude, it discards the probe's roots and charges its
+work. This applies even when the search covered the full complement.
+An invalid basis can neither clear the result nor identify an intruder.
+
 The [verifier](../R/completeness_nonsym.R) also checks results from ordinary
 Arnoldi. Its extra recovery applies to automatic magnitude probes on real CSC
 matrices with 512–2,048 rows, at most 12 stored entries per row on average
@@ -75,12 +92,17 @@ root, with an unused output path for each run.
 ```sh
 Rscript --vanilla benchmarks/check-sparse-magnitude.R replay.csv replay screen
 Rscript --vanilla benchmarks/check-sparse-magnitude.R ordinary.csv replay ordinary
+Rscript --vanilla benchmarks/check-arnoldi-basis.R basis.csv
 ```
 
 The replay includes 252 original cases and 12 additional development
-regressions. The separate `confirm` study changes dimensions, ranks and seeds.
+regressions. The separate `confirm` and `validate` studies use 416 and
+520 matrices respectively, with different dimensions, ranks and seeds.
 Each matrix has a known spectrum. The check tries a deliberately incomplete
 set with repairs disabled, repeats it with real residual certification, and
 supplies a correct control. It matches complex roots once each, allows either
 member of a final conjugate pair at odd rank, and measures residuals directly.
-It reports withheld certificates separately from incorrect approvals.
+It reports withheld certificates separately from incorrect approvals and
+false rejections. The [basis check](../benchmarks/check-arnoldi-basis.R)
+measures orthogonality, the projected Arnoldi equation and a known upper
+bound on the modulus of every Ritz value in 794 searches.
