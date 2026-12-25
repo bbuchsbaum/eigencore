@@ -375,12 +375,50 @@ test_that("a guarded update counts both tails and includes any double retry", {
     expect_equal(a$factorizations, 2L + a$guarded_attempts - a$guarded_factors)
     expect_equal(fit$operator_columns, a$steps + a$residual_checks + a$probe_columns)
     if (a$guarded_attempts > 0L) {
-      expect_equal(a$guarded_attempts, 2L)
+      # The whole-factor guard goes straight to double on a close
+      # opposite end. The panel guard attempts both and retries one.
+      rounded <- !is.null(a$rounded_factor_bound)
+      expect_equal(a$guarded_attempts, if (rounded && gap < .01) 1L else 2L)
       expect_equal(a$guarded_factors, if (gap > .01) 2L else 1L)
       expect_equal(proof$guarded_factors, a$guarded_factors)
       expect_gt(proof$diagonal_guard, 0)
+      if (rounded) {
+        expect_equal(proof$rounded_factor_bound, a$rounded_factor_bound)
+        expect_gt(proof$rounded_factor_bound, 0)
+        expect_lte(proof$rounded_factor_bound, proof$diagonal_guard)
+      }
       expect_gt(proof$update_delta, 0)
       expect_gt(proof$cholesky_delta, proof$update_delta)
     }
+  }
+})
+
+test_that("a concentrated row can force a full-precision Cholesky retry", {
+  skip_on_cran()
+  n <- 769L
+  d <- .03 * sin(seq_len(n))
+  d[1:6] <- c(1, .94, .91, .89, .87, .85)
+  d[n] <- 0
+  A <- diag(d)
+  j <- 7:(n - 1L)
+  A[j, n] <- A[n, j] <- .955 / sqrt(length(j))
+  # The trailing arrow has norm at most .955 + .03. Its last row
+  # stresses the measured absolute error despite the small average spread.
+  fit <- eig_partial(A, 1L, largest(), seed = 554L, allow_dense_fallback = "never")
+  a <- fit$restart$edge_trial
+  proof <- fit$certificate$completeness
+  expect_true(fit$certificate$passed)
+  expect_identical(fit$certificate$target_completeness, "inertia_verified")
+  expect_true(proof$reused_cholesky)
+  expect_equal(fit$values, 1, tolerance = 1e-11)
+  expect_gt(abs(fit$vectors[1L, 1L]), 1 - 1e-9)
+  expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 2e-8)
+  expect_equal(proof$factorizations, a$factorizations)
+  expect_equal(a$factorizations, 1L + a$guarded_attempts - a$guarded_factors)
+  if (!is.null(a$rounded_factor_bound)) {
+    expect_equal(a$guarded_attempts, 1L)
+    expect_equal(a$guarded_factors, 0L)
+    expect_equal(a$factorizations, 2L)
+    expect_null(proof$rounded_factor_bound)
   }
 })

@@ -3447,7 +3447,7 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
                          "sign",           "shift",          "bump",
                          "deflator_norm2", "factor_norm2",   "single_steps", "corrections",
                          "guarded_attempts", "guarded_factors", "diagonal_guard", "update_width",
-                         "interior_values", "interior_residuals", ""};
+                         "interior_values", "interior_residuals", "rounded_factor_bound", ""};
   SEXP detail = PROTECT(mkNamed(VECSXP, names));
   SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
   SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
@@ -3468,7 +3468,10 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   SET_VECTOR_ELT(detail, 16, ScalarInteger(trial.guarded_attempts));
   SET_VECTOR_ELT(detail, 17, ScalarInteger(trial.guarded_factors));
   SET_VECTOR_ELT(detail, 18, ScalarReal(trial.diagonal_guard));
-  SET_VECTOR_ELT(detail, 19, ScalarInteger(guarded_cholesky::width));
+  SET_VECTOR_ELT(detail, 19, ScalarInteger(trial.rounded_width ? trial.rounded_width :
+                                          guarded_cholesky::width));
+  if (trial.rounded_width)
+    SET_VECTOR_ELT(detail, 22, ScalarReal(trial.rounded_bound));
   if (trial.interior.count) {
     const int count = trial.interior.count;
     SEXP values = PROTECT(allocVector(REALSXP, count));

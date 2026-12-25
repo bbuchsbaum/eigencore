@@ -1,3 +1,28 @@
+test_that("a rounded factor must fit its recorded diagonal allowance", {
+  # Exercise the verifier even on providers without the optional kernel.
+  n <- 769L
+  ctx <- list(kind = "dense", generalized = FALSE, complex = FALSE,
+              B = NULL, n = n, normA = 1)
+  x <- matrix(c(1, numeric(n - 1L)), n, 1L)
+  # The reference operator is diag(1, 0, ..., 0). Removing the first
+  # direction leaves no eigenvalue above the cutoff.
+  trial <- list(accepted = TRUE, factored = TRUE, guarded_attempts = 1L,
+                guarded_factors = 1L, factorizations = 1L,
+                sign = -1, shift = -.999, bump = .1,
+                deflator_norm2 = 1, factor_norm2 = n,
+                update_width = 128L, diagonal_guard = 2e-4)
+  verify <- function(bound) {
+    trial$rounded_factor_bound <- bound
+    eigencore:::inertia_deflated_cholesky_check(
+      ctx, "largest", 1, x, -1, 1e-12, 1e-10, -1, trial)
+  }
+  expect_true(verify(1e-4)$verified)
+  expect_true(verify(2e-4)$reused)
+  for (bad in c(-1e-4, 0, 2.001e-4, Inf, NA_real_, NaN)) {
+    expect_null(verify(bad))
+  }
+})
+
 test_that("deflated Cholesky reports the trace and smallest squared pivot", {
   factor_stats <- function(A, X, sign, shift, gamma) {
     .Call("eigencore_dense_deflated_cholesky", A, X, sign, shift, gamma,

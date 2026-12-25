@@ -3,6 +3,7 @@
 
 #include "lanczos_panels.h"
 #include "guarded_cholesky.h"
+#include "rounded_cholesky.h"
 
 // Included after the dense operator and the thick-restart result packer.
 // Only the automatic, exactly symmetric, one-pair route uses this trial.
@@ -14,7 +15,7 @@ namespace lanczos_edge {
 struct Projection {
   std::vector<double> z, diag, off, values, vectors, work;
   std::vector<int> iwork;
-  double theta = 0, gap = 0, estimate = 0;
+  double theta = 0, gap = 0, estimate = 0, opposite = 0;
   explicit Projection(int m)
       : z(m), diag(m), off(m), values(m), vectors(2 * m), work(20 * m), iwork(10 * m) {}
 
@@ -33,7 +34,14 @@ struct Projection {
                        work.data(), &lw, iwork.data(), &liw, &info FCONE FCONE);
       if (info || found != 2 || !R_FINITE(values[0]) || !R_FINITE(values[1]))
         return false;
-      if (kind == 3 && upper && std::abs(values[1]) <= std::abs(theta)) continue;
+      if (kind == 3 && upper) {
+        // Cost estimate only. The factorization tests both ends of A.
+        if (std::abs(values[1]) <= std::abs(theta)) {
+          opposite = std::abs(values[1]) + .5 * std::abs(e[m - 1] * vectors[2 * m - 1]);
+          continue;
+        }
+        opposite = std::abs(theta) + .5 * estimate;
+      }
       theta = values[upper];
       gap = values[1] - values[0];
       std::copy_n(vectors.data() + upper * m, m, z.data());
@@ -45,7 +53,8 @@ struct Projection {
 
 // Solve L L' x = b for one right-hand side. Update each trailing panel
 // using GEMV; only the small triangular diagonal blocks are sequential.
-inline void substitute(int n, const double* L, int ld, double* x) {
+template<class T, class Product>
+inline void substitute(int n, const T* L, int ld, T* x, Product gemv) {
   // Short diagonal solves leave more work to GEMV on Apple silicon.
 #if defined(__APPLE__) && defined(__aarch64__)
   constexpr int panel = 32;
@@ -54,29 +63,27 @@ inline void substitute(int n, const double* L, int ld, double* x) {
 #endif
   const int inc = 1;
   const char nt = 'N', trans = 'T';
-  const double minus = -1, plus = 1;
+  const T minus = -1, plus = 1;
   for (int j = 0; j < n; j += panel) {
     const int w = std::min(n - j, panel), h = n - j - w;
-    const double* M = L + static_cast<size_t>(j) * ld + j;
+    const T* M = L + static_cast<size_t>(j) * ld + j;
     for (int k = 0; k < w; ++k) {
-      const double* col = M + k * ld;
-      const double alpha = x[j + k] / col[k];
+      const T* col = M + k * ld;
+      const T alpha = x[j + k] / col[k];
       x[j + k] = alpha;
       for (int i = k + 1; i < w; ++i) x[j + i] -= alpha * col[i];
     }
     if (h)
-      F77_CALL(dgemv)(&nt, &h, &w, &minus, M + w, &ld, x + j, &inc, &plus, x + j + w,
-                      &inc FCONE);
+      gemv(&nt, &h, &w, &minus, M + w, &ld, x + j, &inc, &plus, x + j + w, &inc FCONE);
   }
   for (int last = n; last > 0; last -= panel) {
     const int w = std::min(last, panel), j = last - w, h = n - last;
-    const double* M = L + static_cast<size_t>(j) * ld + j;
+    const T* M = L + static_cast<size_t>(j) * ld + j;
     if (h)
-      F77_CALL(dgemv)(&trans, &h, &w, &minus, M + w, &ld, x + last, &inc, &plus, x + j,
-                      &inc FCONE);
+      gemv(&trans, &h, &w, &minus, M + w, &ld, x + last, &inc, &plus, x + j, &inc FCONE);
     for (int k = w - 1; k >= 0; --k) {
-      const double* col = M + k * ld;
-      double sum = 0;
+      const T* col = M + k * ld;
+      T sum = 0;
       for (int i = k + 1; i < w; ++i) sum += col[i] * x[j + i];
       x[j + k] = (x[j + k] - sum) / col[k];
     }
@@ -190,7 +197,8 @@ struct Search {
   Interior interior;
   bool factored = false;
   int guarded_attempts = 0, guarded_factors = 0;
-  double diagonal_guard = 0;
+  double diagonal_guard = 0, rounded_bound = 0;
+  int rounded_width = 0;
 
   Search(double* A, int n, int kind, double tol, double norm_a, DenseSpread spread)
       : op{{n, n, A}, nullptr, 12},
@@ -263,41 +271,59 @@ struct Search {
     return clean && !status;
   }
 
-  // Use the guarded factor only as a preconditioner. Project its inverse
-  // onto x-perp to cancel the rank-one update. Each correction starts with
-  // a fresh double residual of the current normalized vector.
+  // Precondition the measured double residual and project the step onto
+  // x-perp. Use Anderson acceleration on these corrections. If Delta F
+  // holds successive differences of corrections and Delta Z those of
+  // proposed iterates, keep Q = Delta F R^-1 and U = Delta Z R^-1. The
+  // least-squares update is then z - U Q' f. No normal equations are formed.
   template<class Solve>
   bool correct(Solve solve) {
-    std::vector<double> anchor = x, v = x, h(n), last(n), previous(n);
-    solve(anchor.data());
-    const double denom = krylov::dot(n, x.data(), anchor.data());
-    if (!(denom > 0 && R_FINITE(denom))) return false;
-    for (int i = 0; i < 8; ++i) {
+    constexpr int limit = 8;
+    std::vector<double> v = x, f(n), last(n), previous(n);
+    std::vector<double> Q(n * (limit - 1)), U(n * (limit - 1));
+    for (int i = 0; i < limit; ++i) {
       eigencore_check_interrupt();
-      h = ax;
-      solve(h.data());
-      const double c = krylov::dot(n, x.data(), h.data()) / denom;
+      f = ax;
+      solve(f.data());
+      const double along = krylov::dot(n, x.data(), f.data()) / x2;
       for (int j = 0; j < n; ++j) {
-        h[j] = sign * (h[j] - c * anchor[j]);
-        v[j] -= h[j];
+        f[j] = sign * (f[j] - along * x[j]);
+        v[j] -= f[j];
       }
-      // Anderson acceleration with one previous step. Minimize the norm
-      // of the affine combination of corrections, then mix the proposals
-      // with the same weight. A nearby second root can otherwise stall.
-      double weight = 0;
       if (i) {
-        for (int j = 0; j < n; ++j) last[j] = h[j] - last[j];
-        const double d = krylov::dot(n, last.data(), last.data());
-        if (!(d > 0 && R_FINITE(d))) return false;
-        weight = krylov::dot(n, last.data(), h.data()) / d;
-        if (!R_FINITE(weight)) return false;
+        double* q = Q.data() + (i - 1) * n;
+        double* u = U.data() + (i - 1) * n;
+        for (int j = 0; j < n; ++j) {
+          q[j] = f[j] - last[j];
+          u[j] = v[j] - previous[j];
+        }
+        const double initial = trl_norm2(q, n);
+        for (int pass = 0; pass < 2; ++pass) {
+          for (int k = 0; k < i - 1; ++k) {
+            const double* a = Q.data() + k * n;
+            const double* b = U.data() + k * n;
+            const double weight = krylov::dot(n, q, a);
+            for (int j = 0; j < n; ++j) {
+              q[j] -= weight * a[j];
+              u[j] -= weight * b[j];
+            }
+          }
+        }
+        const double norm = trl_norm2(q, n);
+        if (!(norm > 1e-12 * initial && R_FINITE(norm))) return false;
+        const double inv = 1. / norm;
+        for (int j = 0; j < n; ++j) {
+          q[j] *= inv;
+          u[j] *= inv;
+        }
       }
-      for (int j = 0; j < n; ++j) {
-        const double proposal = v[j];
-        v[j] -= weight * (proposal - previous[j]);
-        previous[j] = proposal;
+      previous = v;
+      for (int k = 0; k < i; ++k) {
+        const double weight = krylov::dot(n, f.data(), Q.data() + k * n);
+        const double* u = U.data() + k * n;
+        for (int j = 0; j < n; ++j) v[j] -= weight * u[j];
       }
-      last.swap(h);
+      last.swap(f);
       if (!normalize(n, v.data(), trl_norm2(v.data(), n))) return false;
       const double before = residual;
       if (accurate(v.data()) && sign * theta + 2 * residual < shift) {
@@ -314,7 +340,7 @@ struct Search {
   // a successful Cholesky bounds the second eigenvalue even though
   // the final eigenvector will differ from x. R checks the rounding
   // bound against the FINAL measured residual before using the proof.
-  bool refine(double gap) {
+  bool refine(double gap, double opposite) {
     sign = kind == 1 ? -1 : kind == 2 ? 1 : theta >= 0 ? -1 : 1;
     const double scale = std::max(std::abs(theta), gap);
     shift = sign * theta + std::max(2e-7, 20 * tol) * scale;
@@ -322,14 +348,16 @@ struct Search {
     x2 = krylov::dot(n, x.data(), x.data());
     if (!(bump > 0) || !R_FINITE(shift) || (kind == 3 && shift >= 0)) return false;
     const int ld = deflated_cholesky::stride(n);
-    std::unique_ptr<double[]> H(new (std::nothrow) double[static_cast<size_t>(ld) * n]);
-    if (!H) return false;
-    bool use_guard = guarded_cholesky::available(n, norm_a, tol);
-    constexpr int width = guarded_cholesky::width;
-    std::unique_ptr<float[]> scratch;
+    std::unique_ptr<double[]> H;
+    std::unique_ptr<float[]> single, scratch;
     std::vector<double> rows;
+    double allowance = 0.;
+    const auto* lib = rounded_cholesky::available(n, norm_a, tol);
+    const int width = lib ? rounded_cholesky::choose_width(
+        n, scale, spread.norm, gap, allowance) : 0;
+    bool use_guard = width || guarded_cholesky::available(n, norm_a, tol);
     if (use_guard) {
-      const int count = width * ld;
+      const int count = (width ? rounded_cholesky::strip : guarded_cholesky::width) * ld;
       scratch.reset(new (std::nothrow) float[count]);
       if (scratch) {
         rows.resize(n);
@@ -339,23 +367,49 @@ struct Search {
         use_guard = false;
       }
     }
+    // Keep at most one full triangle. Only the original matrix is shared
+    // across the two ends and across any retries.
+    const size_t entries = static_cast<size_t>(ld) * n;
     auto factor = [&](double direction, bool deflate, bool guarded) {
+      const bool rounded = guarded && width;
+      if (rounded && !single) {
+        H.reset();
+        single.reset(new (std::nothrow) float[entries]);
+        if (!single) return false;
+      } else if (!rounded && !H) {
+        single.reset();
+        H.reset(new (std::nothrow) double[entries]);
+        if (!H) return false;
+      }
       const auto begin = native_timer_now();
-      double out[3] = {}, guard = 0;
       ++factors;
-      if (guarded) {
-        ++guarded_attempts;
+      if (guarded) ++guarded_attempts;
+      double guard = 0., out[3] = {};
+      bool ok;
+      if (rounded) {
+        rounded_width = width;
+        guard = allowance;
+        rounded_cholesky::form(n, op.dense.values, deflate ? x.data() : nullptr,
+                               direction, shift, bump, guard, single.get(), ld);
+        double bound = 0.;
+        ok = rounded_cholesky::factor(*lib, n, width, single.get(), ld, scratch.get()) &&
+            rounded_cholesky::inspect(n, width, single.get(), ld, rows.data(), out[1], bound) &&
+            bound <= guard;
+        if (ok) rounded_bound = std::max(rounded_bound, bound);
+      } else if (guarded) {
         deflated_cholesky::form(n, op.dense.values, deflate ? 1 : 0, x.data(),
                                 direction, shift, deflate ? bump : 0, H.get(), ld);
         const int info = guarded_cholesky::factor(
             n, H.get(), ld, scratch.get(), rows.data(), guard);
         deflated_cholesky::inspect(n, H.get(), ld, info, out);
+        ok = out[0] == 0 && out[2] > 0;
       } else {
         deflated_cholesky::factor(n, op.dense.values, deflate ? 1 : 0, x.data(),
                                   direction, shift, deflate ? bump : 0, H.get(), ld, out);
+        ok = out[0] == 0 && out[2] > 0;
       }
       factor_seconds += native_timer_elapsed(begin);
-      if (out[0] != 0 || !(out[2] > 0)) return false;
+      if (!ok) return false;
       if (guarded) {
         ++guarded_factors;
         diagonal_guard = std::max(diagonal_guard, guard);
@@ -363,13 +417,21 @@ struct Search {
       frob2 = std::max(frob2, out[1]);
       return true;
     };
-    // Both sides of a magnitude request need a count. Each guarded
-    // failure retries that side only, starting from the original matrix.
-    if (kind == 3 && !(use_guard && factor(-sign, false, true)) &&
+    // A nearby opposite Ritz value can rule out a useful single-precision
+    // attempt. Always check that end, falling back to double independently.
+    const bool try_other = use_guard && (!width || std::abs(theta) - opposite >= allowance);
+    if (kind == 3 && !(try_other && factor(-sign, false, true)) &&
         !factor(-sign, false, false)) return false;
     auto solve = [&](double* y) {
       const auto start = native_timer_now();
-      substitute(n, H.get(), ld, y);
+      if (single) {
+        float* tmp = scratch.get();
+        for (int j = 0; j < n; ++j) tmp[j] = static_cast<float>(y[j]);
+        substitute(n, single.get(), ld, tmp, krylov::single_product());
+        for (int j = 0; j < n; ++j) y[j] = tmp[j];
+      } else {
+        substitute(n, H.get(), ld, y, &F77_CALL(dgemv));
+      }
       solve_seconds += native_timer_elapsed(start);
       ++solves;
     };
@@ -503,7 +565,7 @@ struct Search {
       if (ready && residual < trial_threshold &&
           !separated_dense_edge(spread, kind, theta, residual, x.data(), n) &&
           !isolated_pair(theta, residual)) {
-        if (refine(proj.gap)) return true;
+        if (refine(proj.gap, proj.opposite)) return true;
         if (panels.data) return false;
       }
       if (panels.data && (anchor || proj.estimate <= goal)) {

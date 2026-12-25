@@ -310,6 +310,7 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
       if (isTRUE(chol$guarded > 0L)) {
         record$guarded_factors <- chol$guarded
         record$diagonal_guard <- edge_trial$diagonal_guard
+        record$rounded_factor_bound <- edge_trial$rounded_factor_bound
         record$update_delta <- chol$update_delta
       }
       return(finish("inertia_verified"))
@@ -516,13 +517,16 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
     delta <- delta_for(a$shift, a$bump, a$factor_norm2, a$deflator_norm2)
     update_delta <- 0
     if (guarded > 0L) {
-      # Each rounded panel product plus its diagonal allowance dominates
-      # the exact product in the positive semidefinite order (see
-      # src/guarded_cholesky.h). In addition to the double triangular
-      # solves and diagonal factors, bound two double subtractions per
-      # update. The sum of panel product norms is at most twice ||L||_F^2.
-      # diagonal_guard sums the largest allowance in each panel.
-      if (!isTRUE(a$diagonal_guard > 0) || !isTRUE(a$update_width > 0)) return(NULL)
+      # A fully rounded triangle must cover the measured factor error
+      # with its initial diagonal subtraction. The mixed update instead
+      # subtracts a row allowance at every block. Both leave only double
+      # errors to charge. Allow two double subtractions per update and
+      # bound the sum of panel product norms by twice ||L||_F^2.
+      if (!isTRUE(is.finite(a$diagonal_guard) && a$diagonal_guard > 0) ||
+          !isTRUE(is.finite(a$update_width) && a$update_width > 0)) return(NULL)
+      bound <- a$rounded_factor_bound
+      if (!is.null(bound) &&
+          !isTRUE(is.finite(bound) && bound > 0 && bound <= a$diagonal_guard)) return(NULL)
       terms <- sqrt(n) * (ctx$normA + abs(a$shift) + a$diagonal_guard) +
         a$bump * a$deflator_norm2 + 2 * a$factor_norm2
       update_delta <- 2 * g(2 * ceiling(n / a$update_width)) * terms

@@ -75,7 +75,13 @@ test_that("dense scalar panels handle a short last panel on a known spectrum", {
     expect_lt(sqrt(sum((A %*% fit$vectors - top * fit$vectors)^2)) / top, 3e-8)
     expect_lte(fit$operator_bytes_allocated, 24 * 2^20)
     edge <- fit$restart$edge_trial
-    if (isTRUE(edge$guarded_attempts > 0L)) {
+    if (!is.null(edge$rounded_factor_bound)) {
+      # The triangle has a padded leading dimension of 1,424.
+      # A separate 128-column product and row allowances guard the factor.
+      search <- if (edge$single_steps > 0L) 4 * floor(n * (n + 192) / 2) else 0
+      expect_equal(fit$operator_allocations, 2 + (search > 0))
+      expect_equal(fit$operator_bytes_allocated, search + 4 * 1424 * 128 + 8 * n)
+    } else if (isTRUE(edge$guarded_attempts > 0L)) {
       # At n = 1411, the single-precision search packs 177 groups of
       # eight rows. The two extra buffers hold a 1424 by 96 single
       # panel and the double row allowances. No product buffer is needed.
