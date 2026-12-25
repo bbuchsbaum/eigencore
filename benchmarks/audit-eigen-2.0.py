@@ -53,15 +53,20 @@ REAL = comparison_panels((31, 32))
 DENSE_SETUP = comparison_panels((41, 42))
 DECAY = comparison_panels(range(43, 49), ("power085", "power115", "power165"))
 INTERIOR = comparison_panels((49, 50))
-CONCENTRATED = comparison_panels(range(51, 57), (
-    "power066", "power073", "power079", "power085", "power099", "mixed076"))
-SIZES = comparison_panels(range(33, 41), GENERAL + ("cov_mid", "indefinite", "lower", "decay"))
+POWER_CASES = ("power066", "power073", "power079", "power085", "power099", "mixed076")
+SIZE_CASES = GENERAL + ("cov_mid", "indefinite", "lower", "decay")
+CONCENTRATED = comparison_panels(range(51, 57), POWER_CASES)
+SIZES = comparison_panels(range(33, 41), SIZE_CASES)
+MAGNITUDE = comparison_panels((57, 58))
+DENSITY = comparison_panels(range(59, 67), SIZE_CASES)
+POWER_REPEAT = comparison_panels(range(67, 73), POWER_CASES)
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
 REPLAY = comparison_panels((14, 15))
 PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
-          **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED}
+          **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
+          **MAGNITUDE, **DENSITY, **POWER_REPEAT}
 
 
 @lru_cache(maxsize=None)
@@ -104,7 +109,7 @@ def check_build(builds, key, binary, label):
 
 
 def check_clock(panel, row, label):
-    if any(panel in study for study in (SIZES, DENSE_SETUP, DECAY, INTERIOR, CONCENTRATED)):
+    if PANELS[panel][0] >= 33:
         require(row.get("cpu_clock") == "getrusage", f"Wrong process clock for {label}")
     else:
         # Earlier comparison files predate the explicit clock field.
@@ -118,6 +123,23 @@ def check_spectrum(panel, sample, pos, row, label):
     elif panel in CONCENTRATED:
         j = sample - 51
         n = (893, 1195, 1537, 1879, 2221, 2581)[j]
+    elif panel in POWER_REPEAT:
+        j = sample - 67
+        n = (811, 1117, 1439, 1771, 2101, 2491)[j]
+    elif panel in DENSITY:
+        j = sample - 59
+        k = (4, 7, 10, 11, 11, 10, 7, 4)[j]
+        sizes = (5807 + 1141*j, 9811 + 1951*j, 557 + 203*j, 557 + 203*j,
+                 543 + 180*j, 543 + 180*j) + (798 + 237*j,) * 4
+        targets = ("LM", "LM", "LM", "LR" if j % 2 else "SR", "LM",
+                   "SR" if j % 2 else "LR", "LA", "LM", "SA", "LA")
+        # A general search may keep one extra root for a conjugate pair.
+        ranks = ((4,), (6,)) + ((k, k + 1),) * 4 + ((1,),) * 4
+        require(row["n"] == str(sizes[pos - 1]) and int(row["k"]) in ranks[pos - 1]
+                and row["target"] == targets[pos - 1]
+                and row["general"] == ("TRUE" if pos <= 6 else "FALSE"),
+                f"Wrong density study problem for {label}")
+        return
     else:
         return
     target = ("LA", "SA", "LM")[(pos - 1 + j) % 3]
@@ -233,6 +255,12 @@ def main():
                        help="Check the three builds and competitors on draws 49 and 50")
     group.add_argument("--concentrated", action="store_const", dest="study", const=CONCENTRATED,
                        help="Check five rates of decay and alternating signs on draws 51 through 56")
+    group.add_argument("--magnitude", action="store_const", dest="study", const=MAGNITUDE,
+                       help="Check the three builds and competitors on draws 57 and 58")
+    group.add_argument("--density", action="store_const", dest="study", const=DENSITY,
+                       help="Check size, rank and sparse density variation on draws 59 through 66")
+    group.add_argument("--power-repeat", action="store_const", dest="study", const=POWER_REPEAT,
+                       help="Check the six concentrated spectra on draws 67 through 72")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,

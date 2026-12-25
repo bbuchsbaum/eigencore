@@ -59,10 +59,10 @@ for panel in "$@"; do
             esac
             case "$draw" in
                 9|10) [ "$panel" != "prior$draw" ] || exit 2; n=18 ;;
-                14|15|2[1-9]|3[0-2]|41|42|49|50) n=18 ;;
-                3[3-9]|40) n=10 ;;
+                14|15|2[1-9]|3[0-2]|41|42|49|50|57|58) n=18 ;;
+                3[3-9]|40|59|6[0-6]) n=10 ;;
                 4[3-8]) n=3 ;;
-                5[1-6]) n=6 ;;
+                5[1-6]|6[7-9]|7[0-2]) n=6 ;;
                 *) echo "Unknown panel $panel" >&2; exit 2 ;;
             esac
             if [ "$draw" -ge 33 ] && [ ! -f "${EIGENCORE_BENCH_CLOCK:-}" ]; then

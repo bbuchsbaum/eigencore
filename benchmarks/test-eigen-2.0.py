@@ -79,7 +79,8 @@ class ThreeBuildComparison(unittest.TestCase):
         check("focus31", {}, "historical")
         check("prior33", {"cpu_clock": "getrusage"}, "paired")
         for panel in ("focus41", "prior42", "main43", "focus48",
-                      "focus49", "main50", "prior51", "focus56"):
+                      "focus49", "main50", "prior51", "focus56",
+                      "main57", "focus58", "prior59", "main66", "prior67", "focus72"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -95,7 +96,8 @@ class ThreeBuildComparison(unittest.TestCase):
         for group, draws in (("LEADING", (21, 22)), ("VALIDATION", (23, 24)),
                              ("FOLLOWUP", (25, 26)), ("EXTREMES", (27, 28)),
                              ("EDGE", (29, 30)), ("REAL", (31, 32)),
-                             ("DENSE_SETUP", (41, 42)), ("INTERIOR", (49, 50))):
+                             ("DENSE_SETUP", (41, 42)), ("INTERIOR", (49, 50)),
+                             ("MAGNITUDE", (57, 58))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
@@ -111,16 +113,44 @@ class ThreeBuildComparison(unittest.TestCase):
                     self.assertEqual(methods[0], ["upstream", "eigencore"])
 
     def test_size_study_keeps_both_builds_and_every_external_setting(self):
-        self.assertEqual(len(audit["SIZES"]), 24)
-        for sample in range(33, 41):
+        self.assertFalse(set(audit["SIZES"]) & set(audit["DENSITY"]))
+        for name, start in (("SIZES", 33), ("DENSITY", 59)):
+            self.check_sizes(audit[name], start)
+
+    def check_sizes(self, panels, start):
+        self.assertEqual(len(panels), 24)
+        for sample in range(start, start + 8):
             for prefix in ("main", "prior", "focus"):
                 name = f"{prefix}{sample}"
-                draw, reps, cases = audit["SIZES"][name]
+                draw, reps, cases = panels[name]
                 self.assertEqual(draw, sample)
                 self.assertEqual(cases, audit["GENERAL"] + ("cov_mid", "indefinite", "lower", "decay"))
                 extended = prefix == "focus"
                 timed = reps * sum(len(audit["schedule"](name, case, extended)) for case in cases)
                 self.assertEqual(timed, 462 if extended else 120)
+
+    def test_density_study_validates_the_target_and_conjugate_boundary(self):
+        check = audit["check_spectrum"]
+        for sample, sizes, rank, sparse_side, dense_side in (
+                (59, (5807, 9811, 557, 543, 798), 4, "SR", "LR"),
+                (64, (11512, 19566, 1572, 1443, 1983), 10, "LR", "SR"),
+                (66, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR")):
+            name = f"focus{sample}"
+            a, b, sp, de, sym = sizes
+            ns = (a, b, sp, sp, de, de, sym, sym, sym, sym)
+            ranks = (4, 6) + (rank,) * 4 + (1,) * 4
+            targets = ("LM", "LM", "LM", sparse_side, "LM", dense_side, "LA", "LM", "SA", "LA")
+            for pos, (n, k, target) in enumerate(zip(ns, ranks, targets), 1):
+                row = dict(n=str(n), k=str(k), target=target, general="TRUE" if pos <= 6 else "FALSE")
+                check(name, sample, pos, row, name)
+                allowed_extra = 3 <= pos <= 6
+                if allowed_extra:
+                    check(name, sample, pos, dict(row, k=str(k + 1)), name)
+                bad_rank = str(k + 2 if allowed_extra else k + 1)
+                for col, value in (("target", "SM"), ("n", "0"), ("k", bad_rank),
+                                   ("general", "FALSE" if pos <= 6 else "TRUE")):
+                    with self.assertRaisesRegex(ValueError, "density"):
+                        check(name, sample, pos, dict(row, **{col: value}), name)
 
     def test_decay_study_keeps_every_exponent_and_external_setting(self):
         self.assertEqual(len(audit["DECAY"]), 18)
@@ -135,16 +165,20 @@ class ThreeBuildComparison(unittest.TestCase):
                 self.assertEqual(timed, 126 if external else 36)
 
     def test_concentrated_spectra_are_separate_and_keep_target_and_size(self):
-        panels = audit["CONCENTRATED"]
+        self.assertFalse(set(audit["CONCENTRATED"]) & set(audit["POWER_REPEAT"]))
+        self.check_power(audit["CONCENTRATED"], 51, (893, 1195, 1537, 1879, 2221, 2581))
+        self.check_power(audit["POWER_REPEAT"], 67, (811, 1117, 1439, 1771, 2101, 2491))
+
+    def check_power(self, panels, start, sizes):
         self.assertEqual(len(panels), 18)
         self.assertFalse(set(panels) & set(audit["DECAY"]))
         cases = ("power066", "power073", "power079", "power085", "power099", "mixed076")
-        for j, n in enumerate((893, 1195, 1537, 1879, 2221, 2581)):
+        for j, n in enumerate(sizes):
             for prefix in ("main", "prior", "focus"):
-                name = f"{prefix}{51 + j}"
+                name = f"{prefix}{start + j}"
                 external = prefix == "focus"
                 sample, reps, ids = panels[name]
-                self.assertEqual((sample, ids), (51 + j, cases))
+                self.assertEqual((sample, ids), (start + j, cases))
                 timed = reps * sum(len(audit["schedule"](name, case, external)) for case in cases)
                 self.assertEqual(timed, 252 if external else 72)
                 targets = (("LA", "SA", "LM"), ("SA", "LM", "LA"), ("LM", "LA", "SA"))
