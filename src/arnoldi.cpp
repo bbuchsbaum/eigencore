@@ -666,6 +666,14 @@ static void arnoldi_project_original(CSCOperator* At, int n, int p,
   }
 }
 
+struct SparseArnoldiFilter {
+  krylov::ArnoldiRows rows;
+  int degree;
+  bool taylor;
+  double* scratch;
+  CSCOperator* original_t;
+};
+
 static SEXP native_krylov_schur_impl(void* impl,
                                      EigencoreApplyFn apply,
                                      int64_t n64,
@@ -678,7 +686,7 @@ static SEXP native_krylov_schur_impl(void* impl,
                                      const double* D = nullptr,
                                      int dcols = 0,
                                      int subspace_limit = 0,
-                                     CSCOperator* original_t = nullptr,
+                                     const SparseArnoldiFilter* trial = nullptr,
                                      bool allow_panels = false,
                                      double start_edge = 0., int start_steps = 0) {
   if (n64 < 1 || max_subspace < 1 || k < 1) {
@@ -734,7 +742,7 @@ static SEXP native_krylov_schur_impl(void* impl,
   // For a few short sparse Krylov vectors the blocked loops cost less
   // than two Accelerate calls per pass. Keep BLAS for wider projections.
   int local_width = 0;
-  if ((original_t || apply == krylov::apply_arnoldi_csc) &&
+  if ((trial || apply == krylov::apply_arnoldi_csc) &&
       n >= 384 && n <= 4096 && krylov::arm_accelerate()) {
     local_width = std::min(40, 65536 / n);
   }
@@ -1045,6 +1053,19 @@ static SEXP native_krylov_schur_impl(void* impl,
     state.nconv = nconv;
     converged = (nconv >= k) || (m == n_eff);
 
+    // A power preserves modulus order. Once converged, only project
+    // the leading Schur blocks needed for extraction on A. Keep all
+    // roots within 5% of the powered cutoff (including possible aliases)
+    // and require the whole prefix to meet the coupling tolerance.
+    // Taylor magnitudes need not preserve real-part order.
+    if (trial && !trial->taylor && nconv >= k && p > k) {
+      const double edge = coeff[order[k - 1]];
+      int keep = p;
+      while (keep > k && coeff[keep - 1] < .95 * edge) --keep;
+      if (keep < p && T[keep + static_cast<int64_t>(keep - 1) * m] != 0.) ++keep;
+      if (keep < p && arnoldi_norm2(keep, bq) <= tol * edge) p = keep;
+    }
+
     state.schur_seconds += native_timer_elapsed(schur_start);
     auto restart_start = native_timer_now();
     // 5. Truncate to the leading p Schur vectors: V_p <- V_m Q_p, keep the
@@ -1107,12 +1128,12 @@ static SEXP native_krylov_schur_impl(void* impl,
   }
   state.size = p;
 
-  const int cols = original_t ? p : p + 1;
+  const int cols = trial ? p : p + 1;
   SEXP V_ = PROTECT(allocMatrix(REALSXP, n, cols));
-  SEXP H_ = PROTECT(allocMatrix(REALSXP, original_t ? 2 * p : p + 1, p));
+  SEXP H_ = PROTECT(allocMatrix(REALSXP, trial ? 2 * p : p + 1, p));
   std::copy_n(V, n_sz * cols, REAL(V_));
-  if (original_t) {
-    arnoldi_project_original(original_t, n, p, V, Wbuf, REAL(H_), tmp, gees_work, lwork);
+  if (trial) {
+    arnoldi_project_original(trial->original_t, n, p, V, Wbuf, REAL(H_), tmp, gees_work, lwork);
   } else {
     for (int col = 0; col < p; ++col) {
       std::copy_n(S + static_cast<size_t>(col) * lds, p + 1,
@@ -1676,13 +1697,6 @@ extern "C" SEXP eigencore_arnoldi_ks_csc(SEXP i_, SEXP p_, SEXP x_, SEXP dim_,
 // A bounded search for a trial space on very sparse matrices. The
 // polynomial is applied one product at a time, never assembled. Its
 // roots and residuals are discarded before extraction on the original A.
-struct SparseArnoldiFilter {
-  krylov::ArnoldiRows rows;
-  int degree;
-  bool taylor;
-  double* scratch;
-};
-
 static int arnoldi_filtered_apply(void* impl, EigencoreTranspose op, int64_t cols,
                                   const double* x, int64_t ldx, double alpha,
                                   double beta, double* y, int64_t ldy,
@@ -1732,11 +1746,11 @@ extern "C" SEXP eigencore_arnoldi_ks_filter(SEXP i_, SEXP p_, SEXP x_, SEXP dim_
   for (int i = 0; i < nnz; ++i) scaled[i] = scale * original.values[i];
   CSCOperator matrix = {n, n, original.row_idx, original.col_ptr, scaled};
   SparseArnoldiFilter filter = {{&matrix, true}, degree, asLogical(taylor_) == TRUE,
-    reinterpret_cast<double*>(R_alloc(n, sizeof(double)))};
+    reinterpret_cast<double*>(R_alloc(n, sizeof(double))), &original};
   return native_krylov_schur_impl(
     &filter, arnoldi_filtered_apply, n, REAL(start_), asInteger(k_), asInteger(m_),
     {ARNOLDI_TARGET_LARGEST_MAGNITUDE, nullptr, 0}, asReal(tol_), asInteger(maxit_),
-    nullptr, 0, 0, &original
+    nullptr, 0, 0, &filter
   );
   EIGENCORE_ENTRY_END
 }

@@ -175,6 +175,30 @@ test_that("the retained trial space preserves residuals on the unscaled operator
   }
 })
 
+test_that("a final power projection keeps split and nearby conjugate pairs", {
+  set.seed(6749)
+  bulk <- runif(253, .7, 1.2) * exp(1i * runif(253, 0, pi))
+  start <- rnorm(512)
+  for (ratio in c(.92, .999)) {
+    roots <- c(2.3, 2, 2 * ratio) * exp(1i * c(.17, .43, .62))
+    op <- as_operator(filter_blocks(c(roots, bulk)))
+    plan <- plan_solver(eigen_problem(op, target = largest_magnitude()),
+                        k = 3L, left_vectors = "none")
+    filter <- plan$controls$polynomial_trial
+    z <- eigencore:::sparse_arnoldi_trial_space(op, start, 3L, filter, 1e-8)
+    expect_true(z$converged)
+    m <- ncol(z$V)
+    expect_lt(m, 10L)
+    expect_equal(z$matvecs, filter$width * filter$degree + m)
+    # The third root splits a conjugate pair. At the tighter spacing
+    # a third complete pair must also survive the original projection.
+    need <- if (ratio == .92) roots[1:2] else roots
+    theta <- eigen(z$H[seq_len(m), ], symmetric = FALSE, only.values = TRUE)$values
+    expect_true(all(rowSums(Mod(outer(c(need, Conj(need)), theta, "-")) < 1e-8) == 1L))
+    expect_equal(crossprod(z$V), diag(m), tolerance = 1e-11)
+  }
+})
+
 test_that("projection on A distinguishes aliases of the search polynomial", {
   for (degree in c(7L, 13L)) {
     set.seed(842)

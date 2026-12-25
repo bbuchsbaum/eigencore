@@ -5,6 +5,23 @@ eigenvector equation. It cannot tell us whether a more preferred root is
 missing. In particular, a ring of complex roots can give two searches
 the same easy-to-resolve pairs while a larger pair lies in a crowded arc.
 
+## Extracting vectors from the power trial
+
+The [primary trial](../R/arnoldi_filter.R) uses a scaled thirteenth power
+to separate moduli. It keeps extra directions across all restarts. After
+convergence the [Schur reduction](../src/arnoldi.cpp) can drop trailing
+blocks before computing the projection on the original matrix. It keeps
+the entire prefix through the last root within 5% of the powered cutoff
+or above it, including both members of each conjugate pair. If the norm
+of the prefix's residual row exceeds the requested tolerance times the
+powered cutoff, the full window stays in use.
+
+This is a work-saving heuristic. Different roots can have the same
+thirteenth power. The solver still extracts and certifies on the original
+matrix and requires the independent check below. A failed trial returns
+to ordinary Arnoldi. The real-part Taylor filter keeps the full window
+because its modulus can change the ordering by real part.
+
 ## Starting the independent search
 
 Let $D$ be the real orthonormal basis of the returned invariant subspace,
@@ -93,6 +110,7 @@ root, with an unused output path for each run.
 Rscript --vanilla benchmarks/check-sparse-magnitude.R replay.csv replay screen
 Rscript --vanilla benchmarks/check-sparse-magnitude.R ordinary.csv replay ordinary
 Rscript --vanilla benchmarks/check-arnoldi-basis.R basis.csv
+Rscript --vanilla benchmarks/check-power-trials.R power.csv
 ```
 
 The replay includes 252 original cases and 12 additional development
@@ -106,3 +124,9 @@ It reports withheld certificates separately from incorrect approvals and
 false rejections. The [basis check](../benchmarks/check-arnoldi-basis.R)
 measures orthogonality, the projected Arnoldi equation and a known upper
 bound on the modulus of every Ritz value in 794 searches.
+
+The [full-solve check](../benchmarks/check-power-trials.R) starts from
+scratch on 240 sparse matrices with known spectra and ranks 3 through 12.
+It covers split conjugate pairs, close neighbors and coincident powers.
+It checks the returned set and residuals even when the independent probe
+withholds a certificate, and reports those cases separately.
