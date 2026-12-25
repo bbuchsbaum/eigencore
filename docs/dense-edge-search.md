@@ -6,6 +6,23 @@ It keeps the cold random vector generated in
 [reference_lanczos.R](../R/reference_lanczos.R). User starts, restart spaces,
 explicit methods and requests with certification disabled bypass this trial.
 
+## Checking the input
+
+For an immediate `eig_partial()` on a plain square double matrix of order
+512 or more, the solver can compare each group of 128 columns with its
+transpose while [computing the matrix identity](../src/identity_hash.cpp).
+The first off-diagonal pair and the first diagonal block can rule this out
+early. Only a finite, exactly symmetric matrix keeps the proposed identity
+and column statistics. The digest has the same input order and attributes
+as the ordinary operator identity. There is no cache shared across inputs.
+
+After a mismatch, the [relative test](../src/dense_symmetry.h) skips only
+columns already verified exactly. It still takes the largest absolute
+entry over the whole matrix. A matrix within the relative tolerance can
+be classified as Hermitian, but only exact symmetry enables the scalar
+trial. The separate `as_operator()` and `eigen_problem()` constructors
+still defer identity resolution.
+
 ## When to pack the matrix
 
 The search can multiply a packed triangle in single precision. The ordinary

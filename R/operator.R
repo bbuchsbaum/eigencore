@@ -164,12 +164,39 @@ as_operator.matrix <- function(x, ...) {
   # One native pass decides finiteness and (relative-tolerance) symmetry;
   # an R-level all(is.finite(x)) plus a separate symmetry scan used to
   # dominate plan-time cost for large dense input.
-  flags <- dense_finite_symmetric(x)
+  checked_dense_operator(x, dense_finite_symmetric(x), screen_finite)
+}
+
+checked_dense_operator <- function(x, flags, screen_finite = TRUE) {
   if (screen_finite && !flags[[1L]]) {
     stop("Matrix input contains NA, NaN, or Inf entries.", call. = FALSE)
   }
   dense_double_operator(x, flags[[2L]], flags[[3L]])
 }
+
+# eig_partial() needs a plan identity immediately. Try a Hermitian payload
+# on plain square doubles and keep it only after checking every entry.
+# Other inputs take the usual S3 path, including the tolerance test.
+eigen_plan_source <- function(x) {
+  if (is.object(x) || isS4(x) || !is.double(x) || !is.matrix(x) ||
+      nrow(x) < 512L || ncol(x) != nrow(x) || !isTRUE(x[2L] == x[nrow(x) + 1L])) {
+    return(x)
+  }
+  proto <- list(dim = dim(x), dtype = "double", structure = hermitian(),
+                metadata = dense_double_metadata(x))
+  scan <- .Call(eigencore_dense_exact_identity, builtin_operator_identity_payload(proto), x)
+  # On a mismatch or overflow the native code returns the ordinary
+  # validation flags. No provisional digest or norms escape that path.
+  if (is.logical(scan)) return(checked_dense_operator(x, scan))
+  op <- dense_double_operator(x, TRUE, TRUE)
+  cache_dense_statistics(op, scan)
+  op$cache$resolved_identity <- builtin_identity_from_digest(
+    scan[[1L]], op$dim, op$dtype, op$structure$kind
+  )
+  op
+}
+
+dense_double_metadata <- function(x) list(source = x, native = TRUE)
 
 # Keep the prechecked constructor internal. as_operator() must always screen
 # its input, even if a caller passes extra arguments through the generic.
@@ -186,7 +213,7 @@ dense_double_operator <- function(x, symmetric, exact) {
     dtype = "double",
     structure = if (symmetric) hermitian() else general(),
     name = "dense_matrix",
-    metadata = list(source = x, native = TRUE)
+    metadata = dense_double_metadata(x)
   )
   # Exact symmetry controls the dense Lanczos route. Keep this construction
   # fact with the operator. The session memo can clear between plan and solve.
@@ -754,7 +781,7 @@ operator_source_matrix <- function(A) {
 
 #' @keywords internal
 #' Finiteness and symmetry of a double matrix in one native pass: returns
-#' c(all_finite, is_symmetric) with the semantics of is_square_symmetric().
+#' c(all_finite, is_symmetric, exactly_symmetric) using the relative tolerance.
 dense_finite_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
   .Call("eigencore_dense_finite_symmetric", x, as.numeric(tol), PACKAGE = "eigencore")
 }

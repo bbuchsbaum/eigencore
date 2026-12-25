@@ -9,6 +9,7 @@
 #include <vector>
 #include "eigencore_common.h"
 #include "real_norm.h"
+#include "dense_symmetry.h"
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/BLAS.h>
@@ -1077,54 +1078,11 @@ extern "C" SEXP eigencore_dense_is_symmetric(SEXP A_, SEXP tol_) {
 }
 
 // The common exact case needs neither a scale nor a maximum difference.
-// Compare each tile with its transpose, checking both the diagonal and
-// off-diagonal entries for finiteness. A mismatch falls through to the
-// relative-tolerance test, which still inspects the whole matrix.
-static bool dense_finite_exact(const double* A, int64_t n) {
-  if (n > 1 && A[1] != A[n]) return false;
-  constexpr int64_t tile = 256;
-  constexpr int64_t width = 8;
-  constexpr int rows = 2;
-  static_assert(tile % width == 0 && width % rows == 0, "Incomplete row group");
-  for (int64_t jb = 0; jb < n; jb += tile) {
-    const int64_t je = std::min(jb + tile, n);
-    for (int64_t ib = 0; ib <= jb; ib += tile) {
-      std::uint64_t mismatch[rows][width] = {};
-      int64_t j = jb;
-      // Read consecutive entries of the transpose together. Subtraction
-      // rejects nonfinite matching entries too (Inf - Inf gives NaN).
-      for (; j <= je - width; j += width) {
-        const int64_t ie = ib == jb ? j + width : ib + tile;
-        for (int64_t i = ib; i < ie; i += rows) {
-          for (int w = 0; w < width; ++w) {
-            for (int r = 0; r < rows; ++r) {
-              const double d = A[i + r + (j + w) * n] - A[j + w + (i + r) * n];
-              // Accumulate independent pairs without a comparison per entry.
-              // Ignore the sign bit of binary64 so both zeros count as equal.
-              std::uint64_t bits;
-              if constexpr (sizeof(d) == sizeof(bits) && std::numeric_limits<double>::is_iec559) {
-                std::memcpy(&bits, &d, sizeof(bits));
-              } else {
-                bits = d != 0.0;
-              }
-              mismatch[r][w] |= bits;
-            }
-          }
-        }
-      }
-      std::uint64_t bad = 0;
-      for (const auto& row : mismatch)
-        for (auto bits : row) bad |= bits << 1;
-      if (bad) return false;
-      for (; j < je; ++j) {
-        const int64_t ie = ib == jb ? j + 1 : ib + tile;
-        for (int64_t i = ib; i < ie; ++i) {
-          if (A[i + j * n] - A[j + i * n] != 0.0) return false;
-        }
-      }
-    }
-  }
-  return true;
+static int64_t dense_exact_prefix(const double* A, int64_t n) {
+  if (n > 1 && A[1] != A[n]) return 0;
+  for (int64_t j = 0; j < n; j += 256)
+    if (!dense_exact_panel<256>(A, n, j)) return j;
+  return n;
 }
 
 // eigs_sym() reads just the selected triangle, including the diagonal.
@@ -1137,7 +1095,7 @@ extern "C" SEXP eigencore_dense_from_triangle(SEXP A_, SEXP lower_) {
     error("Expected a square double matrix.");
   const int64_t n = nrows(A_);
   const bool lower = asLogical(lower_) == TRUE;
-  if (dense_finite_exact(REAL(A_), n)) return A_;
+  if (dense_exact_prefix(REAL(A_), n) == n) return A_;
   SEXP out = PROTECT(duplicate(A_));
   double* x = REAL(out);
   constexpr int64_t tile = 64;
@@ -1183,35 +1141,8 @@ extern "C" SEXP eigencore_dense_finite_symmetric(SEXP A_, SEXP tol_) {
     n = INTEGER(dimA)[0];
     square = (n == INTEGER(dimA)[1]);
   }
-  bool finite = true;
-  bool symmetric = false;
-  bool exact = false;
-  if (square && n >= 256 && dense_finite_exact(A, n)) {
-    symmetric = exact = true;
-  } else {
-    double scale = 0.0;
-    finite = real_norm::finite_scale(A, len, scale);
-    if (square && finite) {
-      symmetric = exact = true;
-      const double threshold = tol * scale;
-      for (int64_t j = 1; j < n && symmetric; ++j) {
-        for (int64_t i = 0; i < j; ++i) {
-          const double diff = std::abs(A[i + j * n] - A[j + i * n]);
-          if (diff != 0.0) exact = false;
-          if (diff > threshold) {
-            symmetric = false;
-            break;
-          }
-        }
-      }
-    }
-  }
-  SEXP out = PROTECT(allocVector(LGLSXP, 3));
-  LOGICAL(out)[0] = finite ? TRUE : FALSE;
-  LOGICAL(out)[1] = symmetric ? TRUE : FALSE;
-  LOGICAL(out)[2] = exact ? TRUE : FALSE;
-  UNPROTECT(1);
-  return out;
+  const int64_t verified = square && n >= 256 ? dense_exact_prefix(A, n) : 0;
+  return dense_symmetry_flags(A, len, square, n, tol, verified);
   EIGENCORE_ENTRY_END
 }
 

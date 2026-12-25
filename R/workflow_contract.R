@@ -304,6 +304,14 @@ builtin_identity_from_digest <- function(digest, dim, dtype, structure_kind) {
 }
 
 #' @keywords internal
+cache_dense_statistics <- function(op, scan) {
+  operator_memoised_value(op, "two_norm_structural_bound",
+                          cert_norm_bound(max(scan[[2L]]), source = "column_norms"))
+  operator_memoised_value(op, "frobenius_norm_exact", residual_norm(scan[[2L]]))
+  operator_memoised_value(op, "dense_one_norm", scan[[3L]])
+}
+
+#' @keywords internal
 builtin_identity_from_parts <- function(dim, dtype, structure, metadata, cache = NULL) {
   proto <- list(
     dim = as.integer(dim),
@@ -326,10 +334,7 @@ builtin_identity_from_parts <- function(dim, dtype, structure, metadata, cache =
     if (!is.null(scan[[2L]])) {
       proto$cache <- cache
       proto$apply <- cache$wrapped_apply
-      operator_memoised_value(proto, "two_norm_structural_bound",
-                              cert_norm_bound(max(scan[[2L]]), source = "column_norms"))
-      operator_memoised_value(proto, "frobenius_norm_exact", residual_norm(scan[[2L]]))
-      operator_memoised_value(proto, "dense_one_norm", scan[[3L]])
+      cache_dense_statistics(proto, scan)
     }
   } else {
     digest <- stable_raw_hash(payload)

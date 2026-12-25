@@ -89,7 +89,7 @@ eig_partial <- function(A, k = NULL, target = largest(), B = NULL, method = auto
     on.exit(restore_random_seed(seed_state), add = TRUE)
     set.seed(seed)
   }
-  P <- eigen_problem(A, metric = B, target = target,
+  P <- eigen_problem(eigen_plan_source(A), metric = B, target = target,
                      transform = if (is_transform_method(method)) method else NULL)
   solve(P, k = k, method = method, tol = tol, maxit = maxit, vectors = vectors,
         certify = certify, allow_dense_fallback = allow_dense_fallback,

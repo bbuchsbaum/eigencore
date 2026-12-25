@@ -7,6 +7,7 @@ stopifnot(length(args) == 1L, !file.exists(args[1L]),
 cat(find.package("eigencore"), sessionInfo()$BLAS, "\n")
 set.seed(8319312L)
 scan <- function(x, A) .Call("eigencore_dense_identity", x, A, PACKAGE = "eigencore")
+exact <- function(x, A) .Call("eigencore_dense_exact_identity", x, A, PACKAGE = "eigencore")
 hash <- eigencore:::stable_raw_hash
 same <- function(x, y) identical(x, y, num.eq = FALSE, single.NA = FALSE)
 
@@ -27,6 +28,12 @@ run <- function(n) {
   for (j in 0:3) {
     x <- list(numeric(j), list(A = A), after = c(NA_real_, NaN, -0, Inf, -Inf, pi))
     z <- scan(x, A)
+    eager <- exact(x, A)
+    if (n %% 2L == 0L) {
+      stopifnot(same(eager, z))
+    } else {
+      stopifnot(identical(eager, eigencore:::dense_finite_symmetric(A)))
+    }
     d[j + 1L] <- z[[1L]]
     stopifnot(identical(z[[1L]], hash(x)), same(z[[2L]], norms), same(z[[3L]], one))
   }
@@ -45,6 +52,7 @@ run <- function(n) {
     A[n + 1L - j, n] <- bad[j]
     x <- list(numeric(j), A, "end")
     z <- scan(x, A)
+    stopifnot(identical(exact(x, A), eigencore:::dense_finite_symmetric(A)))
     special[j] <- z[[1L]]
     stopifnot(identical(z, list(hash(x), NULL, NULL)))
     A[n + 1L - j, n] <- -0

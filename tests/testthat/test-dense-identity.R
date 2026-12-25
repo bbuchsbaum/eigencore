@@ -127,3 +127,68 @@ test_that("cached column statistics do not follow a changed operator", {
   expect_identical(operator_identity(restored$problem$A), identity)
   expect_identical(operator_identity(restored), operator_identity(plan))
 })
+
+test_that("immediate dense inputs keep the ordinary plan identity and source checks", {
+  set.seed(90613)
+  prepare <- eigencore:::eigen_plan_source
+  for (n in c(512L, 519L, 641L)) {
+    M <- matrix(rnorm(n * n), n)
+    A <- M + t(M)
+    A[n, 1L] <- -0
+    A[1L, n] <- 0
+    dimnames(A) <- list(as.character(seq_len(n)), NULL)
+    attr(A, "description") <- list(n, "sample")
+    ref <- as_operator(A)
+    expect_null(ref$cache$resolved_identity)
+    op <- prepare(A)
+    expect_true(eigencore:::dense_exact_symmetric_flag(op))
+    expect_identical(op$cache$resolved_identity, operator_identity(ref))
+    expect_identical(operator_identity(op)$revision, eigencore:::stable_raw_hash(
+      eigencore:::builtin_operator_identity_payload(op)))
+    expect_identical(eigencore:::dense_lanczos_spread(op, A),
+                     eigencore:::dense_lanczos_spread(ref, A))
+    expect_identical(eigencore:::inertia_context(op)$normA,
+                     .Call("eigencore_dense_one_norm", A, PACKAGE = "eigencore"))
+    changed <- op
+    changed$metadata$source[n, n] <- 0
+    expect_false(identical(operator_identity(changed), operator_identity(op)))
+    expect_true(is.na(eigencore:::dense_exact_symmetric_flag(changed)))
+  }
+  for (x in list(diag(511L), matrix(1, 512, 513), matrix(1L, 512, 512),
+                 structure(diag(512L), class = "custom"), as_operator(diag(3L)))) {
+    expect_identical(prepare(x), x)
+  }
+})
+
+test_that("a late mismatch retains the global scale and never promotes approximate symmetry", {
+  prepare <- eigencore:::eigen_plan_source
+  exact <- eigencore:::dense_exact_symmetric_flag
+  n <- 521L
+  for (scale in c(2^-500, 1, 2^500)) {
+    A <- diag(scale, n)
+    A[1L, 1L] <- 32 * scale
+    eps <- sqrt(.Machine$double.eps) * A[1L, 1L]
+    for (j in c(3L, 128:129, 256:257, 511:513, 520:521)) {
+      B <- A
+      B[2L, j] <- eps
+      op <- prepare(B)
+      expect_identical(op$structure$kind, "hermitian")
+      expect_false(exact(op))
+      expect_identical(operator_identity(op), operator_identity(as_operator(B)))
+      B[j, 2L] <- -eps
+      op <- prepare(B)
+      expect_identical(op$structure$kind, "general")
+      expect_false(exact(op))
+      expect_identical(operator_identity(op), operator_identity(as_operator(B)))
+    }
+  }
+  A <- diag(n)
+  A[129L, 129L] <- .Machine$double.xmax
+  expect_true(exact(prepare(A)))
+  for (bad in c(NA_real_, Inf, NaN, -Inf)) {
+    A[n, 1L] <- A[1L, n] <- bad
+    expect_error(eig_partial(A, 1L), "NA, NaN, or Inf")
+    A[1L, n] <- 0
+    expect_error(prepare(A), "NA, NaN, or Inf")
+  }
+})

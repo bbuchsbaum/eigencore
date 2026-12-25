@@ -39,6 +39,7 @@
 #include <vector>
 #include "eigencore_common.h"
 #include "real_norm.h"
+#include "dense_symmetry.h"
 #include <Rversion.h>
 
 
@@ -104,6 +105,7 @@ struct DenseStats {
   double* norms;
   double one = 0.;
   bool ready = false;
+  int verified = -1;  // Opt in at zero for the eager eigen solver.
 };
 
 class StreamHash {
@@ -131,17 +133,14 @@ class StreamHash {
     const double* data = REAL_RO(x);
     if (stats_ && stats_->source == x && !stats_->ready) {
       // A finite sum of squares rules out NaNs. On overflow or a
-      // nonfinite input discard the scan and use canonical_double_bits,
-      // including R's distinct representation of NA, as usual.
-      const StreamHash saved = *this;
-      const int n = Rf_nrows(x);
-      int j = 0;
-      for (; j < n; ++j) {
-        if ((j & 255) == 0) eigencore_check_interrupt();
-        if (!dense_column(data + static_cast<R_xlen_t>(j) * n, n, stats_->norms[j]))
-          break;
+      // nonfinite input the ordinary digest falls back to canonical
+      // words. A tentative symmetric digest is discarded altogether.
+      if (stats_->verified >= 0) {
+        stats_->ready = scan_columns<true>(data, Rf_nrows(x));
+        return;
       }
-      if (j == n) {
+      const StreamHash saved = *this;
+      if (scan_columns<false>(data, Rf_nrows(x))) {
         stats_->ready = true;
         return;
       }
@@ -224,6 +223,30 @@ class StreamHash {
   }
 
  private:
+  template<bool verify>
+  bool scan_columns(const double* data, int n) {
+    // Check the first square up front. Many general matrices have two
+    // matching zeros just off the diagonal but diverge within this block.
+    constexpr int panel = 128;
+    if constexpr (verify) {
+      if (!dense_exact_panel<panel>(data, n, 0)) return false;
+      stats_->verified = std::min(panel, n);
+    }
+    for (int j = 0; j < n; ++j) {
+      if ((j & 255) == 0) eigencore_check_interrupt();
+      if (!dense_column(data + static_cast<R_xlen_t>(j) * n, n, stats_->norms[j]))
+        return false;
+      if constexpr (verify) {
+        if (j >= panel && ((j + 1) % panel == 0 || j + 1 == n)) {
+          // Compare while the columns are still in cache.
+          if (!dense_exact_panel<panel>(data, n, j - j % panel)) return false;
+          stats_->verified = j + 1;
+        }
+      }
+    }
+    return true;
+  }
+
   bool dense_column(const double* col, int n, double& norm) {
     // Finish the previous four-word round. The norms must still begin
     // at row zero, so the digest reads up to three entries ahead.
@@ -462,8 +485,7 @@ extern "C" SEXP eigencore_identity_hash(SEXP x) {
   EIGENCORE_ENTRY_END
 }
 
-extern "C" SEXP eigencore_dense_identity(SEXP x, SEXP source) {
-  EIGENCORE_ENTRY_BEGIN
+static SEXP dense_identity(SEXP x, SEXP source, bool verify_symmetric) {
   if (!Rf_isReal(source) || !Rf_isMatrix(source) || Rf_nrows(source) < 8 ||
       Rf_nrows(source) != Rf_ncols(source))
     Rf_error("Expected a square double matrix with at least eight rows.");
@@ -473,12 +495,27 @@ extern "C" SEXP eigencore_dense_identity(SEXP x, SEXP source) {
   SEXP result = PROTECT(Rf_allocVector(VECSXP, 3));
   SEXP norms = PROTECT(Rf_allocVector(REALSXP, n));
   DenseStats stats{source, REAL(norms)};
+  if (verify_symmetric) stats.verified = 0;
   SET_VECTOR_ELT(result, 0, identity_digest(x, &stats));
   if (stats.ready) {
     SET_VECTOR_ELT(result, 1, norms);
     SET_VECTOR_ELT(result, 2, Rf_ScalarReal(stats.one));
   }
   UNPROTECT(2);
+  if (verify_symmetric && !stats.ready)
+    return dense_symmetry_flags(REAL_RO(source), XLENGTH(source), true, n,
+                                std::sqrt(DBL_EPSILON), stats.verified);
   return result;
+}
+
+extern "C" SEXP eigencore_dense_identity(SEXP x, SEXP source) {
+  EIGENCORE_ENTRY_BEGIN
+  return dense_identity(x, source, false);
+  EIGENCORE_ENTRY_END
+}
+
+extern "C" SEXP eigencore_dense_exact_identity(SEXP x, SEXP source) {
+  EIGENCORE_ENTRY_BEGIN
+  return dense_identity(x, source, true);
   EIGENCORE_ENTRY_END
 }
