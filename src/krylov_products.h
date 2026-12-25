@@ -129,15 +129,16 @@ inline double dot(int n, const double* x, const double* y) {
 }
 
 // out = V' x, where V has n rows and cols columns.
-inline void project(int n, int cols, const double* V, const double* x, double* out) {
-  if (use_local_vectors(n)) {
-    int j = 0;
-    for (; j <= cols - 6; j += 6) {
-      dots<6, 8>(n, V + static_cast<int64_t>(j) * n, x, out + j);
-    }
-    for (; j < cols; ++j) dots<1, 12>(n, V + static_cast<int64_t>(j) * n, x, out + j);
-    return;
+inline void local_project(int n, int cols, const double* V, const double* x, double* out) {
+  int j = 0;
+  for (; j <= cols - 6; j += 6) {
+    dots<6, 8>(n, V + static_cast<int64_t>(j) * n, x, out + j);
   }
+  for (; j < cols; ++j) dots<1, 12>(n, V + static_cast<int64_t>(j) * n, x, out + j);
+}
+
+inline void project(int n, int cols, const double* V, const double* x, double* out) {
+  if (use_local_vectors(n)) return local_project(n, cols, V, x, out);
   const char trans = 'T';
   const int inc = 1;
   const double one = 1.0, zero = 0.0;
@@ -159,15 +160,8 @@ inline bool subtract_short(int n, int cols, const double* V,
 }
 
 // y += alpha V x. Update each slice of y with eight columns per pass.
-inline void add(int n, int cols, double alpha, const double* V,
-                const double* x, double* y) {
-  if (!use_local_vectors(n)) {
-    const char trans = 'N';
-    const int inc = 1;
-    const double one = 1.0;
-    F77_CALL(dgemv)(&trans, &n, &cols, &alpha, V, &n, x, &inc, &one, y, &inc FCONE);
-    return;
-  }
+inline void local_add(int n, int cols, double alpha, const double* V,
+                      const double* x, double* y) {
   int j = 0;
   for (; j <= cols - 8; j += 8) {
     double a[8];
@@ -194,6 +188,15 @@ inline void add(int n, int cols, double alpha, const double* V,
     const double* col = V + static_cast<int64_t>(j) * n;
     for (int i = 0; i < n; ++i) y[i] += a * col[i];
   }
+}
+
+inline void add(int n, int cols, double alpha, const double* V,
+                const double* x, double* y) {
+  if (use_local_vectors(n)) return local_add(n, cols, alpha, V, x, y);
+  const char trans = 'N';
+  const int inc = 1;
+  const double one = 1.0;
+  F77_CALL(dgemv)(&trans, &n, &cols, &alpha, V, &n, x, &inc, &one, y, &inc FCONE);
 }
 
 // On Intel Accelerate, keep each part of a large basis hot between the

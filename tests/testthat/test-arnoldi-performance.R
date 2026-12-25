@@ -404,6 +404,35 @@ test_that("long Arnoldi cycles preserve the factorization in both orientations",
   }
 })
 
+test_that("sparse projections preserve the relation when the panel widens", {
+  set.seed(8542)
+  # Cross both the column and byte limits part way through a cycle.
+  for (n in c(384L, 2051L, 4096L)) {
+    A <- Matrix::rsparsematrix(n, n, 5 / n) / sqrt(5)
+    z <- eigencore:::native_krylov_schur(
+      as_operator(A), rnorm(n), k = 6L, m = 47L, target = largest_magnitude(),
+      tol = 1e-10, maxit = 2L
+    )
+    X <- z$V[, seq_len(ncol(z$H)), drop = FALSE]
+    expect_lt(max(abs(crossprod(z$V) - diag(ncol(z$V)))), 1e-11)
+    expect_lt(max(abs(as.matrix(A %*% X) - z$V %*% z$H)), 1e-11)
+  }
+})
+
+test_that("Arnoldi rejects nonfinite products in the middle or at the tail", {
+  n <- 513L
+  for (pos in c(258L, n)) {
+    for (bad in c(NA_real_, NaN, Inf, -Inf)) {
+      d <- rep(1, n)
+      d[pos] <- bad
+      expect_error(.Call(
+        eigencore:::eigencore_arnoldi_ks_csc, seq_len(n) - 1L, 0:n, d, c(n, n),
+        TRUE, rep(.5, n), 4L, 36L, 2L, NULL, 1e-8, 1L
+      ), "non-finite")
+    }
+  }
+})
+
 test_that("the last Arnoldi restart returns estimates from the retained factorization", {
   set.seed(622)
   n <- 211L

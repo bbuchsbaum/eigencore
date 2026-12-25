@@ -152,20 +152,27 @@ static void arnoldi_gemv_n_sub(int n, int cols, const double* __restrict__ V,
 // Returns the number of passes performed.
 static int arnoldi_cgs2(int n, int cols, const double* V, double* w,
                         double* coeff, double* tmp, double norm_before,
-                        double* norm_after) {
+                        double* norm_after, bool local = false) {
   if (cols <= 0) {
     *norm_after = (norm_before >= 0.0) ? norm_before : arnoldi_norm2(n, w);
     return 0;
   }
-  arnoldi_gemv_t(n, cols, V, w, coeff);
-  arnoldi_gemv_n_sub(n, cols, V, coeff, w);
+  auto project = [&](double* h) {
+    if (local) {
+      krylov::local_project(n, cols, V, w, h);
+      krylov::local_add(n, cols, -1., V, h, w);
+    } else {
+      arnoldi_gemv_t(n, cols, V, w, h);
+      arnoldi_gemv_n_sub(n, cols, V, h, w);
+    }
+  };
+  project(coeff);
   double after = arnoldi_norm2(n, w);
   if (norm_before >= 0.0 && after > 0.7071067811865476 * norm_before) {
     *norm_after = after;
     return 1;
   }
-  arnoldi_gemv_t(n, cols, V, w, tmp);
-  arnoldi_gemv_n_sub(n, cols, V, tmp, w);
+  project(tmp);
   for (int i = 0; i < cols; ++i) {
     coeff[i] += tmp[i];
   }
@@ -317,10 +324,10 @@ static void arnoldi_apply_column(void* impl, EigencoreApplyFn apply, int n,
   if (status != 0) {
     eigencore_apply_status_error(context, status);
   }
-  for (int i = 0; i < n; ++i) {
-    if (!std::isfinite(y[i])) {
-      error("%s returned a non-finite value (check input for NA/NaN/Inf)", context);
-    }
+  int bad = 0;
+  for (int i = 0; i < n; ++i) bad |= !std::isfinite(y[i]);
+  if (bad) {
+    error("%s returned a non-finite value (check input for NA/NaN/Inf)", context);
   }
 }
 
@@ -724,6 +731,13 @@ static SEXP native_krylov_schur_impl(void* impl,
     if (joint) std::copy_n(D, n_sz * dcols, base);
     return base + n_sz * extra;
   };
+  // For a few short sparse Krylov vectors the blocked loops cost less
+  // than two Accelerate calls per pass. Keep BLAS for wider projections.
+  int local_width = 0;
+  if ((original_t || apply == krylov::apply_arnoldi_csc) &&
+      n >= 384 && n <= 4096 && krylov::arm_accelerate()) {
+    local_width = std::min(40, 65536 / n);
+  }
   double* V = allocate_basis(m);
   double* projected = nullptr;
   double* S = reinterpret_cast<double*>(R_alloc(static_cast<size_t>(lds) * m, sizeof(double)));
@@ -874,7 +888,8 @@ static SEXP native_krylov_schur_impl(void* impl,
       double beta = 0.0;
       state.reorthogonalization_passes +=
         arnoldi_cgs2(n, j + 1 + extra, V - n_sz * extra, w,
-                     joint ? projected : scol, tmp, monitor.two_passes ? -1.0 : wnorm, &beta);
+                     joint ? projected : scol, tmp, monitor.two_passes ? -1.0 : wnorm, &beta,
+                     j + 1 + extra <= local_width);
       if (joint) {
         std::copy_n(projected + extra, j + 1, scol);
         // The breakdown scale is ||(I-DD') A v||. Exclude the
