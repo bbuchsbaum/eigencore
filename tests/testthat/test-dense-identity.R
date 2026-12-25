@@ -192,3 +192,40 @@ test_that("a late mismatch retains the global scale and never promotes approxima
     expect_error(prepare(A), "NA, NaN, or Inf")
   }
 })
+
+test_that("an early asymmetric pair uses the same identity, norms and global scale", {
+  prepare <- eigencore:::eigen_plan_source
+  n <- 527L
+  eps <- sqrt(.Machine$double.eps)
+  for (s in 2^c(-650, -400, 0, 440, 670)) {
+    A <- diag(rep(s, n))
+    dimnames(A) <- list(NULL, as.character(seq_len(n)))
+    attr(A, "name") <- "early discrepancy"
+    A[n, n] <- 128 * s
+    for (delta in c(.5, 1, 1 + 2^-48, 2, 32, 1e5)) {
+      A[2L, 1L] <- delta * eps * A[n, n]
+      op <- prepare(A)
+      ref <- as_operator(A)
+      expect_identical(op$structure$kind, if (delta <= 1) "hermitian" else "general")
+      expect_false(eigencore:::dense_exact_symmetric_flag(op))
+      expect_identical(operator_identity(op), operator_identity(ref))
+      expect_equal(eigencore:::two_norm_structural_bound(op)$value / s,
+                   eigencore:::two_norm_structural_bound(ref)$value / s, tolerance = 0)
+    }
+  }
+  A <- diag(n)
+  A[1L, 2L] <- 2
+  op <- prepare(A)
+  expect_identical(op$cache$resolved_identity, operator_identity(as_operator(A)))
+  expect_false(eigencore:::dense_exact_symmetric_flag(op))
+  A[n, n] <- .Machine$double.xmax
+  expect_identical(operator_identity(prepare(A)), operator_identity(as_operator(A)))
+  for (bad in c(NA_real_, Inf, NaN, -Inf)) {
+    A[n, n] <- bad
+    expect_error(prepare(A), "NA, NaN, or Inf")
+    A[n, n] <- 1
+    A[2L, 1L] <- bad
+    expect_error(eig_partial(A, 1L), "NA, NaN, or Inf")
+    A[2L, 1L] <- 0
+  }
+})

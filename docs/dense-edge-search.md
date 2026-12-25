@@ -23,6 +23,16 @@ be classified as Hermitian, but only exact symmetry enables the scalar
 trial. The separate `as_operator()` and `eigen_problem()` constructors
 still defer identity resolution.
 
+An unequal first pair can also avoid a separate validation pass.
+The identity scan computes the matrix one-norm from absolute column
+sums. This bounds the largest absolute entry. If the difference exceeds
+twice the one-norm times the ordinary relative tolerance, the matrix
+must be general. The factor of two leaves room for rounding. This
+decision also requires finite sums for every column. If the bound
+does not settle the question, the ordinary global test decides.
+When the pair and the first and last diagonal entries already show
+that the bound cannot settle it, the solver goes straight to that test.
+
 ## When to pack the matrix
 
 The search can multiply a packed triangle in single precision. The ordinary

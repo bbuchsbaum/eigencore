@@ -174,21 +174,48 @@ checked_dense_operator <- function(x, flags, screen_finite = TRUE) {
   dense_double_operator(x, flags[[2L]], flags[[3L]])
 }
 
-# eig_partial() needs a plan identity immediately. Try a Hermitian payload
-# on plain square doubles and keep it only after checking every entry.
-# Other inputs take the usual S3 path, including the tolerance test.
+# eig_partial() needs a plan identity immediately. For plain square
+# doubles propose a structure from one pair, then verify it over the
+# entire matrix before using its digest or column statistics.
 eigen_plan_source <- function(x) {
   if (is.object(x) || isS4(x) || !is.double(x) || !is.matrix(x) ||
-      nrow(x) < 512L || ncol(x) != nrow(x) || !isTRUE(x[2L] == x[nrow(x) + 1L])) {
+      nrow(x) < 512L || ncol(x) != nrow(x)) {
     return(x)
   }
-  proto <- list(dim = dim(x), dtype = "double", structure = hermitian(),
+  a <- x[2L]
+  b <- x[nrow(x) + 1L]
+  symmetric <- isTRUE(a == b)
+  if (!symmetric) {
+    # Skip the tentative digest when even a few entries rule out
+    # proving asymmetry from this pair. This is a scheduling test only.
+    delta <- abs(a - b)
+    bound <- 2 * sqrt(.Machine$double.eps)
+    visible <- max(abs(a), abs(b), abs(x[1L]), abs(x[length(x)]))
+    if (!isTRUE(delta > bound * visible)) {
+      return(checked_dense_operator(x, dense_finite_symmetric(x)))
+    }
+  }
+  proto <- list(dim = dim(x), dtype = "double",
+                structure = if (symmetric) hermitian() else general(),
                 metadata = dense_double_metadata(x))
-  scan <- .Call(eigencore_dense_exact_identity, builtin_operator_identity_payload(proto), x)
-  # On a mismatch or overflow the native code returns the ordinary
-  # validation flags. No provisional digest or norms escape that path.
-  if (is.logical(scan)) return(checked_dense_operator(x, scan))
-  op <- dense_double_operator(x, TRUE, TRUE)
+  payload <- builtin_operator_identity_payload(proto)
+  if (symmetric) {
+    scan <- .Call(eigencore_dense_exact_identity, payload, x)
+    if (is.logical(scan)) return(checked_dense_operator(x, scan))
+  } else {
+    # The one-norm bounds the largest entry, with ample room for
+    # rounding after doubling. A difference above this threshold proves
+    # asymmetry under the ordinary global relative tolerance. Missing
+    # statistics mean overflow or a nonfinite entry. In either undecided
+    # case use the ordinary validation, including the full scale check.
+    scan <- .Call(eigencore_dense_identity, payload, x)
+    if (is.null(scan[[2L]])) return(checked_dense_operator(x, dense_finite_symmetric(x)))
+    if (!isTRUE(delta > bound * scan[[3L]])) {
+      flags <- dense_finite_symmetric(x)
+      if (!flags[[1L]] || flags[[2L]]) return(checked_dense_operator(x, flags))
+    }
+  }
+  op <- dense_double_operator(x, symmetric, symmetric)
   cache_dense_statistics(op, scan)
   op$cache$resolved_identity <- builtin_identity_from_digest(
     scan[[1L]], op$dim, op$dtype, op$structure$kind

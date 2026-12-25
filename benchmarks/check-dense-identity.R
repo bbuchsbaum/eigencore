@@ -44,6 +44,24 @@ run <- function(n) {
   stopifnot(identical(id$revision, hash(eigencore:::builtin_operator_identity_payload(op))),
             same(eigencore:::two_norm_structural_bound(op)$value, max(norms)),
             identical(operator_identity(plan)$A, id))
+  if (n >= 512L) {
+    # Make the first pair conclusive despite the large fourth column.
+    # In the second case a late diagonal entry changes the global scale.
+    B <- A
+    B[1L, 2L] <- 0
+    B[2L, 1L] <- 2^460
+    for (late in c(1, 2^500)) {
+      B[n, n] <- late
+      prepared <- eigencore:::eigen_plan_source(B)
+      ref <- as_operator(B)
+      stopifnot(identical(prepared$structure, ref$structure),
+                identical(operator_identity(prepared), operator_identity(ref)),
+                identical(eigencore:::dense_exact_symmetric_flag(prepared),
+                          eigencore:::dense_exact_symmetric_flag(ref)),
+                same(eigencore:::two_norm_structural_bound(prepared)$value,
+                     eigencore:::two_norm_structural_bound(ref)$value))
+    }
+  }
   # Exercise the complete fallback, including nonfinite entries occurring
   # after a long prefix of perfectly usable columns.
   bad <- c(.Machine$double.xmax, NA_real_, NaN, Inf, -Inf)
