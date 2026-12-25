@@ -24,23 +24,9 @@ panel <- function(x, id) {
   stopifnot(all(d$n[7:9] == c(823, 1939, 3271)))
   d
 }
-draws <- if ("focus41" %in% x$panel) {
-  41:42
-} else if ("focus31" %in% x$panel) {
-  31:32
-} else if ("focus29" %in% x$panel) {
-  29:30
-} else if ("focus27" %in% x$panel) {
-  27:28
-} else if ("focus25" %in% x$panel) {
-  25:26
-} else if ("focus23" %in% x$panel) {
-  23:24
-} else if ("focus21" %in% x$panel) {
-  21:22
-} else if ("focus14" %in% x$panel) {
-  14:15
-} else 9:10
+focus_ids <- unique(grep("^focus[0-9]+$", x$panel, value = TRUE))
+draws <- sort(as.integer(sub("^focus", "", focus_ids)))
+stopifnot(length(draws) == 2L, diff(draws) == 1L)
 read_pair <- function(x) {
   ids <- paste0("focus", draws)
   stopifnot(setequal(grep("^focus", x$panel, value = TRUE), ids))

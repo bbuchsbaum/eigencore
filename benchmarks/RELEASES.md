@@ -1,5 +1,85 @@
 # eigencore benchmark results
 
+## 2.0.0 leading eigenpairs and dense spectral counts, 24 December 2026
+
+**Eigencore won 17 of the 24 original problems, up from four in the
+draft.** It ran faster than the draft on all 24, by a geometric mean
+of 1.77×. On new draws it won 17 of 24 with Accelerate and 12 with
+OpenBLAS. The largest gap between the libraries was for one dense
+symmetric eigenvector.
+
+| Problem | [Draft](eigen-2.0.0.csv) | [Original, Accelerate](eigen-2.0.0-interior-original.csv) | Original vs upstream | [New, Accelerate](eigen-2.0.0-interior.csv) | [New, OpenBLAS](eigen-2.0.0-interior-openblas.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 · 1.38× | 98.04× | 4/4 · 1.38× | 4/4 · 1.39× |
+| General nonsymmetric | 1/8 | 5/8 · 1.16× | 2.75× | 5/8 · 1.15× | 6/8 · 1.16× |
+| Leading dense eigenvector | 1/12 | 8/12 · 1.21× | 4.69× | 8/12 · 1.20× | 2/12 · 0.59× |
+| **Three groups** | 4/24 | 17/24 · 1.22× | 6.52× | 17/24 · 1.21× | 12/24 · 0.85× |
+| Sparse symmetric, 20–60 vectors | 12/12 | 11/12 · 1.34× | 1.97× | 12/12 · 1.35× | 8/12 · 1.08× |
+
+Each entry gives wins and the geometric mean of the fastest accurate
+alternative’s median time divided by eigencore’s. A ratio above one favors
+eigencore. The alternatives were settings of RSpectra and, on symmetric
+problems, PRIMME. They had to return the requested eigenvalues and pass
+the vector checks in all seven rounds. The upstream comparison uses
+`8847ab2`. Default RSpectra qualified on 22 of the original 24 problems.
+Eigencore beat it on 19.
+
+**Where time still goes.** On the original general matrices eigencore won
+all four real-part problems and one of the four magnitude problems.
+On draws 49 and 50, checking for missed eigenvalues took about 38% of
+the time for sparse magnitude problems on Accelerate and 41% on OpenBLAS.
+For the 1,939-row covariance matrices, the factorization used to verify
+the leading eigenvalue took 48% and 67%, respectively. These estimates
+come from separate runs.
+
+![Relative speed of leading eigenpairs on draws 49 and 50. The widest gaps between libraries occur on dense symmetric matrices.](eigen-2.0.0-interior.png)
+
+### When a dense solve can skip factorization
+
+The last change in `c258b33` had little effect on the 24 standard problems.
+Their geometric mean speed relative to `a752f65` was 0.998× on Accelerate
+and 1.002× on OpenBLAS. It helped on matrices where a few eigenvalues
+account for most of the squared Frobenius norm. The solver can now use
+[residual bounds on up to four more eigenvectors](../docs/dense-separation.md)
+to rule out a second eigenvalue near the requested end.
+
+On 36 new matrices with eigenvalue magnitudes proportional to `i^(-p)`,
+the number of solves that required a factorization fell from 126 to 26
+in [216 paired trials per library](eigen-2.0.0-interior-counts.csv).
+The extra intervals contributed to 130 counts. The speedup was largest
+near an exponent of 0.79. **An external solver still won all 36 cases
+on each library.**
+
+| Exponent | [vs previous, Accelerate](eigen-2.0.0-interior-concentrated.csv) | [vs previous, OpenBLAS](eigen-2.0.0-interior-concentrated-openblas.csv) | vs fastest, Accelerate | vs fastest, OpenBLAS |
+|---|---:|---:|---:|---:|
+| 0.66 | 2/6 · 1.03× | 2/6 · 1.05× | 0/6 · 0.29× | 0/6 · 0.15× |
+| 0.73 | 6/6 · 2.00× | 6/6 · 3.11× | 0/6 · 0.56× | 0/6 · 0.47× |
+| 0.76, alternating signs | 6/6 · 2.25× | 6/6 · 3.84× | 0/6 · 0.64× | 0/6 · 0.51× |
+| 0.79 | 6/6 · 2.30× | 6/6 · 4.11× | 0/6 · 0.60× | 0/6 · 0.50× |
+| 0.85 | 4/6 · 1.54× | 3/6 · 1.96× | 0/6 · 0.58× | 0/6 · 0.48× |
+| 0.99 | 3/6 · 1.00× | 1/6 · 0.99× | 0/6 · 0.55× | 0/6 · 0.50× |
+| **All six spectra** | 27/36 · 1.60× | 24/36 · 2.15× | 0/36 · 0.52× | 0/36 · 0.40× |
+
+On the 18 development matrices in draws 43–48, the new count improved
+11 cases on [Accelerate](eigen-2.0.0-interior-decay.csv) by a geometric
+mean of 1.16× over all 18 and 12 cases on
+[OpenBLAS](eigen-2.0.0-interior-decay-openblas.csv) by 1.27× overall.
+RSpectra or PRIMME won all 18 on both libraries.
+
+### What the comparisons cover
+
+The runs used one thread on an Apple M3 Max with R 4.5.1, Matrix 1.7.3,
+RSpectra 0.16.2 and PRIMME 3.2.6. Comparisons between builds used six
+alternating rounds. All 4,104 timed eigencore results across 14,508
+trials passed the accuracy checks. A separate replay checked 1,404
+solutions against known spectra. A numerical probe can still miss roots.
+
+Dropping any one round and reselecting the fastest qualifying setting
+preserved the 17 wins on both sets of Accelerate inputs. Two of the 12
+OpenBLAS wins crossed parity on that check. CPU time gave the same win
+counts on the new draws and 16 on the original inputs.
+See the [protocol, checks and platform limits](../docs/plans/2.0.0-integration.md#counting-separated-dense-eigenvalues).
+
 ## 2.0.0 dense setup and single-vector solves, 24 December 2026
 
 **On the 24 original matrices, eigencore beat the fastest accurate
