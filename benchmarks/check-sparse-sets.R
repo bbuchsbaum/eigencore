@@ -35,6 +35,14 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
   }
   s <- 2^d$power
   op <- as_operator(A * s)
+  # At low rank use the actual automatic real-part plan. In particular,
+  # the option to span a stalled complement must not enable rounding.
+  retry <- FALSE
+  if (real_edge && route == "dense" && k < 4L) {
+    plan <- plan_solver(eigen_problem(op, target = target), k = k, left_vectors = "none")
+    retry <- isTRUE(plan$controls$complement_full_retry)
+    stopifnot(is.null(plan$controls$complement_screen), retry == (n > 1024L && n <= 2048L))
+  }
   certificate_op <- ns$arnoldi_certificate_operator(op)
   certify <- function(values, vectors) {
     ns$certify_general_eigen_operator(certificate_op, values, vectors, tol = tol)
@@ -84,6 +92,7 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
       # The dense real-part plan uses 48 columns from rank four.
       # The few study checks ranks 1 to 3 without a wider first screen.
       if (real_edge && k >= 4L) params$screen_width <- 48L
+      if (retry) params$allow_full_retry <- TRUE
       if (!real_edge && study != "few") params$screen_width <- 56L
     } else if (route != "ordinary") {
       params$screen_width <- if (real_edge) 40L else 36L

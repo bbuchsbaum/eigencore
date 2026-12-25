@@ -597,7 +597,8 @@ nonsym_completeness_merge <- function(op, Q, Vc, k, target, tol, certify_fn) {
 nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                       certify_fn, norm_scale = NULL,
                                       controls = NULL, screen_width = NULL,
-                                      guard_gap = NULL, start_steps = NULL) {
+                                      guard_gap = NULL, start_steps = NULL,
+                                      allow_full_retry = FALSE) {
   kind <- nonsym_completeness_target_kind(target)
   started <- work_clock()
   k <- length(values)
@@ -614,12 +615,15 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     controls <- nonsym_completeness_controls(
       op$dim[[1L]], k, kind, dense = is.matrix(source_or_null(op)))
   }
+  late_real <- isTRUE(allow_full_retry) && k <= 3L &&
+    kind %in% c("largest_real", "smallest_real")
   # The rounded search cannot certify a crowded boundary. If the main
   # Schur form already suggests one, start in double precision. Only the
   # independent complement searches below decide which roots are present.
-  if ((!is.null(screen_width) || sparse_magnitude || dense_magnitude) &&
+  if ((!is.null(screen_width) || sparse_magnitude || dense_magnitude || late_real) &&
       nonsym_probe_overridden()) {
     screen_width <- NULL
+    late_real <- FALSE
     dense_magnitude <- FALSE
     sparse_magnitude <- FALSE
   }
@@ -631,7 +635,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
   # from exhausting a small crowded boundary. Keep the latter limit
   # unchanged. Explicit probe controls disable this automatic expansion.
   late_dense <- defaults && n > 1024L && n <= 2048L && k <= 12L &&
-    (dense_magnitude || (automatic_panel && identical(native_kernel_kind(op), "dense")))
+    (dense_magnitude || ((automatic_panel || late_real) &&
+                         identical(native_kernel_kind(op), "dense")))
   if (isTRUE(guard_gap <= controls$crowded_gap)) screen_width <- NULL
   record <- list(
     method = "deflated_krylov_schur_probe",
@@ -1178,6 +1183,7 @@ nonsym_completeness_apply <- function(op, values, vectors, certificate, k,
                               certify_fn = certify_fn,
                               norm_scale = norm_scale,
                               screen_width = plan$controls$complement_screen,
+                              allow_full_retry = plan$controls$complement_full_retry,
                               start_steps = plan$controls$complement_power %||%
                                 plan$controls$complement_taylor,
                               guard_gap = guard_gap),

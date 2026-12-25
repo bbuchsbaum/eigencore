@@ -437,6 +437,66 @@ test_that("only a stalled automatic dense retry can expand to the whole large co
   expect_length(calls, 2L)
 })
 
+test_that("a low-rank real-part retry leaves the first probe and explicit budgets alone", {
+  calls <- list()
+  stall <- TRUE
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      m <- controls$subspace
+      full <- m == op$dim[1L] - ncol(Q)
+      calls[[length(calls) + 1L]] <<- list(m, controls$restarts, controls$panel_probe,
+                                           controls$screen_edge)
+      list(theta = c(.5, -.5), residuals = c(0, 0), converged = !stall || full,
+           exhausted = full, matvecs = m, restarts = if (full) 0L else controls$restarts,
+           subspace = m)
+    }, .package = "eigencore")
+  build <- function(n = 1025L, k = 3L, target = largest_real(), left = "none", ...) {
+    A <- diag(c(4:1, rep(.5, n - 4L)))
+    A[5L, 6L] <- .01
+    plan_solver(eigen_problem(A, target = target), k = k, left_vectors = left, ...)
+  }
+  probe <- function(plan) {
+    calls <<- list()
+    op <- plan$problem$A
+    X <- matrix(0, op$dim[1L], 3L)
+    diag(X) <- 1
+    eigencore:::nonsym_completeness_apply(
+      op, as.double(4:2), X, list(passed = TRUE, scale = 4), 3L, largest_real(),
+      tol = 1e-8, certify = TRUE, plan = plan,
+      certify_fn = function(...) stop("unexpected merge"))
+  }
+  plan <- build()
+  expect_true(plan$controls$complement_full_retry)
+  expect_null(plan$controls$complement_screen)
+  expect_true(build(k = 1L, target = smallest_real())$controls$complement_full_retry)
+  expect_true(build(n = 2048L, k = 2L)$controls$complement_full_retry)
+  expect_null(build(n = 1024L)$controls$complement_full_retry)
+  expect_null(build(n = 2049L)$controls$complement_full_retry)
+  expect_null(build(target = largest_magnitude())$controls$complement_full_retry)
+  expect_null(build(method = auto(max_subspace = 28L))$controls$complement_full_retry)
+  expect_null(build(left = "compute")$controls$complement_full_retry)
+  expect_null(build(certify = FALSE)$controls$complement_full_retry)
+  x <- probe(plan)
+  expect_true(x$certificate$passed)
+  expect_equal(x$certificate$completeness$stalled_exhaustions, 1L)
+  expect_equal(x$columns, 3L + 56L + 56L + 1022L)
+  ordinary <- list(56L, 100L, FALSE, NULL)
+  expect_equal(calls, list(ordinary, ordinary, list(1022L, 1000L, FALSE, NULL)))
+  stall <- FALSE
+  expect_true(probe(plan)$certificate$passed)
+  expect_equal(calls, list(ordinary))
+  stall <- TRUE
+  limited <- build(maxit = 3L)
+  expect_null(limited$controls$complement_full_retry)
+  expect_false(probe(limited)$certificate$passed)
+  expect_equal(calls, list(ordinary, list(56L, 1000L, FALSE, NULL)))
+  # A probe option supplied after planning must still prevent expansion.
+  old <- options(eigencore.nonsym_probe_restarts = 13L)
+  on.exit(options(old), add = TRUE)
+  expect_false(probe(plan)$certificate$passed)
+  expect_equal(calls, rep(list(list(56L, 13L, FALSE, NULL)), 2L))
+})
+
 test_that("a loose modulus estimate inside the margin does not prove a tie", {
   a <- sparse_omitted_pair(
     61489L, function() runif(702, .05, pi - .05),

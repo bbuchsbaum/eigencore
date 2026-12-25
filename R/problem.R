@@ -498,15 +498,23 @@ plan_solver.eigencore_eigen_problem <- function(
   if (is_dense_source && identical(chosen, native_refined_arnoldi_label()) &&
       is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
       is.null(method$max_subspace) && is.null(problem$transform) &&
-      problem$A$dim[1L] >= 512L && k >= 4L &&
+      problem$A$dim[1L] >= 512L &&
       problem$target$kind %in% c("largest_magnitude", "largest_real", "smallest_real") &&
       !is.null(controls$max_subspace_limit)) {
-    controls$max_subspace <- min(controls$max_subspace_limit,
-                                 max(32L, controls$max_subspace))
+    if (k >= 4L) {
+      controls$max_subspace <- min(controls$max_subspace_limit,
+                                   max(32L, controls$max_subspace))
+    }
     if (isTRUE(certify) && isTRUE(execution$vectors) &&
         identical(execution$left_vectors, "none") && k <= 12L &&
         problem$A$dim[1L] <= 2048L) {
-      if (problem$target$kind == "largest_magnitude") {
+      if (k < 4L) {
+        # Keep the ordinary first search at low rank. Only a stalled
+        # tight real-part check may expand to the whole complement.
+        if (problem$A$dim[1L] > 1024L && problem$target$kind != "largest_magnitude") {
+          controls$complement_full_retry <- TRUE
+        }
+      } else if (problem$target$kind == "largest_magnitude") {
         controls$max_subspace <- min(controls$max_subspace_limit,
                                      max(36L, controls$max_subspace))
         controls$complement_screen <- 56L

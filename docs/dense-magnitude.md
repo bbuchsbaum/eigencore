@@ -70,10 +70,16 @@ On an explicit dense matrix with 1,025 to 2,048 rows, a tight retry
 can take hundreds of restarts to distinguish nearby roots. For up to
 12 requested eigenpairs, a retry that still has no answer after 100
 restarts can instead span the remaining space. This applies to the
-automatic magnitude check and to the real-part checks that request a
-screen. The first search and the independent magnitude recovery keep
-their existing budgets. Reaching a crowded boundary alone leaves the
-ordinary limit for a full check unchanged.
+automatic magnitude check and to automatic real-part checks for right
+eigenvectors. The [planner](../R/problem.R) enables the real-part retry
+when the method, initial space and iteration limits are left at their
+defaults. For one to three requested roots, the first real-part search
+still uses ordinary double precision. Larger requests can use a rounded
+first search. A saved plan without the retry keeps its original policy.
+
+The first search and the independent magnitude recovery keep their
+existing budgets. Reaching a crowded boundary alone leaves the ordinary
+limit for a full check unchanged.
 
 The full pass uses the same deflated Arnoldi routine. It only counts
 as exhaustive if the basis check succeeds. A repair still needs a fresh
@@ -104,8 +110,10 @@ one to three without a widened first search. Its rank-three cases reuse
 the confirmation seeds for a direct comparison. To exercise the
 real-part retry, run the [real-part driver](../benchmarks/check-sparse-real.R)
 with arguments `dense-real.csv stress dense`. Replace `stress` with
-`confirm` or `validate` for other ranks and sizes. The
-[test oracle](../benchmarks/check-sparse-sets.R) ranks the known spectrum
+`confirm` or `validate` for other ranks and sizes. Use `few` for 120 further
+dense real-part inputs with one to three requested eigenpairs, at 1,072
+and 1,832 rows. The driver reads the full retry setting from the plan.
+The [test oracle](../benchmarks/check-sparse-sets.R) ranks the known spectrum
 before similarity. It supplies an incomplete set with repair disabled,
 the same set with repair enabled, and the correct set. It checks the
 set, residuals, work counts and caller's random state separately.

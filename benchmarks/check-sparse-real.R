@@ -7,7 +7,7 @@ args <- commandArgs(TRUE)
 stopifnot(length(args) == 3L, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 out <- args[1L]
-study <- match.arg(args[2L], c("stress", "confirm", "validate"))
+study <- match.arg(args[2L], c("stress", "confirm", "validate", "few"))
 route <- match.arg(args[3L], c("screen", "base", "ordinary", "dense"))
 
 # The first h - 1 conjugate pairs are wanted, the h-th is just outside
@@ -26,7 +26,11 @@ design <- function(k, n, cond, offset) {
 cases <- switch(study,
   stress = design(c(4L, 8L, 11L), c(528L, 916L, 1448L), c(1, 3), 8000000L),
   confirm = design(c(3L, 6L, 10L), c(620L, 1056L, 1616L), c(1, 2), 9000000L),
-  validate = design(c(5L, 7L, 12L), c(512L, 812L, 1248L, 1984L), c(1, 3.5), 10000000L)
+  validate = design(c(5L, 7L, 12L), c(512L, 812L, 1248L, 1984L), c(1, 3.5), 10000000L),
+  few = {
+    stopifnot(route == "dense")
+    design(1:3, c(1072L, 1832L), c(1, 2.75), 11936317L)
+  }
 )
 
 spectrum <- function(style, m, h) {
