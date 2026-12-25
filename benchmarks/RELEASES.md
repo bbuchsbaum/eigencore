@@ -1,5 +1,146 @@
 # eigencore benchmark results
 
+## 2.0.0 dense triangular solves and input validation, 25 December 2026
+
+**Eigencore won 21 of the 24 original problems, up from four in the
+draft.** On the same inputs it beat the draft on all 24 by a geometric
+mean of 2.15×. It beat the fastest accurate RSpectra setting on 22.
+With new seeds, eigencore won 19 of 24 with Accelerate and 12 with
+OpenBLAS. Leading dense eigenvectors account for the largest difference
+between the libraries.
+
+| Problem | [Draft wins](eigen-2.0.0.csv) | [Original, Accelerate](eigen-2.0.0-blocks-original.csv) | Original vs upstream | [New, Accelerate](eigen-2.0.0-blocks.csv) | [New, OpenBLAS](eigen-2.0.0-blocks-openblas.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 · 1.40× | 105.26× | 3/4 · 1.37× | 4/4 · 1.40× |
+| General nonsymmetric | 1/8 | 7/8 · 1.37× | 3.33× | 6/8 · 1.20× | 6/8 · 1.18× |
+| Leading dense eigenvector | 1/12 | 10/12 · 1.52× | 5.84× | 10/12 · 1.46× | 2/12 · 0.67× |
+| **Three groups** | 4/24 | 21/24 · 1.45× | 7.84× | 19/24 · 1.35× | 12/24 · 0.92× |
+| Sparse symmetric, 20–60 vectors | 12/12 | 12/12 · 1.39× | 2.04× | 12/12 · 1.44× | 10/12 · 1.19× |
+
+Paired entries give wins and the geometric mean of the competitor’s
+median time divided by eigencore’s. Above 1× favors eigencore. For each
+matrix we chose the fastest RSpectra or PRIMME setting that returned the
+requested eigenvalues and passed the vector checks in all seven rounds.
+PRIMME competed on symmetric problems. The upstream column compares
+with `8847ab2`. The 12 higher-rank problems count separately. On the
+original higher-rank problems the time ratio against the draft was 0.997×.
+
+On the original inputs, RSpectra won once on a sparse general problem
+ordered by magnitude and once on a small covariance matrix. PRIMME
+won once on a decaying spectrum. Of the 21 wins, 16 had ratios of at
+least 1.05×. Default RSpectra qualified on 22 of 24 inputs. Eigencore
+beat it on 21.
+
+Most of the improvement over the draft was already in `dbb50a0`.
+Against that build on draws 73 and 74, `6d6de88` gained 1.5% with
+Accelerate and 2.3% with OpenBLAS by geometric mean speed ratio. The
+dense leading-vector gain was 3% on each. On both libraries, eigencore
+lost the two sparse magnitude cases and the two decaying spectra.
+With OpenBLAS the two dense leading-vector wins came on the 3,271-row
+covariance matrices.
+
+![Time ratios for 18 designs on two new draws, comparing Accelerate and OpenBLAS.](eigen-2.0.0-blocks.png)
+
+### Where does the advantage hold?
+
+Draws 75–82 use new seeds for the sizes, ranks and densities of draws
+59–66. General sparse matrices have three to twelve entries per row
+on average. The first two columns compare with `dbb50a0`.
+
+**Eigencore won 56 of 80 requests with Accelerate and 33 with OpenBLAS.**
+Neither library certified the 12 eigenpairs on draw 79’s sparse magnitude
+problem. This counts as a non-win. The table uses the 79 comparable
+problems for time ratios and shows their denominators.
+
+| Problem | [vs previous, Accelerate](eigen-2.0.0-blocks-density.csv) | [vs previous, OpenBLAS](eigen-2.0.0-blocks-density-openblas.csv) | vs fastest, Accelerate | vs fastest, OpenBLAS |
+|---|---:|---:|---:|---:|
+| Triangular nonsymmetric | 7/16 · 1.00× | 8/16 · 1.00× | 13/16 · 1.37× | 13/16 · 1.39× |
+| General by magnitude | 6/15 · 1.00× | 4/15 · 1.00× | 6/15 · 0.93× | 7/15 · 0.93× |
+| General by real part | 11/16 · 1.00× | 9/16 · 1.00× | 13/16 · 1.33× | 13/16 · 1.32× |
+| Leading dense eigenvector | 28/32 · 1.04× | 24/32 · 1.03× | 24/32 · 1.21× | 0/32 · 0.60× |
+| **All sizes** | 52/79 · 1.01× | 45/79 · 1.01× | 56/79 · 1.21× | 33/79 · 0.91× |
+
+On each library, eigencore won all eight dense real-part problems and
+three of the seven comparable sparse magnitude problems. With Accelerate
+it won every symmetric covariance and indefinite problem. PRIMME won
+all eight decaying spectra on both libraries. **With OpenBLAS, eigencore
+lost all 32 dense symmetric problems** despite beating the previous
+build on 24.
+
+On the new fixed-size draws, separate profiling measured how much time
+went into the factorization used to count and refine eigenpairs. For
+the 1,939-row covariance problems the median share was 69% on OpenBLAS
+and 36% on Accelerate. For the indefinite largest-magnitude problems
+it was 76% and 47%.
+
+### Can the solver exploit dense triangular structure?
+
+The original triangular cases use sparse storage. The [new direct
+solve](../docs/dense-triangular.md) also handles dense real inputs
+that can be ordered into triangular form with diagonal blocks of size
+one or two. Draws 83–88 include lower, upper and permuted matrices of
+order 593 to 2,371. Each row includes both real and complex eigenvalues.
+
+| Layout | [vs previous, Accelerate](eigen-2.0.0-blocks-triangular.csv) | [vs previous, OpenBLAS](eigen-2.0.0-blocks-triangular-openblas.csv) | vs fastest, Accelerate | vs fastest, OpenBLAS |
+|---|---:|---:|---:|---:|
+| Banded | 12/12 · 12.24× | 12/12 · 16.49× | 10/12 · 2.44× | 12/12 · 3.87× |
+| Full triangle | 12/12 · 9.73× | 12/12 · 14.13× | 10/12 · 1.93× | 12/12 · 3.11× |
+| Permuted triangle | 12/12 · 6.61× | 12/12 · 9.46× | 8/12 · 1.39× | 12/12 · 2.30× |
+| **Dense triangular** | 36/36 · 9.24× | 36/36 · 13.01× | 28/36 · 1.87× | 36/36 · 3.03× |
+
+The new solver beat the previous build on all 36 matrices on each
+library. It returned the selected roots from the diagonal blocks in all
+1,368 timed calls. With Accelerate, RSpectra won all six 593-row
+problems and one permuted problem each at 863 and 1,163 rows. Removing
+any single round and reselecting the best qualifying RSpectra setting
+preserved every win and loss on both libraries.
+
+### Application data and compatible interfaces
+
+On five Matrix examples, eigencore beat upstream on all four comparable
+problems. It beat the best external setting on just one of five with
+[Accelerate](eigen-2.0.0-blocks-applications.csv) and
+[OpenBLAS](eigen-2.0.0-blocks-applications-openblas.csv). On
+`wrld_1deg` it recovered the requested 24 copies of the leading eigenvalue.
+Upstream withheld certification. The fastest alternative, block PRIMME
+with a shifted preconditioner, took 1.49× and 2.62× as long respectively.
+For the county walk, shifted RSpectra won with right vectors alone.
+When both bases were required, eigencore won on both libraries.
+
+On draws 73 and 74, `eigs()` beat the fastest accurate RSpectra setting
+on 10 of 12 nonsymmetric problems on [Accelerate](eigen-2.0.0-blocks-eigs.csv)
+and [OpenBLAS](eigen-2.0.0-blocks-eigs-openblas.csv). We also compared
+`eigs_sym()` with the same call in RSpectra. For a full matrix, stored
+lower triangle and stored upper triangle, the wins were 11, 9 and 9 of
+12 on [Accelerate](eigen-2.0.0-blocks-eigs-sym.csv) and 3, 1 and 2 of
+12 on [OpenBLAS](eigen-2.0.0-blocks-eigs-sym-openblas.csv). The 720
+eigencore results on these interfaces and the application examples all
+qualified. They count separately from the main studies.
+
+### Accuracy and timing sensitivity
+
+The comparisons used one thread on an Apple M3 Max with R 4.5.1,
+Matrix 1.7.3, RSpectra 0.16.2 and PRIMME 3.2.6. Build comparisons
+used six alternating rounds. Across 23,868 main trials, 6,422 of 6,460
+eigencore results qualified. All 38 inconclusive results came from
+the one sparse matrix above. Each returned the requested values
+within tolerance. Allowing a [full search of the remaining
+space](eigen-2.0.0-blocks-boundary.csv) certified all seven starts on
+each library at substantially higher cost. The table retains the
+original results.
+
+On the original inputs, 20 of 21 wins held when we omitted any one
+round and reselected the fastest qualifying setting. Some CPU times
+tied to the nearest millisecond. In a separate [microsecond timing
+check](eigen-2.0.0-blocks-precision.csv), the same seven starts gave
+20 wins by elapsed time. Two more groups of seven gave 20 and 19.
+The geometric mean time ratios were 1.43×, 1.42× and 1.45×. Eigencore
+won the same 18 problems in all three groups. All 504 eigencore
+results qualified.
+
+See [how to reproduce the studies, the numerical checks and the platform
+limits](../docs/plans/2.0.0-integration.md#dense-triangular-solves-and-input-validation).
+
 ## 2.0.0 leading eigenpairs across sizes and densities, 25 December 2026
 
 **Eigencore won 20 of the original 24 problems, up from four in the
