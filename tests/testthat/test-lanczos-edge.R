@@ -358,7 +358,7 @@ test_that("packed edge products respect scale, panel tails and the memory budget
 test_that("four Lanczos steps include partial columns and padded dot products", {
   # Give the last coordinate substantial weight. Stop before refinement
   # so a later solve cannot hide a missing row or a stale partial product.
-  for (n in c(767:771, 1021:1031, 1087:1089, 1151:1153)) {
+  for (n in c(512:515, 767:771, 1021:1031, 1087:1089, 1151:1153)) {
     j <- seq_len(n)
     u <- c(.8, sin(j[2:(n - 1L)]) / sqrt(n), -.9)
     d <- seq(-1, 1, length.out = n)
@@ -444,7 +444,7 @@ test_that("the dense two-column probe matches an independent operator including 
 test_that("the last coordinate survives every partial Cholesky tile", {
   skip_on_cran()
   set.seed(9166L)
-  for (n in c(768:779, 798:801, 831:833)) {
+  for (n in c(768:779, 798:801, 831:833, 512:515, 767L)) {
     f <- edge_fixture(c(1, .978, runif(n - 2L, -.92, .92)))
     # Put most of the leading vector's mass on the final diagonal entry.
     perm <- c(2:n, 1L)
@@ -457,6 +457,9 @@ test_that("the last coordinate survives every partial Cholesky tile", {
     expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 2e-8)
     a <- fit$restart$edge_trial
     if (a$guarded_attempts > 0L) {
+      if (n < 768L && identical(Sys.info()[["sysname"]], "Linux")) {
+        expect_gt(a$single_steps, 0L)
+      }
       expect_equal(a$guarded_factors, 1L)
       expect_gt(a$rounded_factor_bound, 0)
       expect_lte(a$rounded_factor_bound, a$diagonal_guard)

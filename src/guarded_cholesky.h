@@ -3,10 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
-#if defined(__linux__) && defined(__aarch64__) && defined(__ARM_NEON) && __has_include(<arm_neon.h>)
-#include <arm_neon.h>
-#define EIGENCORE_GUARDED_NEON 1
-#endif
+#include "krylov_products.h"
 
 // Local single-precision factor for arm64. Only rounded_cholesky
 // can select this kernel. It checks the factor's backward error against
@@ -15,7 +12,7 @@ namespace guarded_cholesky {
 constexpr int width = 32;
 constexpr int tile = 8;
 
-#ifdef EIGENCORE_GUARDED_NEON
+#ifdef EIGENCORE_LINUX_NEON
 // GCC can spill the array of partial sums on every inner iteration.
 // Keep each 4-by-4 product in four registers, one per output column.
 struct Product4 {
@@ -41,7 +38,7 @@ struct Product4 {
 // Split the rows into two groups of four so that the sums vectorize.
 // Each dot starts at zero, with just one subtraction from the triangle.
 inline void update(const float* A, const float* B, float* dst, int ld) {
-#ifdef EIGENCORE_GUARDED_NEON
+#ifdef EIGENCORE_LINUX_NEON
   static_assert(tile == 8, "The four quadrants cover one 8-by-8 tile");
   Product4 top_left, bottom_left, top_right, bottom_right;
   for (int k = 0; k < width; ++k) {

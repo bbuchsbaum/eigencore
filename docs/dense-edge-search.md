@@ -67,12 +67,23 @@ residual and any auxiliary eigenvalue intervals use the original doubles.
 
 On Apple silicon the packed search normally starts at 1,024 rows.
 Accelerate, OpenBLAS and R's reference BLAS can pack from 768 rows
-if the first two double products suggest a longer search. On OpenBLAS
-and the reference BLAS each 4-by-4 square above the diagonal contributes
-to both halves of the product in a local kernel.
-The diagonal squares are stored in full and the last square is padded
-with zeros. Accelerate uses pairs of matrix-vector products on aligned
-128-column panels.
+if the first two double products suggest a longer search. Accelerate
+uses pairs of matrix-vector products on aligned 128-column panels.
+
+On Linux arm64 with [single-threaded OpenBLAS](guarded-cholesky.md),
+the trial uses `DSYMV` on the upper triangle for double products. It
+can pack from 512 rows if the trial permits at least 14 steps and
+$|d_2-c|+e_2 < 0.15 F$. Below 768 rows, a shorter trial stays in
+double. The first two products remain in double below 1,024 rows.
+Other Linux configurations keep the ordinary BLAS products and the
+1,024-row threshold.
+
+On these packed OpenBLAS paths and on Apple silicon with R's reference
+BLAS, each 4-by-4 square above the diagonal contributes to both halves
+of the product from one set of loads. The diagonal squares are stored
+in full and the last square is padded with zeros. On Linux, Neon
+instructions accumulate the four columns in parallel. Three successive
+squares share the same four partial sums in their original order.
 
 ## Counting other roots before factoring
 
@@ -137,6 +148,12 @@ included in `steps` and shares its limit. The two final checks contribute
 to `residual_checks`. Rejected work is included in the solve totals.
 
 ## Checks
+
+On Linux arm64 with OpenBLAS, [check-lanczos-panels.cpp](../benchmarks/check-lanczos-panels.cpp)
+compares every row against scalar products on the original matrix.
+It exercises the 12 possible remainders after groups of three squares,
+checks the zero padding after two different inputs and tests both
+sides of the 24 MiB allocation limit.
 
 Run [check-two-roots.R](../benchmarks/check-two-roots.R) against an
 installed package. It places the two extremes on disconnected blocks,

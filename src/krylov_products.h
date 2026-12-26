@@ -9,6 +9,12 @@
 #include <dlfcn.h>
 #endif
 
+#if defined(__linux__) && defined(__aarch64__) && defined(__ARM_NEON) && __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#include <R_ext/Lapack.h>
+#define EIGENCORE_LINUX_NEON 1
+#endif
+
 // Real, column-major Krylov work arrays with unit strides and disjoint
 // outputs. Keep the ordinary BLAS calls for other shapes and providers.
 namespace krylov {
@@ -34,6 +40,31 @@ inline Sgemv single_product() {
   return product;
 #else
   return nullptr;
+#endif
+}
+
+// The packed search and the guarded factor share this Linux policy.
+// BLAS and LAPACK may be separate libraries. Verify the BLAS products
+// as a group and the OpenBLAS counter against DPOTRF. Cache only the
+// binding, since a caller can change the thread count between solves.
+inline bool linux_arm_serial() {
+#if defined(EIGENCORE_LINUX_NEON) && !defined(__FAST_MATH__) && !defined(EIGENCORE_REFERENCE_BLAS)
+  using ThreadCount = int (*)(void);
+  static const ThreadCount threads = []() -> ThreadCount {
+    void* get = dlsym(RTLD_DEFAULT, "openblas_get_num_threads");
+    Dl_info count{}, lapack{}, mv{}, mm{}, sym{};
+    if (!get || !dladdr(get, &count) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dpotrf)), &lapack) ||
+        count.dli_fbase != lapack.dli_fbase ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dsymv)), &sym) ||
+        mv.dli_fbase != mm.dli_fbase || mv.dli_fbase != sym.dli_fbase) return nullptr;
+    return reinterpret_cast<ThreadCount>(get);
+  }();
+  return threads && single_product() && threads() == 1;
+#else
+  return false;
 #endif
 }
 

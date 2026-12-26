@@ -3321,6 +3321,7 @@ struct DenseSymmetricOperator {
   DenseColumnMajorOperator dense;
   std::unique_ptr<double[]> panels;
   int calls_until_pack;
+  bool use_symv = false;
 
   static constexpr int panel = 256;
 
@@ -3369,6 +3370,13 @@ static int dense_symmetric_apply(void* impl, EigencoreTranspose op,
   const int n = static_cast<int>(dense->rows);
   const int inc = 1;
   const char trans = 'T', no_trans = 'N';
+  // The one-pair trial can use OpenBLAS's single-threaded symmetric
+  // product for the double steps, including the final residual.
+  if (symmetric->use_symv && alpha == 1.0 && beta == 0.0) {
+    const char upper = 'U';
+    F77_CALL(dsymv)(&upper, &n, &alpha, dense->values, &n, X, &inc, &beta, Y, &inc FCONE);
+    return 0;
+  }
   if (n >= 256 && alpha == 1.0 && beta == 0.0 &&
       krylov::products() != krylov::Products::blas) {
     krylov::symmetric(n, dense->values, X, Y);

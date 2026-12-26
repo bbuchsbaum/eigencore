@@ -76,9 +76,8 @@ test_that("dense scalar panels handle a short last panel on a known spectrum", {
     expect_lte(fit$operator_bytes_allocated, 24 * 2^20)
     edge <- fit$restart$edge_trial
     if (isTRUE(edge$guarded_attempts > 0L)) {
-      # The search and factor use different buffers. Linux uses BLAS
-      # search panels and a packed factor with the original stride.
-      # Apple pads the factor stride and can also pack the search.
+      # The search and factor use different buffers. Both packed paths
+      # store 4-by-4 search tiles. Only Apple pads the factor stride.
       expect_true(edge$update_width %in% c(32L, 96L, 128L))
       expect_false(is.null(edge$rounded_factor_bound))
       packed <- edge$update_width == 32L
@@ -86,7 +85,7 @@ test_that("dense scalar panels handle a short last panel on a known spectrum", {
       if (linux) expect_true(packed)
       stride <- if (linux) n else 1424L
       columns <- if (packed) 32L else 128L
-      search <- if (edge$single_steps == 0L) 0 else if (packed && !linux) {
+      search <- if (edge$single_steps == 0L) 0 else if (packed) {
         4 * 4^2 * sum(1:353)
       } else 4 * floor(n * (n + 192) / 2)
       expect_equal(fit$operator_allocations, 2 + (search > 0))

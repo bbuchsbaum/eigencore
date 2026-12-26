@@ -19,10 +19,11 @@ double precision. All other providers use the ordinary double factor.
 On Linux, the solver checks that the OpenBLAS thread counter belongs
 to the same loaded library as the double Cholesky routine it would replace.
 That library can differ from the one providing the matrix products.
-The single matrix-vector product must come from the same BLAS as both
-double products. The solver reads the current thread count at each
-factorization decision. A missing binding or a count other than one
-keeps the double factor.
+The single matrix-vector product must come from the same BLAS as
+`DGEMV`, `DSYMV` and `DGEMM`. The [leading-vector search](dense-edge-search.md)
+and the factorization use the same binding check. Both read the current
+thread count. A missing binding or a count other than one keeps the
+ordinary products and the double factor.
 
 ## Why the count still holds
 

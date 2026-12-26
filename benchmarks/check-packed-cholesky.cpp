@@ -17,7 +17,7 @@ void require(bool ok, const char* why) {
   if (!ok) throw std::runtime_error(why);
 }
 
-#ifdef EIGENCORE_GUARDED_NEON
+#ifdef EIGENCORE_LINUX_NEON
 // Compare every output lane with a scalar dot accumulated in panel
 // order. A nonzero destination distinguishes a single subtraction from
 // accumulating into the triangle. Neither input nor output is aligned.
@@ -148,7 +148,7 @@ void sweep(const char* label) {
 
 int main() {
   require(std::fesetenv(FE_DFL_ENV) == 0, "cannot set the default FP environment");
-#ifdef EIGENCORE_GUARDED_NEON
+#ifdef EIGENCORE_LINUX_NEON
   check_update();
 #endif
   sweep("default");

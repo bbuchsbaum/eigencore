@@ -203,7 +203,7 @@ struct Search {
   int rounded_width = 0;
 
   Search(double* A, int n, int kind, double tol, double norm_a, DenseSpread spread)
-      : op{{n, n, A}, nullptr, 12},
+      : op{{n, n, A}, nullptr, 12, krylov::linux_arm_serial()},
         n(n),
         kind(kind),
         tol(tol),
@@ -546,7 +546,9 @@ struct Search {
     Projection proj(limit);
     std::vector<double> d(limit), e(limit);
     Panels panels;
-    const bool can_pack = tol >= 1e-10 && tol <= 1e-6;
+    // At small orders even a diffuse spectrum cannot repay the copy
+    // if the trial is allowed only a few more products.
+    const bool can_pack = tol >= 1e-10 && tol <= 1e-6 && (n >= 768 || limit >= 14);
     const bool unfactored_magnitude = !use_factor && kind == 3;
     // A large column compared with the RMS column, but still small
     // compared with the whole matrix, often means a distributed leading

@@ -2,6 +2,7 @@
 #define EIGENCORE_LANCZOS_PANELS_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -27,8 +28,11 @@ struct Panels {
     // stride (at most 31), or up to 63 floats of initial alignment and
     // 63 zero rows in the last partial panel only (at most 127 columns).
     aligned = krylov::arm_accelerate();
-    fused = krylov::products() == krylov::Products::arm_openblas || krylov::arm_reference();
-    const int minimum = (aligned || fused) && long_search ? 768 : 1024;
+    const bool linux_serial = krylov::linux_arm_serial();
+    fused = linux_serial || krylov::products() == krylov::Products::arm_openblas ||
+            krylov::arm_reference();
+    const int minimum = long_search && linux_serial ? 512 :
+                        long_search && (aligned || fused) ? 768 : 1024;
     const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
     if (n < minimum || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
       return false;
@@ -108,9 +112,8 @@ struct Panels {
     }
   }
 
-  // A pair of SGEMVs reads an off-diagonal panel twice. On Apple silicon
-  // with OpenBLAS or R's reference BLAS, a 4-by-4 square feeds both
-  // products from the same loads. Keep the diagonal square in full.
+  // A pair of SGEMVs reads an off-diagonal panel twice. A 4-by-4 square
+  // feeds both products from the same loads. Keep the diagonal in full.
   void pack_fused(int n, const double* A, double inv) {
     float* dst = data.get();
     for (int j = 0; j < n; j += group) {
@@ -140,6 +143,39 @@ struct Panels {
       float sums[group][group] = {}, weights[group];
       for (int c = 0; c < group; ++c) weights[c] = x[j + c];
       // Each 4-by-4 square updates both directions while in registers.
+#ifdef EIGENCORE_LINUX_NEON
+      static_assert(group == 4, "One float vector per column of the square");
+      const auto w = vld1q_f32(weights);
+      float32x4_t partial[group] = {};
+      auto update = [&](int i, const float* block) {
+        const auto u = vld1q_f32(x.data() + i);
+        auto dst = vld1q_f32(y.data() + i);
+        const auto a = vld1q_f32(block), b = vld1q_f32(block + 4);
+        const auto c = vld1q_f32(block + 8), d = vld1q_f32(block + 12);
+        partial[0] = vfmaq_f32(partial[0], a, u);
+        partial[1] = vfmaq_f32(partial[1], b, u);
+        partial[2] = vfmaq_f32(partial[2], c, u);
+        partial[3] = vfmaq_f32(partial[3], d, u);
+        dst = vfmaq_laneq_f32(dst, a, w, 0);
+        dst = vfmaq_laneq_f32(dst, b, w, 1);
+        dst = vfmaq_laneq_f32(dst, c, w, 2);
+        dst = vfmaq_laneq_f32(dst, d, w, 3);
+        vst1q_f32(y.data() + i, dst);
+      };
+      // Batch three squares without changing the order of any sum.
+      int i = 0;
+      for (; i <= j - 12; i += 12) {
+        update(i, src);
+        update(i + 4, src + 16);
+        update(i + 8, src + 32);
+        src += 48;
+      }
+      for (; i < j; i += group) {
+        update(i, src);
+        src += group * group;
+      }
+      for (int c = 0; c < group; ++c) vst1q_f32(sums[c], partial[c]);
+#else
       for (int i = 0; i < j; i += group) {
         float u[group], dst[group];
         for (int k = 0; k < group; ++k) {
@@ -156,6 +192,7 @@ struct Panels {
         for (int k = 0; k < group; ++k) y[i + k] = dst[k];
         src += group * group;
       }
+#endif
       for (int c = 0; c < group; ++c) {
         float dot = 0;
         for (float value : sums[c]) dot += value;
