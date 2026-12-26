@@ -6,6 +6,7 @@
 #include <climits>
 #include <memory>
 #include <vector>
+#include "short_moments.h"
 #include "eigencore_common.h"
 #include <R.h>
 #include <Rversion.h>
@@ -3255,6 +3256,7 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
   double* centered = REAL(centered_sum_squares_);
   const int* col_ptr = INTEGER(p_);
   const double* values = REAL(x_);
+  const bool short_columns = short_moments::enabled();
   for (int col = 0; col < n; ++col) {
     long double sum = 0.0L;
     long double sum_squares = 0.0L;
@@ -3269,6 +3271,9 @@ extern "C" SEXP eigencore_csc_column_moments(SEXP p_, SEXP x_, SEXP dim_) {
     // the first entry would instead subtract two potentially huge
     // contributions from implicit zeros, and can even give Inf - Inf.
     if (nonzero <= m / 2) {
+      if (short_columns && nonzero && short_moments::try_sparse(
+              values + begin, nonzero, m, sums[col], squares[col], means[col], centered[col]))
+        continue;
       for (int pos = begin; pos < end; ++pos) {
         const long double value = values[pos];
         sum += value;

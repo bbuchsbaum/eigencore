@@ -1,0 +1,123 @@
+// Compare the accelerated path against the original extended-precision
+// expressions on Linux arm64. No R installation is required.
+// c++ -std=c++17 -O2 benchmarks/check-short-moments.cpp -o check && ./check
+#include <array>
+#include <climits>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include <stdexcept>
+#include "../src/short_moments.h"
+
+namespace {
+using Moments = std::array<double, 4>;
+void require(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+Moments reference(const double* x, int n, int m) {
+  long double sum = 0., square = 0.;
+  for (int i = 0; i < n; ++i) {
+    const long double v = x[i];
+    sum += v;
+    square += v * v;
+  }
+  const long double mean = sum / m;
+  return {double(sum), double(square), double(mean), double(square - mean * sum)};
+}
+
+[[maybe_unused]] bool check(const double* x, int n, int m) {
+  Moments result;
+  if (!short_moments::try_sparse(x, n, m, result[0], result[1], result[2], result[3]))
+    return false;
+  const auto expected = reference(x, n, m);
+  require(!std::memcmp(result.data(), expected.data(), 4 * sizeof(double)),
+          "A retained statistic differs from its long double reference");
+  return true;
+}
+}  // namespace
+
+int main() {
+#if defined(__linux__) && defined(__aarch64__) && LDBL_MANT_DIG == 113 && \
+    !defined(__FAST_MATH__) && !defined(__ASSOCIATIVE_MATH__) && \
+    !defined(__RECIPROCAL_MATH__) && !defined(__NO_SIGNED_ZEROS__) && \
+    (!defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
+  require(short_moments::enabled(), "Expected binary128 reference arithmetic");
+  for (int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+    require(!std::fesetround(mode), "Could not change rounding");
+    require(!short_moments::enabled(), "Directed rounding accepted");
+  }
+  require(!std::fesetround(FE_TONEAREST) && short_moments::enabled(),
+          "Failed to restore rounding");
+  double x[65] = {1., 2., -1., 4.};
+  require(check(x, 4, 16), "Expected to retain a simple column");
+  x[1] = 0x1p-53;
+  require(!check(x, 2, 4), "Halfway sum accepted");
+  x[1] = -1.;
+  require(!check(x, 2, 4), "Unresolved cancellation accepted");
+  // Each column reaches a different boundary with earlier statistics
+  // away from a midpoint. The original loop must decide these ties.
+  const double q_tie[] = {1., 0x1p-27, 0x1p-27};
+  const double mean_tie[] = {3., 3. * 0x1p-53};
+  const double centered_tie[] = {1., 0x1p-26};
+  require(!check(q_tie, 3, 6), "Halfway sum of squares accepted");
+  require(!check(mean_tie, 2, 6), "Halfway mean accepted");
+  require(!check(centered_tie, 2, 4), "Halfway centered sum accepted");
+  for (double v : {-0., 0., 0x1p-129, 0x1p129, 1e153,
+                   std::numeric_limits<double>::infinity(),
+                   std::numeric_limits<double>::quiet_NaN()}) {
+    x[0] = v;
+    require(!check(x, 1, 2), "An ineligible entry passed");
+  }
+  std::fill_n(x, 65, 1.);
+  require(!check(x, 0, 0) && !check(x, 65, 130) && !check(x, 64, 127),
+          "Ineligible length or density accepted");
+  require(check(x, 64, 128), "Half occupancy rejected");
+
+  std::mt19937_64 gen(78998321);
+  std::uniform_real_distribution<double> draw(-1., 1.);
+  constexpr int runs = 60000;
+  int kept = 0;
+  for (int family = 0; family < 10; ++family) {
+    int count = 0;
+    for (int r = 0; r < runs; ++r) {
+      const int n = 1 + gen() % (family < 2 ? 12 : 64);
+      const int m = r % 5 == 0 ? 2 * n : r % 5 == 1 ? INT_MAX
+          : std::max(2 * n, 1 + int(gen() % INT_MAX));
+      const int exponent = int(gen() % 255) - 127;
+      for (int j = 0; j < n; ++j) {
+        double y = draw(gen);
+        switch (family) {
+        case 0: if (j) y = std::round(y * 100.) * .0015; break;
+        case 1: break;
+        case 2: y = std::ldexp(y, exponent); break;
+        case 3: y = std::ldexp(y, int(gen() % 255) - 127); break;
+        case 4: if (j % 2) y = -x[j - 1]; break;
+        case 5: if (j % 2) y = std::nextafter(-x[j - 1], 0.); break;
+        case 6: {
+          const int power = int(gen() % 32);
+          y = std::ldexp(gen() % 2 ? 1. : -1., power);
+          break;
+        }
+        case 7: y = 1. + std::ldexp(int(gen() % 9) - 4, -52); break;
+        case 8: y = std::ldexp(j % 4 ? y : 1., exponent); break;
+        case 9: {
+          const int power = gen() % 2 ? 128 : -128;
+          y = std::ldexp(gen() % 2 ? 1. : -1., power);
+          break;
+        }
+        }
+        x[j] = y;
+      }
+      if (check(x, n, m)) ++count;
+    }
+    require(count > runs / 4, "Too few columns exercised the shortcut");
+    kept += count;
+    std::printf("family %d retained %d of %d\n", family, count, runs);
+  }
+  std::printf("matched %d retained columns, retried %d\n", kept, 10 * runs - kept);
+#else
+  require(!short_moments::enabled(), "Unexpected platform for this shortcut");
+  std::puts("Long double path selected");
+#endif
+}
