@@ -162,9 +162,9 @@ bool dense_ranges(Triangular& A, double& largest) {
   // The only entries across the diagonal must be isolated, mutual
   // neighbours. If this fails the graph test can still find a permutation.
   if (!lower && !upper) return false;
-  std::fill(A.mate, A.mate + n, -1);
   for (int j = 0; j < n; ++j) {
     A.order[j] = lower ? j : n - 1 - j;
+    A.mate[j] = -1;
     if (j == 0) continue;
     const double* prev = A.x + (j - 1) * (n + 1LL);
     const double across = lower ? prev[n] : prev[1];
