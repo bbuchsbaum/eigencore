@@ -32,17 +32,17 @@ struct Kernels {
 };
 
 // R does not guarantee single-precision BLAS/LAPACK. Require the same
-// loaded BLAS for every BLAS product. On OpenBLAS the package itself
-// factors the rounded matrix. On Accelerate use Apple's LP64 LAPACK
+// loaded BLAS for every BLAS product. OpenBLAS and R's reference BLAS
+// use a local factorization. On Accelerate use Apple's LP64 LAPACK
 // interface. Never load a library or modify its thread settings.
 inline const Kernels* available(int n, double norm, double tol) {
 #if defined(__APPLE__) && defined(__aarch64__) && !defined(__FAST_MATH__) && \
     !defined(EIGENCORE_REFERENCE_BLAS)
-  if (n < 768 || n > 3072 || !(norm >= 1e-6 && norm <= 1e6) ||
+  if (n < 512 || n > 3072 || !(norm >= 1e-6 && norm <= 1e6) ||
       !(tol >= 1e-10 && tol <= 1e-6) || std::fegetround() != FE_TONEAREST ||
-      !krylov::single_product()) return nullptr;
+      (!krylov::single_product() && !krylov::arm_reference())) return nullptr;
   static const Kernels kernels = []() -> Kernels {
-    if (krylov::products() == krylov::Products::arm_openblas) {
+    if (krylov::products() == krylov::Products::arm_openblas || krylov::arm_reference()) {
       Dl_info mv{}, mm{};
       if (dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) &&
           dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) &&

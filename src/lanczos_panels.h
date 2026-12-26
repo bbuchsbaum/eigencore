@@ -27,13 +27,13 @@ struct Panels {
     // stride (at most 31), or up to 63 floats of initial alignment and
     // 63 zero rows in the last partial panel only (at most 127 columns).
     aligned = krylov::arm_accelerate();
-    fused = krylov::products() == krylov::Products::arm_openblas;
+    fused = krylov::products() == krylov::Products::arm_openblas || krylov::arm_reference();
     const int minimum = (aligned || fused) && long_search ? 768 : 1024;
     const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
     if (n < minimum || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
       return false;
     gemv = krylov::single_product();
-    if (!gemv) return false;
+    if (!gemv && !krylov::arm_reference()) return false;
     const int m = fused ? (n + group - 1) / group * group : n;
     // With full diagonal squares the fused layout holds m/group groups
     // of heights group, 2*group, ..., m. Its size never exceeds count.
@@ -109,8 +109,8 @@ struct Panels {
   }
 
   // A pair of SGEMVs reads an off-diagonal panel twice. On Apple silicon
-  // with OpenBLAS, a 4-by-4 square feeds both products from the same
-  // loads. Keep the diagonal square in full.
+  // with OpenBLAS or R's reference BLAS, a 4-by-4 square feeds both
+  // products from the same loads. Keep the diagonal square in full.
   void pack_fused(int n, const double* A, double inv) {
     float* dst = data.get();
     for (int j = 0; j < n; j += group) {

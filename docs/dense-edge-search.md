@@ -66,9 +66,10 @@ tolerance, target, BLAS and 24 MiB workspace checks. The Rayleigh quotient,
 residual and any auxiliary eigenvalue intervals use the original doubles.
 
 On Apple silicon the packed search normally starts at 1,024 rows.
-Accelerate and OpenBLAS can pack from 768 rows if the first two
-double products suggest a longer search. On OpenBLAS each 4-by-4
-square above the diagonal contributes to both halves of the product.
+Accelerate, OpenBLAS and R's reference BLAS can pack from 768 rows
+if the first two double products suggest a longer search. On OpenBLAS
+and the reference BLAS each 4-by-4 square above the diagonal contributes
+to both halves of the product in a local kernel.
 The diagonal squares are stored in full and the last square is padded
 with zeros. Accelerate uses pairs of matrix-vector products on aligned
 128-column panels.

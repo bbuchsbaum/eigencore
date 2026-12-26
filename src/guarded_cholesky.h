@@ -4,9 +4,9 @@
 #include <algorithm>
 #include <cmath>
 
-// Local single-precision factor for Apple silicon with OpenBLAS. Only
-// rounded_cholesky can select this kernel. It checks the factor's backward
-// error against the shift allowance before any result can be used.
+// Local single-precision factor for Apple silicon. Only rounded_cholesky
+// can select this kernel. It checks the factor's backward error against
+// the shift allowance before any result can be used.
 namespace guarded_cholesky {
 constexpr int width = 32;
 constexpr int tile = 8;
@@ -101,6 +101,28 @@ inline bool factor(int n, float* H, int ld, float* work) {
     }
   }
   return true;
+}
+
+// Solve L L' x = b in place when the reference BLAS lacks SGEMV. The
+// solution only proposes a correction. Recheck it on the original A.
+inline void substitute(int n, const float* L, int ld, float* x) {
+  for (int j = 0; j < n; ++j) {
+    const float* col = L + j * ld;
+    const float y = x[j] / col[j];
+    x[j] = y;
+    for (int i = j + 1; i < n; ++i) x[i] -= col[i] * y;
+  }
+  for (int j = n - 1; j >= 0; --j) {
+    const float* col = L + j * ld;
+    float sums[8] = {};
+    int i = j + 1;
+    for (; i <= n - 8; i += 8)
+      for (int r = 0; r < 8; ++r) sums[r] += col[i + r] * x[i + r];
+    float dot = 0;
+    for (float s : sums) dot += s;
+    for (; i < n; ++i) dot += col[i] * x[i];
+    x[j] = (x[j] - dot) / col[j];
+  }
 }
 }  // namespace guarded_cholesky
 #endif

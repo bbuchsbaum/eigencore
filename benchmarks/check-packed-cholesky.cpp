@@ -74,6 +74,22 @@ double check(int n, int ld, int kind) {
   }
   double ratio = *std::max_element(error.begin(), error.end()) / bound;
   require(ratio <= 1., "observed error exceeds bound");
+  if (kind == 0) {
+    // Solve the original well-conditioned problem, including the input
+    // cast and factor errors. The unused half and stride remain poisoned.
+    std::vector<float> rhs(n);
+    std::vector<double> truth(n);
+    for (double& v : truth) v = draw(rng);
+    for (int i = 0; i < n; ++i) {
+      double s = 0.;
+      for (int j = 0; j < n; ++j)
+        s += A[std::min(i, j) * n + std::max(i, j)] * truth[j];
+      rhs[i] = static_cast<float>(s);
+    }
+    guarded_cholesky::substitute(n, L.data(), ld, rhs.data());
+    for (int i = 0; i < n; ++i)
+      require(std::abs(rhs[i] - truth[i]) < 2e-5, "inaccurate packed inverse");
+  }
   for (float bad : {0.f, -1.f, 1e-14f, 1e9f, poison}) {
     L[(ld + 1) * (n - 1)] = bad;
     require(!rounded_cholesky::inspect(n, w, L.data(), ld, rows.data(), norm2, bound),
@@ -96,7 +112,7 @@ void sweep(const char* label) {
       }
     }
   }
-  for (int n : {768, 769, 799, 800, 801}) {
+  for (int n : {511, 512, 513, 767, 768, 769, 799, 800, 801}) {
     worst = std::max(worst, check(n, n, n % 3));
     ++count;
   }

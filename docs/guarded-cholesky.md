@@ -6,9 +6,10 @@ also exclude roots at the opposite end. The two tests use the same shift.
 Only the chosen end gets a rank-one update.
 
 [The native search](../src/lanczos_edge.h) tries the guarded calculation
-on Apple silicon with Accelerate or OpenBLAS for 768 to 3,072 rows,
-within its existing factorization budget. The tolerance must lie between 1e-10 and 1e-6 and
-the operator norm estimate between 1e-6 and 1e6. The fast path requires
+on Apple silicon with Accelerate, OpenBLAS or R's reference BLAS for
+512 to 3,072 rows, within its existing factorization budget. The tolerance
+must lie between 1e-10 and 1e-6 and the operator norm estimate between
+1e-6 and 1e6. The fast path requires
 round-to-nearest arithmetic and the package's double matrix-vector and
 matrix-matrix BLAS routines to come from the same library.
 It changes no BLAS settings. Each unsuccessful test retries that end in
@@ -83,15 +84,20 @@ those double errors. The R check also requires the recorded bound to fit
 the allowance. Failure at any stage retries that end from the original
 matrix in double.
 
-### Packed factor on OpenBLAS
+### Packed factor on OpenBLAS and the reference BLAS
 
-On Apple silicon with OpenBLAS the [local kernel](../src/guarded_cholesky.h)
-keeps the same single-precision triangle and uses blocks of $w=32$.
-It needs the single matrix-vector product from the same BLAS library
-for inverse iteration. It does its own factorization and triangular
-solves. The solve packs eight rows together so that one buffer supplies
-both sides of each eight by eight product. A short group gets private
-zero padding. Only the lower triangle is read or modified.
+On Apple silicon with either library, the
+[local kernel](../src/guarded_cholesky.h) keeps the same single-precision
+triangle and uses blocks of $w=32$. The panel solve packs eight rows
+together so one buffer supplies both sides of each eight by eight product.
+A short group gets private zero padding. Only the lower triangle is read
+or modified.
+
+Inverse iteration uses the single-precision matrix-vector product from
+the same BLAS library. When R's reference BLAS lacks that routine,
+a local forward and backward substitution supplies the correction.
+The acceptance test still measures the residual in double on the
+original matrix.
 
 The order of the packed arithmetic lets us count the roundings more
 closely. Number the columns of $L$ from zero. For column $j$, write
@@ -143,7 +149,7 @@ straight to double precision. Each tail has to pass its own test.
 [The inertia check](../R/completeness_inertia.R) retains the double
 formation and triangular factor bounds. It adds an allowance for rounding
 up to two double subtractions per update. For $p=\lceil n/w\rceil$
-with $w=32$ on OpenBLAS, the additional bound is
+with $w=32$ on OpenBLAS or the reference BLAS, the additional bound is
 
 $$
 2\gamma^{(64)}_{2p}\big[

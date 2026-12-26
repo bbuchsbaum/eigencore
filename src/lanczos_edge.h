@@ -421,7 +421,10 @@ struct Search {
       if (single) {
         float* tmp = scratch.get();
         for (int j = 0; j < n; ++j) tmp[j] = static_cast<float>(y[j]);
-        substitute(n, single.get(), ld, tmp, krylov::single_product());
+        if (const auto gemv = krylov::single_product())
+          substitute(n, single.get(), ld, tmp, gemv);
+        else
+          guarded_cholesky::substitute(n, single.get(), ld, tmp);
         for (int j = 0; j < n; ++j) y[j] = tmp[j];
       } else {
         substitute(n, H.get(), ld, y, &F77_CALL(dgemv));

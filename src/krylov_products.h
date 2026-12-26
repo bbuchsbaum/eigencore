@@ -93,6 +93,16 @@ inline Products products() {
 #endif
 }
 
+// The reference BLAS shipped with arm64 R can lack SGEMV. The local
+// single-precision search and correction need no optional BLAS symbols.
+inline bool arm_reference() {
+#if defined(__APPLE__) && defined(__aarch64__) && !defined(EIGENCORE_REFERENCE_BLAS)
+  return products() == Products::reference;
+#else
+  return false;
+#endif
+}
+
 inline bool use_local_vectors(int n) {
   return n >= 64 && (products() == Products::reference || products() == Products::arm_openblas);
 }

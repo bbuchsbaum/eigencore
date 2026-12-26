@@ -73,7 +73,7 @@ trial <- function(n, i, sign) {
              residual, error = abs(theta - 1), alignment)
 }
 
-for (n in c(767:769, 863:865, 895:897, 1023:1025, 1279:1281, 1535:1537,
+for (n in c(512:514, 639:641, 767:769, 863:865, 895:897, 1023:1025, 1279:1281, 1535:1537,
             2047:2049, 2431L, 3071:3073)) {
   choices <- if (n <= 1537L) 1:5 else c(1L, 2L, 4L)
   d <- do.call(rbind, lapply(choices, function(i) {
