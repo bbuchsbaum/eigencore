@@ -3,18 +3,60 @@
 
 #include <algorithm>
 #include <cmath>
+#if defined(__linux__) && defined(__aarch64__) && defined(__ARM_NEON) && __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define EIGENCORE_GUARDED_NEON 1
+#endif
 
-// Local single-precision factor for Apple silicon. Only rounded_cholesky
+// Local single-precision factor for arm64. Only rounded_cholesky
 // can select this kernel. It checks the factor's backward error against
 // the shift allowance before any result can be used.
 namespace guarded_cholesky {
 constexpr int width = 32;
 constexpr int tile = 8;
 
+#ifdef EIGENCORE_GUARDED_NEON
+// GCC can spill the array of partial sums on every inner iteration.
+// Keep each 4-by-4 product in four registers, one per output column.
+struct Product4 {
+  float32x4_t c0{}, c1{}, c2{}, c3{};
+
+  void add(float32x4_t a, float32x4_t b) {
+    c0 = vfmaq_laneq_f32(c0, a, b, 0);
+    c1 = vfmaq_laneq_f32(c1, a, b, 1);
+    c2 = vfmaq_laneq_f32(c2, a, b, 2);
+    c3 = vfmaq_laneq_f32(c3, a, b, 3);
+  }
+
+  void subtract(float* z, int ld) const {
+    vst1q_f32(z, vsubq_f32(vld1q_f32(z), c0));
+    vst1q_f32(z + ld, vsubq_f32(vld1q_f32(z + ld), c1));
+    vst1q_f32(z + 2 * ld, vsubq_f32(vld1q_f32(z + 2 * ld), c2));
+    vst1q_f32(z + 3 * ld, vsubq_f32(vld1q_f32(z + 3 * ld), c3));
+  }
+};
+#endif
+
 // A and B are two groups of eight rows from the same packed panel.
 // Split the rows into two groups of four so that the sums vectorize.
 // Each dot starts at zero, with just one subtraction from the triangle.
 inline void update(const float* A, const float* B, float* dst, int ld) {
+#ifdef EIGENCORE_GUARDED_NEON
+  static_assert(tile == 8, "The four quadrants cover one 8-by-8 tile");
+  Product4 top_left, bottom_left, top_right, bottom_right;
+  for (int k = 0; k < width; ++k) {
+    const auto top = vld1q_f32(A + k * tile), bottom = vld1q_f32(A + k * tile + 4);
+    const auto left = vld1q_f32(B + k * tile), right = vld1q_f32(B + k * tile + 4);
+    top_left.add(top, left);
+    bottom_left.add(bottom, left);
+    top_right.add(top, right);
+    bottom_right.add(bottom, right);
+  }
+  top_left.subtract(dst, ld);
+  bottom_left.subtract(dst + 4, ld);
+  top_right.subtract(dst + 4 * ld, ld);
+  bottom_right.subtract(dst + 4 * ld + 4, ld);
+#else
   float sums[tile][2][4] = {};
   for (int k = 0; k < width; ++k) {
     for (int half = 0; half < 2; ++half) {
@@ -26,6 +68,7 @@ inline void update(const float* A, const float* B, float* dst, int ld) {
   for (int c = 0; c < tile; ++c)
     for (int half = 0; half < 2; ++half)
       for (int r = 0; r < 4; ++r) dst[c * ld + 4 * half + r] -= sums[c][half][r];
+#endif
 }
 
 // Solve eight rows together. The packed copy is used for dependencies

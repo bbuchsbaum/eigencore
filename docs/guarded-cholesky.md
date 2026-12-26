@@ -5,15 +5,24 @@ and bound the next eigenvalue. For a largest-magnitude request it must
 also exclude roots at the opposite end. The two tests use the same shift.
 Only the chosen end gets a rank-one update.
 
-[The native search](../src/lanczos_edge.h) tries the guarded calculation
-on Apple silicon with Accelerate, OpenBLAS or R's reference BLAS for
-512 to 3,072 rows, within its existing factorization budget. The tolerance
+[The native search](../src/lanczos_edge.h) can try the guarded calculation
+for 512 to 3,072 rows within its existing factorization budget. It supports
+Accelerate, OpenBLAS and R's reference BLAS on Apple silicon, and
+single-threaded OpenBLAS on Linux arm64 with Neon. The tolerance
 must lie between 1e-10 and 1e-6 and the operator norm estimate between
 1e-6 and 1e6. The fast path requires
 round-to-nearest arithmetic and the package's double matrix-vector and
 matrix-matrix BLAS routines to come from the same library.
 It changes no BLAS settings. Each unsuccessful test retries that end in
 double precision. All other providers use the ordinary double factor.
+
+On Linux, the solver checks that the OpenBLAS thread counter belongs
+to the same loaded library as the double Cholesky routine it would replace.
+That library can differ from the one providing the matrix products.
+The single matrix-vector product must come from the same BLAS as both
+double products. The solver reads the current thread count at each
+factorization decision. A missing binding or a count other than one
+keeps the double factor.
 
 ## Why the count still holds
 
@@ -86,12 +95,17 @@ matrix in double.
 
 ### Packed factor on OpenBLAS and the reference BLAS
 
-On Apple silicon with either library, the
-[local kernel](../src/guarded_cholesky.h) keeps the same single-precision
+The [local kernel](../src/guarded_cholesky.h) keeps the same single-precision
 triangle and uses blocks of $w=32$. The panel solve packs eight rows
 together so one buffer supplies both sides of each eight by eight product.
 A short group gets private zero padding. Only the lower triangle is read
 or modified.
+
+On Linux arm64, four groups of four vector registers accumulate the
+four quadrants of the product. Each fused multiply-add visits the next
+column in panel order. The kernel finishes all 32 terms before subtracting
+once from the triangle. The [standalone test](../benchmarks/check-packed-cholesky.cpp)
+checks each lane against a scalar fused dot product and checks the padding.
 
 Inverse iteration uses the single-precision matrix-vector product from
 the same BLAS library. When R's reference BLAS lacks that routine,

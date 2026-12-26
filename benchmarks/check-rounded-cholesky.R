@@ -1,10 +1,12 @@
-# R_LIBS=<installed library> Rscript --vanilla benchmarks/check-rounded-cholesky.R result.csv
+# R_LIBS=<installed library> Rscript --vanilla benchmarks/check-rounded-cholesky.R result.csv [packed|double]
+# Use the optional argument to test dispatch when the provider is known.
 # The eigenvalues are assigned before the similarity, so neither a residual
 # nor another eigensolver is the reference for the selected end.
 suppressPackageStartupMessages(library(eigencore))
 args <- commandArgs(TRUE)
-stopifnot(length(args) == 1L, !file.exists(args[1L]),
+stopifnot(length(args) %in% 1:2, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
+expected <- if (length(args) == 2L) match.arg(args[2L], c("packed", "double")) else "any"
 cat(find.package("eigencore"), sessionInfo()$BLAS, "\n")
 options(eigencore.threads = 1L, eigencore.require_completeness = TRUE)
 
@@ -83,6 +85,14 @@ for (n in c(512:514, 639:641, 767:769, 863:865, 895:897, 1023:1025, 1279:1281, 1
               col.names = !file.exists(args[1L]), row.names = FALSE)
 }
 d <- read.csv(args[1L])
+if (expected == "packed") {
+  used <- d$retained > 0L
+  stopifnot(any(used & d$magnitude), any(used & !d$magnitude),
+            all(d$width[d$attempts > 0L] == 32L), all(d$n[used] <= 3072L),
+            all(d$bound[used] > 0 & d$bound[used] <= d$allowance[used]))
+} else if (expected == "double") {
+  stopifnot(any(d$factors > 0L), all(d$attempts == 0L), all(d$retained == 0L))
+}
 print(with(d, table(method, reused)))
 cat(nrow(d), "solves, worst residual", max(d$residual),
     "maximum scaled error", max(d$error), "minimum alignment", min(d$alignment), "\n")

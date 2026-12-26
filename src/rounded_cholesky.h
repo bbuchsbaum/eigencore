@@ -7,6 +7,9 @@
 #include <cfloat>
 #include "krylov_products.h"
 #include "guarded_cholesky.h"
+#ifdef EIGENCORE_GUARDED_NEON
+#include <R_ext/Lapack.h>
+#endif
 
 // Test a slightly smaller triangle in single precision. Accept its factor
 // only if the measured backward error fits inside the diagonal subtraction.
@@ -36,11 +39,30 @@ struct Kernels {
 // use a local factorization. On Accelerate use Apple's LP64 LAPACK
 // interface. Never load a library or modify its thread settings.
 inline const Kernels* available(int n, double norm, double tol) {
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(__FAST_MATH__) && \
-    !defined(EIGENCORE_REFERENCE_BLAS)
+#if ((defined(__APPLE__) && defined(__aarch64__)) || defined(EIGENCORE_GUARDED_NEON)) && \
+    !defined(__FAST_MATH__) && !defined(EIGENCORE_REFERENCE_BLAS)
   if (n < 512 || n > 3072 || !(norm >= 1e-6 && norm <= 1e6) ||
       !(tol >= 1e-10 && tol <= 1e-6) || std::fegetround() != FE_TONEAREST ||
       (!krylov::single_product() && !krylov::arm_reference())) return nullptr;
+#ifdef EIGENCORE_GUARDED_NEON
+  // The local factor replaces DPOTRF. Check the thread count on that
+  // library, which can be distinct from the BLAS on Linux. Cache only
+  // the binding. The user can change the thread count between solves.
+  using ThreadCount = int (*)(void);
+  static const ThreadCount threads = []() -> ThreadCount {
+    void* get = dlsym(RTLD_DEFAULT, "openblas_get_num_threads");
+    Dl_info count{}, lapack{}, mv{}, mm{};
+    if (!get || !dladdr(get, &count) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dpotrf)), &lapack) ||
+        count.dli_fbase != lapack.dli_fbase ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) ||
+        mv.dli_fbase != mm.dli_fbase) return nullptr;
+    return reinterpret_cast<ThreadCount>(get);
+  }();
+  static const Kernels packed{nullptr, nullptr, nullptr, true};
+  return threads && threads() == 1 ? &packed : nullptr;
+#else
   static const Kernels kernels = []() -> Kernels {
     if (krylov::products() == krylov::Products::arm_openblas || krylov::arm_reference()) {
       Dl_info mv{}, mm{};
@@ -64,6 +86,7 @@ inline const Kernels* available(int n, double norm, double tol) {
             reinterpret_cast<Kernels::Gemm>(product)};
   }();
   return kernels.packed || kernels.potrf ? &kernels : nullptr;
+#endif
 #else
   return nullptr;
 #endif

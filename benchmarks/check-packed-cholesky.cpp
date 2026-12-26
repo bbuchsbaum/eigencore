@@ -17,6 +17,32 @@ void require(bool ok, const char* why) {
   if (!ok) throw std::runtime_error(why);
 }
 
+#ifdef EIGENCORE_GUARDED_NEON
+// Compare every output lane with a scalar dot accumulated in panel
+// order. A nonzero destination distinguishes a single subtraction from
+// accumulating into the triangle. Neither input nor output is aligned.
+void check_update() {
+  constexpr int w = guarded_cholesky::width, t = guarded_cholesky::tile, ld = t + 3;
+  std::mt19937 rng(77429);
+  std::uniform_real_distribution<float> draw(-1.f, 1.f);
+  std::vector<float> a(1 + w * t), b(a.size()), z(1 + ld * t);
+  for (auto* v : {&a, &b, &z})
+    for (float& x : *v) x = draw(rng);
+  auto expected = z;
+  for (int j = 0; j < t; ++j) {
+    for (int i = 0; i < t; ++i) {
+      float dot = 0;
+      for (int k = 0; k < w; ++k)
+        dot = std::fma(a[1 + k * t + i], b[1 + k * t + j], dot);
+      expected[1 + j * ld + i] -= dot;
+    }
+  }
+  guarded_cholesky::update(a.data() + 1, b.data() + 1, z.data() + 1, ld);
+  require(z == expected, "incorrect NEON update or overwritten padding");
+  std::puts("NEON tile matches ordered scalar products");
+}
+#endif
+
 double check(int n, int ld, int kind) {
   constexpr int w = guarded_cholesky::width;
   std::mt19937 rng(39713 + n * 5 + kind);
@@ -122,6 +148,9 @@ void sweep(const char* label) {
 
 int main() {
   require(std::fesetenv(FE_DFL_ENV) == 0, "cannot set the default FP environment");
+#ifdef EIGENCORE_GUARDED_NEON
+  check_update();
+#endif
   sweep("default");
 #ifdef FE_DFL_DISABLE_DENORMS_ENV
   require(std::fesetenv(FE_DFL_DISABLE_DENORMS_ENV) == 0, "cannot enable subnormal flushing");
