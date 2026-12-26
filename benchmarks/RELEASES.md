@@ -1,5 +1,95 @@
 # eigencore benchmark results
 
+## 2.0.0 replay of the three priority groups, 26 December 2026
+
+**Eigencore beat the fastest accurate alternative on 18 of the original
+24 problems, up from four in the draft.** It beat the fastest accurate
+RSpectra setting on 20. All 24 ran faster than both the draft and
+upstream. The geometric mean gain over the draft was 2.15×.
+
+| Original inputs on Accelerate | [Draft wins](eigen-2.0.0.csv) | [Current wins](eigen-2.0.0-search-replays.csv) | vs fastest RSpectra | vs draft | vs upstream |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 | 4/4 | 1.69× | 103.23× |
+| General nonsymmetric | 1/8 | 6/8 | 6/8 | 2.29× | 3.29× |
+| Leading dense eigenvector | 1/12 | 8/12 | 10/12 | 2.24× | 5.79× |
+| **All three groups** | **4/24** | **18/24** | **20/24** | **2.15×** | **7.75×** |
+
+The [replay](../docs/plans/2.0.0-integration.md#three-group-replays-for-95f1d81)
+uses `95f1d81` against draft `55d02a0`, upstream `8847ab2` and the
+fastest accurate setting of RSpectra or PRIMME on each matrix. The
+six losses came in pairs. RSpectra won both sparse magnitude and both
+small covariance problems. PRIMME won both decaying spectra.
+All 18 wins survived removing any one round. Two margins were under
+5%. The [earlier replay](#200-guarded-counts-and-close-sparse-eigenvalues-26-december-2026)
+also had 16 wins by at least 5%.
+
+### How did the same inputs compare across systems?
+
+We replayed draws 89 and 90 using the same files on all three systems.
+Each entry below gives wins against the fastest accurate alternative
+and the geometric mean of its median elapsed time divided by eigencore’s.
+Above 1× favors eigencore. Each comparison uses one BLAS thread.
+
+| [Problem](eigen-2.0.0-search-replays.csv) | macOS Accelerate | macOS OpenBLAS | Linux arm64 OpenBLAS |
+|---|---:|---:|---:|
+| Triangular nonsymmetric | 3/4 · 1.35× | 4/4 · 1.39× | 0/4 · 0.51× |
+| General nonsymmetric | 3/8 · 0.96× | 4/8 · 0.96× | 2/8 · 0.65× |
+| Leading dense eigenvector | 9/12 · 1.42× | 2/12 · 0.70× | 0/12 · 0.62× |
+| **All three groups** | **15/24 · 1.23×** | **10/24 · 0.87×** | **2/24 · 0.61×** |
+
+Against `8c18566` on Linux, the new solver won all 12 leading dense
+comparisons by a geometric mean of 1.42×. The other two groups averaged
+within 0.5% of that build. On macOS, the average over all 24 was within
+0.5% on each library. Both Linux wins against the fastest alternative
+were real-part searches on draw 90. The results depend on the matrix,
+the library, the operating system and the compiler.
+
+All 1,824 eigencore calls across the four replays passed, with maximum
+backward error below 2.90e−9. These are previously measured problems.
+The [higher sparse ranks](eigen-2.0.0-guarded-summary.csv) were last
+compared with `8c18566` and do not enter these totals.
+
+## 2.0.0 dense search on Linux arm64, 26 December 2026
+
+**The new search ran faster on all 64 fresh problems.** Its geometric
+mean gain over `8e7a65e` was 1.29×. Including the earlier factor change
+gave 1.45× over `8c18566`. Removing any one paired round preserved all
+64 wins against both builds. The fastest accurate external solver still
+won 62 problems. Eigencore took about 1.80 times as long in geometric mean.
+
+| [Leading eigenvector](eigen-2.0.0-arm64-search.csv) | Search vs `8e7a65e` | [Both vs `8c18566`](eigen-2.0.0-arm64-total.csv) | vs fastest RSpectra | vs fastest alternative |
+|---|---:|---:|---:|---:|
+| Covariance, largest | 16/16 · 1.27× | 16/16 · 1.52× | 1/16 · 0.62× | 0/16 · 0.61× |
+| Indefinite, largest magnitude | 16/16 · 1.41× | 16/16 · 1.60× | 0/16 · 0.61× | 0/16 · 0.59× |
+| Indefinite, smallest | 16/16 · 1.25× | 16/16 · 1.44× | 2/16 · 0.66× | 2/16 · 0.65× |
+| Decaying spectrum, largest | 16/16 · 1.24× | 16/16 · 1.25× | 0/16 · 0.48× | 0/16 · 0.40× |
+| **All orders** | **64/64 · 1.29×** | **64/64 · 1.45×** | **3/64 · 0.59×** | **2/64 · 0.55×** |
+
+Each cell shows wins and the geometric mean of the other solver’s
+median elapsed time divided by eigencore’s. Against upstream `8847ab2`,
+eigencore won 62 of 64 and averaged 5.21×. Both losses came on the
+smallest eigenvalue. At 3,271 and 4,096 rows, the scalar trial ran out
+of steps and the solver repeated the search. Eigencore beat the fastest
+alternative on two other smallest-eigenvalue problems. At 2,048 rows it
+took 63.7 ms versus 83.1 ms for PRIMME. At 2,767 rows the margin was
+narrower, 92.5 ms versus 94.1 ms for RSpectra.
+
+The [search](../docs/dense-edge-search.md) uses symmetric products in
+double precision and can pack one triangle in single precision. On the
+eight problems above the packing limit, the gain over `8e7a65e` was
+1.65×. On the 46 problems with at least one packed search, it was
+1.21×. The groups differ in size and spectrum, so comparing them
+does not isolate the effect of packing.
+
+The [study](../docs/plans/2.0.0-integration.md#dense-search-on-linux-arm64)
+used `95f1d81`, R 4.6.2 and single-threaded OpenBLAS 0.3.32 in a local
+Ubuntu arm64 container. It covered 16 orders from 512 to 4,096. Each
+earlier build ran six paired rounds. Four RSpectra 0.16.2 settings and
+PRIMME 3.2.6 ran seven rotating rounds. All 4,992 calls passed the set
+and vector checks. Of the 1,600 eigencore calls, 1,100 verified the
+target by a count and 500 used probes. The maximum backward error on
+eigencore was below 3.61e−9.
+
 ## 2.0.0 leading dense eigenvectors on Linux arm64, 26 December 2026
 
 **The new solver beat the preceding build on 37 of 48 fresh problems
