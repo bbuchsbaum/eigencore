@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:116))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:132))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -208,15 +208,16 @@ if (profile == "focus") {
       spec
     }), names(rates))
   }
-  # The first study covers the smaller orders. The second spans the
-  # full range of the guarded factor, including aligned and odd sizes.
+  # Repeat the factor study on fresh draws and extend it across the
+  # 24 MiB search workspace limit between 3452 and 3453 rows.
   # Keep an isolated root in each panel to cover the path without a factor.
-  if (sample_id %in% 99:116) {
+  if (sample_id %in% 99:132) {
     n <- if (sample_id <= 104L) {
       c(512L, 559L, 613L, 671L, 719L, 767L)[sample_id - 98L]
     } else {
+      pos <- sample_id - if (sample_id <= 116L) 104L else 116L
       c(512L, 661L, 767L, 823L, 1024L, 1281L, 1536L, 1939L,
-        2048L, 2431L, 2767L, 3072L)[sample_id - 104L]
+        2048L, 2431L, 2767L, 3072L, 3271L, 3452L, 3453L, 4096L)[pos]
     }
     cases <- cases[c("cov_mid", "indefinite", "lower", "decay")]
     for (id in names(cases)) cases[[id]]$n <- n
@@ -782,6 +783,7 @@ measure <- function(z, engine, seed, rep) {
     certification_columns = number(counts$certification_operator_columns),
     adjoint_columns = number(counts$adjoint_columns),
     probe_columns = number(obj$certificate$completeness$operator_columns),
+    single_steps = number(edge$single_steps),
     guarded_attempts = number(edge$guarded_attempts),
     guarded_factors = number(edge$guarded_factors),
     factor_ms = 1000 * number(edge$factor_seconds),

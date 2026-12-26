@@ -83,7 +83,7 @@ class ThreeBuildComparison(unittest.TestCase):
                       "main57", "focus58", "prior59", "main66", "prior67", "focus72",
                       "focus73", "main74", "prior75", "focus82", "main83", "focus88",
                       "main89", "prior90", "focus91", "main98", "focus99", "prior104",
-                      "main105", "prior110", "focus116"):
+                      "main105", "prior110", "focus116", "main117", "prior129", "focus132"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -165,13 +165,15 @@ class ThreeBuildComparison(unittest.TestCase):
     def test_dense_count_studies_keep_sizes_references_and_rotations(self):
         self.assertEqual(len(audit["SHORT_DENSE"]), 18)
         self.assertEqual(len(audit["COUNT_RANGE"]), 36)
+        self.assertEqual(len(audit["SEARCH_RANGE"]), 48)
         check = audit["check_spectrum"]
-        sizes = (512, 559, 613, 671, 719, 767, 512, 661, 767, 823, 1024,
-                 1281, 1536, 1939, 2048, 2431, 2767, 3072)
+        count = (512, 661, 767, 823, 1024, 1281, 1536, 1939, 2048, 2431, 2767, 3072)
+        sizes = (512, 559, 613, 671, 719, 767) + count * 2 + (3271, 3452, 3453, 4096)
         for sample, n in enumerate(sizes, 99):
             for prefix in ("main", "prior", "focus"):
                 panel = f"{prefix}{sample}"
-                self.assertIn(panel, audit["SHORT_DENSE" if sample <= 104 else "COUNT_RANGE"])
+                study = "SHORT_DENSE" if sample <= 104 else "COUNT_RANGE" if sample <= 116 else "SEARCH_RANGE"
+                self.assertIn(panel, audit[study])
                 draw, reps, cases = audit["PANELS"][panel]
                 self.assertEqual(draw, sample)
                 self.assertEqual(cases, ("cov_mid", "indefinite", "lower", "decay"))
