@@ -789,24 +789,27 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     loose_tol <- max(tol, min(sqrt(tol), controls$screen_tol))
     # One probe pass (wanted, subspace, stream): the screen, then the
     # solve-tolerance re-run when needed.
-    probe_pass <- function(wanted, subspace, stream) {
+    probe_pass <- function(wanted, subspace, stream, confirm_steps = NULL) {
       screened <- loose_tol > tol
       first <- !is.null(screen_width) && stream == 0L && screened && loose_tol >= 1e-4
       if (first) subspace <- screen_width
       guard <- ((sparse_magnitude && stream == round) ||
                 (dense_magnitude && stream == 0L)) && screened &&
         is.finite(edge) && edge > 0 && ncol(Q) > 0L && ncol(Q) <= 24L
-      # Only the first automatic screen may bias the real-part start.
-      # All retries and boundary checks retain their own ordinary starts.
+      # Real-part retries and boundary checks retain ordinary starts.
       taylor <- first && !is.null(start_steps) && kind %in% c("largest_real", "smallest_real") &&
         n >= 512L && n <= 2048L && ncol(Q) > 0L && ncol(Q) <= 24L &&
         is.finite(edge) && edge >= 1e-100 && edge <= 1e100
-      limit <- if (guard) 8L else if (screened) 100L else controls$restarts
+      # A late convergence after a long power start can indicate a
+      # missed angular sector. Escalate sooner to the fresh tight probe.
+      long_start <- guard && first && sparse_magnitude && k >= 7L &&
+        isTRUE(start_steps > sparse_magnitude_start_steps(n, k, quick = TRUE))
+      limit <- if (long_start) 4L else if (guard) 8L else if (screened) 100L else controls$restarts
       # Keep the double start biased even if a crowded edge rules out
       # rounding, or the rounded search fails to resolve the cutoff.
       power <- if (guard && dense_magnitude) {
         if (n <= 1024L) 192L else 256L
-      } else if (first && (guard || taylor)) start_steps
+      } else if (first && (guard || taylor)) start_steps else confirm_steps
       probe <- run_probe(loose_tol, min(controls$restarts, limit),
                          wanted = wanted, subspace = subspace, stream = stream,
                          screen = first, power = power)
@@ -865,8 +868,11 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
           if (!isTRUE(probe$converged) && can_exhaust) subspace <- nc
           probe <- tight_probe(wanted, subspace, stream)
           verdict <- assess(probe)
-          if (taylor && prior_suspect && !any(verdict$suspect) && !isTRUE(probe$exhausted)) {
-            reason <- "ordinary probe lost a suspected real-part intruder"
+          if (prior_suspect && !any(verdict$suspect) && !isTRUE(probe$exhausted)) {
+            if (taylor) reason <- "ordinary probe lost a suspected real-part intruder"
+            if (!is.null(confirm_steps)) {
+              reason <- "ordinary probe lost a suspected magnitude intruder"
+            }
           }
         }
         screened <- FALSE
@@ -918,12 +924,26 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
             break
           }
           level <- level + 1L
+          # Accelerate only the first independent confirmation of a
+          # clean automatic sparse screen. Start from a fresh Gaussian
+          # draw. Subsequent boundary searches after a warning,
+          # disagreement or repair keep their ordinary starts.
+          confirm_steps <- if (level == 1L && !repaired && prev$screened &&
+                               sparse_magnitude && automatic_magnitude &&
+                               isTRUE(prev$probe$power_start$used)) {
+            as.integer(4 * ceiling(n / 12))
+          }
           nxt <- probe_pass(min(2L * prev$wanted, cap - 1L),
                             min(as.integer(ceiling(1.5 * prev$subspace)), cap),
-                            stream = round + 1009L * passes)
+                            stream = round + 1009L * passes, confirm_steps = confirm_steps)
           passes <- passes + 1L
           if (!clean_pass(nxt)) {
-            if (any(nxt$verdict$suspect)) pass <- nxt else unresolved <- TRUE
+            if (any(nxt$verdict$suspect)) {
+              pass <- nxt
+            } else {
+              if (!is.null(nxt$reason)) pass <- nxt
+              unresolved <- TRUE
+            }
             break
           }
           resolution <- max(prev$probe$tolerance, nxt$probe$tolerance) * scale

@@ -45,6 +45,11 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
   expect_identical(steps(), 144L)
   large <- Matrix::rsparsematrix(1300L, 1300L, 6 / 1300)
   expect_identical(steps(eigen_problem(large, target = largest_magnitude())), 384L)
+  full <- plan_solver(eigen_problem(large, target = largest_magnitude()),
+                      k = 10L, left_vectors = "none")$controls
+  expect_identical(full$complement_power, 652L)
+  expect_identical(eigencore:::sparse_magnitude_start_steps(1300L, 10L, quick = TRUE),
+                   384L)
   expect_null(steps(P))
   real_steps <- function(problem = P, ...) {
     plan_solver(problem, k = 4L, left_vectors = "none", ...)$controls$complement_taylor
@@ -114,6 +119,36 @@ test_that("a real-part start uses the projected Taylor series and leaves Arnoldi
       expect_error(probe(code, bad), "power start")
     }
   }
+})
+
+test_that("a powered confirmation cannot lose a suspect on an ordinary retry", {
+  n <- 512L
+  A <- Matrix::sparseMatrix(i = c(1:5, 6L), j = c(1:5, 7L),
+                            x = c(4:1, 1.5, .03), dims = c(n, n))
+  calls <- list()
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      power <- controls$start_steps
+      calls[[length(calls) + 1L]] <<- list(stream = stream, steps = power)
+      roots <- c(.999, -.98, .93, -.86, .81, -.78, .71, -.68, .61, -.56, .51, -.42)
+      res <- numeric(length(roots))
+      if (stream != 0 && !is.null(power)) {
+        roots[1L] <- 1.001
+        res[1L] <- 1e-5
+      }
+      list(theta = roots, residuals = res, converged = TRUE, exhausted = FALSE,
+           power_start = if (!is.null(power)) list(steps = power, used = TRUE, columns = power),
+           matvecs = 350L, restarts = 0L, subspace = controls$subspace)
+    }, .package = "eigencore")
+  check <- eigencore:::nonsym_completeness_check(
+    as_operator(A), as.double(4:1), diag(n)[, 1:4], largest_magnitude(), 1e-8,
+    certify_fn = function(...) stop("unexpected merge"), screen_width = 36L, start_steps = 144L)
+  expect_identical(check$status, "inconclusive")
+  expect_match(check$record$reason, "lost a suspected magnitude intruder")
+  expect_length(calls, 3L)
+  expect_false(identical(calls[[1L]]$stream, calls[[2L]]$stream))
+  expect_identical(calls[[2L]]$steps, 172L)
+  expect_null(calls[[3L]]$steps)
 })
 
 test_that("losing a real-part intruder on retry cannot clear the original set", {

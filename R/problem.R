@@ -554,7 +554,7 @@ plan_solver.eigencore_eigen_problem <- function(
           if (problem$A$dim[1L] <= 2048L) {
             controls$complement_screen <- if (trial$polynomial == "taylor") 40L else 36L
             if (trial$polynomial == "power") {
-              controls$complement_power <- if (problem$A$dim[1L] <= 1024L) 144L else 384L
+              controls$complement_power <- sparse_magnitude_start_steps(problem$A$dim[1L], k)
             } else {
               controls$complement_taylor <- 256L
             }

@@ -44,8 +44,12 @@ to the range of $P$. Let $r$ be the smallest returned modulus. An independent
 Gaussian draw gives a normalized complement start $q$.
 
 For eligible automatic sparse magnitude solves, the [plan](../R/problem.R)
-chooses 144 products for 512–1,024 rows and 384 for 1,025–2,048. This trades
-sparse products for fewer restarts and projected Schur factorizations.
+allows a longer start from rank seven, when the main trial also widens
+its retained window. This trades sparse products for fewer restarts and
+projected Schur factorizations. The longer start uses half the matrix
+order rounded up to a multiple of four. Lower ranks and trials that finish
+in less than half their cycle budget use 144 products for 512–1,024 rows
+and 384 for 1,025–2,048.
 The [native implementation](../src/arnoldi_panel.h) forms successive
 normalized powers of $C$, projecting out $D$ every time. The product of
 their normalization factors divided by $r$ at each step is
@@ -103,7 +107,9 @@ and at most 12 requested roots. Explicit probe controls disable this policy.
 
 * A loose modulus estimate inside the margin may still straddle the cutoff.
   Its residual must resolve the tie.
-* If an eight-cycle screen stalls, sees only one real half-plane or finds
+* A screen has eight cycles, or four after a longer start. A slow
+  convergence with the longer start can miss an entire angular sector.
+  If a screen stalls, sees only one real half-plane or finds
   an unresolved candidate, a fresh solve-tolerance probe uses at least 72
   basis columns, up to 4,096 starting products and at most 64 cycles.
   If the screen stalled and the new search still needs another cycle
@@ -117,9 +123,15 @@ and at most 12 requested roots. Explicit probe controls disable this policy.
   nonnormality. Either makes the result inconclusive. The native lower
   cutoff on growth ends this comparison early. Small growth alone never
   establishes completeness.
-* Crowded boundaries still require independent agreement. After recovery
-  the checker also measures the spacing of distinct complement moduli
-  alone, so distant returned roots cannot inflate the spacing estimate.
+* Crowded boundaries still require independent agreement. After a clean
+  automatic screen with a successful power start, the first confirmation
+  uses a fresh Gaussian draw and one third of the order in starting
+  products, rounded up to a multiple of four. It still doubles the wanted
+  count and widens the basis. Later confirmations after disagreement,
+  recovery or a repair keep their ordinary starts. A retry cannot clear
+  a suspect from the powered confirmation by losing it.
+* After recovery the checker measures the spacing of distinct complement
+  moduli separately. Distant returned roots cannot inflate that estimate.
 
 This provides probe evidence. It gives no deterministic guarantee of
 ordering for an arbitrary nonnormal matrix. A repair must pass a new

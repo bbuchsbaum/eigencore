@@ -97,7 +97,11 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
     } else if (route != "ordinary") {
       params$screen_width <- if (real_edge) 40L else 36L
       if (powered && route == "screen") {
-        params$start_steps <- if (real_edge) 256L else if (n <= 1024L) 144L else 384L
+        params$start_steps <- if (real_edge) {
+          256L
+        } else if (exists("sparse_magnitude_start_steps", ns, inherits = FALSE)) {
+          ns$sparse_magnitude_start_steps(n, k)
+        } else if (n <= 1024L) 144L else 384L
       }
     }
     state <- .Random.seed

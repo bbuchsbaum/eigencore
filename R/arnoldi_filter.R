@@ -28,6 +28,14 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
        scale = switch(kind, largest_real = 11, smallest_real = -11, 1) / rms)
 }
 
+# A wider retained window usually needs more separation. Allow half
+# the matrix order in cheap starting products, rounded to complete
+# four-column groups. A fast primary trial can take the shorter start.
+sparse_magnitude_start_steps <- function(n, k, quick = FALSE) {
+  if (k >= 7L && !quick) return(as.integer(4 * ceiling(n / 8)))
+  if (n <= 1024L) 144L else 384L
+}
+
 # For the trial basis X, decompose A X = X T + Q R. Minimizing
 # ||[T - lambda I; R] y|| gives the refined vector X y for the original
 # matrix. The extracted residual is always measured anew on A.
@@ -62,7 +70,12 @@ sparse_arnoldi_search <- function(plan, op, k, target, tol, ordinary) {
   )
   history <- trial$restart$attempt_history
   if (isTRUE(history$krylov_schur_converged) && isTRUE(trial$certificate$passed)) {
-    trial <- nonsym_completeness_after_arnoldi(op, trial, k, target, tol, TRUE, plan)
+    trial_plan <- plan
+    if (!is.null(plan$controls$complement_power) && 2L * trial$iterations < filter$cycles) {
+      trial_plan$controls$complement_power <- sparse_magnitude_start_steps(
+        op$dim[[1L]], k, quick = TRUE)
+    }
+    trial <- nonsym_completeness_after_arnoldi(op, trial, k, target, tol, TRUE, trial_plan)
   }
   status <- trial$certificate$target_completeness %||% "not_checked"
   accepted <- isTRUE(trial$certificate$passed) && identical(status, "probed")
