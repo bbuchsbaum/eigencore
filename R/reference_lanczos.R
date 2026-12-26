@@ -340,20 +340,20 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
   trial <- NULL
   search_tol <- tol
   if (isTRUE(dense_edge) && k == 1L && block == 1L && target_kind %in% 1:3 &&
-      n >= 512L && n <= 32768L && m_max <= 192L && is.matrix(source) &&
+      n >= 512L && n <= 32768L && m_max <= 320L && is.matrix(source) &&
       is.double(source) && isTRUE(dense_exact_symmetric_flag(op)) &&
       isTRUE(norm_A >= 1e-90 && norm_A <= 1e90)) {
     factor <- inertia_edge_factor_allowed(n, target_kind)
-    # Without an eigenvalue count a converged vector can still contain
-    # a mixture of two close roots. Resolve its residual more tightly
-    # before asking an independent probe to confirm the requested end.
-    # This also applies to a retry with the ordinary solver.
+    # Without a factor, first leave room for a centered norm proof.
+    # A probe needs a tighter residual when two roots are close. Use
+    # the same tighter target if the ordinary solver has to start over.
     if (!factor) search_tol <- min(tol, max(128 * .Machine$double.eps, tol / 64))
     trial <- .Call(eigencore_lanczos_dense_edge, source, start, as.integer(m_max),
                    as.integer(target_kind), search_tol, norm_A,
                    dense_lanczos_spread(op, source), factor)
   }
   edge <- attr(trial, "edge_trial", exact = TRUE)
+  if (!is.null(edge)) search_tol <- edge$probe_tolerance
   iter <- if (isTRUE(edge$accepted)) {
     trial
   } else if (identical(storage, "dgCMatrix")) {

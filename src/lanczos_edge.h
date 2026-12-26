@@ -186,12 +186,15 @@ struct InteriorTrial {
 struct Search {
   DenseSymmetricOperator op;
   int n, kind;
-  double tol, norm_a;
+  double tol, norm_a, probe_tol;
   DenseSpread spread;
   EigencoreWorkspace workspace{};
   NativeBlockStageSeconds stage;
   std::vector<double> x, ax;
+  static constexpr int correction_limit = 384;
   int steps = 0, checks = 0, probe = 0, factors = 0, solves = 0;
+  int cg_steps = 0, screen_steps = 0;
+  bool screen = false;
   int single_steps = 0, pair_steps = 0, corrections = 0, active = 0;
   double theta = 0, residual = R_PosInf;
   double sign = 0, shift = 0, bump = 0, x2 = 0, frob2 = 0;
@@ -208,6 +211,7 @@ struct Search {
         kind(kind),
         tol(tol),
         norm_a(norm_a),
+        probe_tol(tol),
         spread(spread),
         x(n),
         ax(n) {}
@@ -219,6 +223,10 @@ struct Search {
     stage.apply += native_timer_elapsed(t);
   }
 
+  double residual_scale(double value) const {
+    return std::max(1.4 * std::abs(value), .8 * (std::abs(value) + norm_a));
+  }
+
   bool accurate(const double* v) {
     ++checks;
     apply(v, ax.data());
@@ -226,8 +234,7 @@ struct Search {
     for (int i = 0; i < n; ++i) ax[i] -= theta * v[i];
     residual = trl_norm2(ax.data(), n);
     return R_FINITE(theta) && R_FINITE(residual) &&
-           residual <=
-               tol * std::max(1.4 * std::abs(theta), .8 * (std::abs(theta) + norm_a));
+           residual <= tol * residual_scale(theta);
   }
 
   bool interior_separation(double value, double width) const {
@@ -261,14 +268,27 @@ struct Search {
     }
   }
 
-  bool confirm() {
-    if (separated_dense_edge(spread, kind, theta, residual, x.data(), n) ||
-        isolated_pair(theta, residual)) return true;
+  void project(std::vector<double>& y) const {
+    const double a = krylov::dot(n, x.data(), y.data());
+    for (int i = 0; i < n; ++i) y[i] -= a * x[i];
+  }
+
+  bool polish(Panels&, Projection&, int, const double*, double*, double*);
+  bool screen_ends(Panels&);
+
+  bool confirm(Panels& panels) {
+    if (screen && panels.data) {
+      const auto begin = native_timer_now();
+      const bool ok = screen_ends(panels);
+      stage.apply += native_timer_elapsed(begin);
+      probe += screen_steps;
+      if (!ok) return false;
+    }
     int status = 0;
     const auto t = native_timer_now();
     const int clean = block_lanczos_window_complement_clean(
         &op, dense_symmetric_apply, n, kind, nullptr, 0, x.data(), 1, theta, norm_a,
-        tol, 8, 0, &workspace, &probe, nullptr, &status);
+        probe_tol, 8, 0, &workspace, &probe, nullptr, &status);
     stage.apply += native_timer_elapsed(t);
     return clean && !status;
   }
@@ -471,7 +491,7 @@ struct Search {
   // The size test is a cost heuristic. Acceptance needs two fresh double
   // residuals and a disjoint interior interval on the original matrix.
   bool finish_pair(const double* start, int limit) {
-    if (!checks || factors || steps + 3 > limit ||
+    if (!checks || factors || cg_steps || steps + 3 > limit ||
         !(residual < .001 * std::abs(theta)) ||
         !(std::abs(std::sqrt(2.) * std::abs(theta) - spread.norm) < .02 * spread.norm))
       return false;
@@ -540,6 +560,13 @@ struct Search {
   }
 
   bool run(const double* start, int limit, bool use_factor) {
+    // If the start barely sees a leading root, a mixture dominated by
+    // its neighbor can have residual of order gap times the small
+    // component. Require fourteen more bits before relying on a probe.
+    // A count or a separation proof can use the original tolerance.
+    if (!use_factor)
+      probe_tol = std::min(tol, std::max(16. * DBL_EPSILON, tol / 16384.));
+    const bool tighten = probe_tol < tol;
     std::unique_ptr<double[]> V(new double[static_cast<size_t>(n) * (limit + 1)]);
     std::copy_n(start, n, V.get());
     if (!normalize(n, V.get(), trl_norm2(start, n))) return false;
@@ -559,18 +586,22 @@ struct Search {
     const bool concentrated = limit >= 14 && n >= 1024 &&
         norm_a * root_n > 2. * spread.norm && norm_a < .2 * spread.norm &&
         std::abs(spread.center) * root_n < .5 * spread.norm;
+    const bool extended = !use_factor && n >= 2048 && n <= 4096 && limit >= 256;
+    // For a diffuse magnitude problem the first packed correction may
+    // discard the other end entirely. Screen both ends independently.
+    screen = extended && kind == 3 && norm_a * root_n <= 2. * spread.norm &&
+        std::abs(spread.center) * root_n < .5 * spread.norm;
     bool isolated = false, collecting = false;
     for (int m = 1; steps < limit; ++m) {
       active = m;
       ++steps;
       double* v = V.get() + static_cast<size_t>(m - 1) * n;
       double* next = v + n;
-      // Without a factor, resolving both ends needs a tight correction.
-      // Before packing, require the second Lanczos direction to capture
-      // a substantial fraction of the centered Frobenius norm.
+      // Outside the screened route, only pack a magnitude problem
+      // when the second direction captures much of the squared norm.
       const bool pack_now = unfactored_magnitude ?
-          (concentrated && steps == 3 &&
-           std::hypot(d[1] - spread.center, e[1]) > .35 * spread.norm) :
+          (steps == 3 && (screen || (concentrated &&
+           std::hypot(d[1] - spread.center, e[1]) > .35 * spread.norm))) :
           (concentrated ? steps == 1 : steps == 3);
       if (can_pack && pack_now && (steps == 1 ||
           !separated_dense_edge(spread, kind, d[1], e[1], v - n, n))) {
@@ -580,7 +611,7 @@ struct Search {
         // Frobenius norm, expect an isolated root and stay in double.
         const bool long_search = steps == 3 &&
             std::abs(d[1] - spread.center) + e[1] < .15 * spread.norm;
-        if (panels.prepare(n, op.dense.values, norm_a, long_search, workspace))
+        if (panels.prepare(n, op.dense.values, norm_a, long_search, workspace, extended))
           op.calls_until_pack = 0;
         stage.apply += native_timer_elapsed(pack);
       }
@@ -652,19 +683,27 @@ struct Search {
           .002 * std::max(proj.gap, std::abs(proj.theta)));
       const bool ready = use_factor && !factors && !corrections && !early && m >= 10 &&
                          proj.estimate < trial_threshold;
-      const double goal = tol * std::max(1.4 * std::abs(proj.theta),
-                                         .8 * (std::abs(proj.theta) + norm_a));
+      const double goal = (isolated ? tol : probe_tol) * residual_scale(proj.theta);
       // For an isolated root, get close to single precision before
       // paying for a true double product and restarting the recurrence.
-      const bool anchor = panels.data && !corrections &&
-          proj.estimate <= (early ? 1e-7 : 5e-6) * std::max(norm_a, std::abs(proj.theta));
+      // Recompute the residual before roundoff in the first correction
+      // masks further progress. Both restarts share the same step limit.
+      const bool tighten_packed = tighten && !isolated;
+      const double anchor_tol = corrections ? 5e-11 : early ? 1e-7 : tighten_packed ? 1e-6 : 5e-6;
+      const bool anchor = panels.data && (!corrections || (tighten_packed && corrections == 1)) &&
+          proj.estimate <= anchor_tol * std::max(norm_a, std::abs(proj.theta));
       if (!stop && !ready && !anchor && steps < limit && proj.estimate > goal) continue;
       const auto combination = native_timer_now();
       std::fill(x.begin(), x.end(), 0.);
       krylov::combine(n, m, 1, V.get(), proj.z.data(), x.data());
       if (!normalize(n, x.data(), trl_norm2(x.data(), n))) return false;
       stage.ritz_vector_form += native_timer_elapsed(combination);
-      if (accurate(x.data())) return confirm();
+      if (accurate(x.data())) {
+        if (separated_dense_edge(spread, kind, theta, residual, x.data(), n) ||
+            isolated_pair(theta, residual)) return true;
+        if (residual <= probe_tol * residual_scale(theta)) return confirm(panels);
+        isolated = false;
+      }
       if (stop) return false;
       if (ready && residual < trial_threshold &&
           !separated_dense_edge(spread, kind, theta, residual, x.data(), n) &&
@@ -677,7 +716,7 @@ struct Search {
         // Single precision now affects the small correction, not the
         // leading direction. Return to ordinary Lanczos on stagnation
         // or an unresolved edge. Leave room for a full correction step.
-        if (corrections || steps + 1 >= limit) return false;
+        if (corrections >= (tighten ? 2 : 1) || steps + 1 >= limit) return false;
         const double min_gap = 1e-4 * std::max(norm_a, std::abs(theta));
         // A ghost Ritz value can collapse the projected gap. In that case
         // require the norm bound to exclude the same full margin.
@@ -685,6 +724,8 @@ struct Search {
         if (!(residual < .05 * proj.gap && proj.gap > min_gap) &&
             !separated_dense_edge(spread, kind, theta, margin) &&
             !interior_separation(theta, margin)) return false;
+        if (extended && tighten_packed && !corrections && m >= 10)
+          return polish(panels, proj, m, V.get(), d.data(), e.data());
         ++corrections;
         std::copy_n(x.data(), n, V.get());
         std::copy_n(ax.data(), n, V.get() + n);
@@ -699,4 +740,5 @@ struct Search {
 };
 }  // namespace lanczos_edge
 
+#include "lanczos_correction.h"
 #endif

@@ -12,7 +12,7 @@
 namespace lanczos_edge {
 
 // The packed triangle is only a search operator. The residual, Rayleigh
-// quotient, complement and any factorization always use the original A.
+// quotient, final complement checks and factors use the original A.
 struct Panels {
   static constexpr int width = 128, group = 4;
   bool fused = false, aligned = false;
@@ -23,7 +23,7 @@ struct Panels {
   krylov::Sgemv gemv = nullptr;
 
   bool prepare(int n, const double* A, double norm, bool long_search,
-               EigencoreWorkspace& workspace) {
+               EigencoreWorkspace& workspace, bool extended = false) {
     // The space for 32 extra rows per column covers either the ordinary
     // stride (at most 31), or up to 63 floats of initial alignment and
     // 63 zero rows in the last partial panel only (at most 127 columns).
@@ -34,8 +34,11 @@ struct Panels {
     const int minimum = long_search && linux_serial ? 512 :
                         long_search && (aligned || fused) ? 768 : 1024;
     const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
-    if (n < minimum || count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)))
-      return false;
+    // Only a long unfactored search can justify the extra storage.
+    // At 4096 rows the padded triangle occupies at most 33.5 MiB.
+    if (n < minimum || n > 4096 ||
+        (count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)) &&
+         !(long_search && extended))) return false;
     gemv = krylov::single_product();
     if (!gemv && !krylov::arm_reference()) return false;
     const int m = fused ? (n + group - 1) / group * group : n;
@@ -201,6 +204,27 @@ struct Panels {
       }
       src += group * group;
     }
+  }
+};
+
+// On x-perp, test whether a fresh Gaussian start could still be hiding
+// a root near either end. For a tridiagonal T with positive off-diagonals,
+// beta_m * [(shift I - T)^(-1)](1,m) is the product of beta_i / pivot_i.
+// In exact arithmetic this bounds the start's overlap with a unit
+// eigenvector beyond the shift. In a rounded recurrence use it only as
+// a reason to retry, never as a proof of completeness.
+struct ShiftProbe {
+  double shift, previous = 0., overlap = 1.;
+
+  bool advance(double a, double beta) {
+    // Check every pivot until both ends pass together. A later
+    // nonpositive pivot overrides any earlier small overlap.
+    const double pivot = shift - a - previous;
+    if (!(pivot > 0.) || !std::isfinite(pivot)) return false;
+    const double ratio = beta / pivot;
+    previous = ratio * beta;
+    overlap *= ratio;
+    return std::isfinite(previous) && std::isfinite(overlap);
   }
 };
 

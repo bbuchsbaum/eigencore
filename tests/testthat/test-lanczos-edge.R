@@ -300,6 +300,97 @@ test_that("a probe alone cannot excuse stopping at the second of two close roots
   }
 })
 
+test_that("a weak start does not hide a nearby leading root from a scalar search", {
+  old <- options(eigencore.completeness_inertia_seconds = 0,
+                 eigencore.completeness_inertia_ratio = 0)
+  on.exit(options(old))
+  n <- 544L
+  u <- rep(c(-1, 1), n / 2) / sqrt(n)
+  reflect <- function(x) x - 2 * u * sum(u * x)
+  for (s in c(1, -1)) {
+    seed <- if (s > 0) 34196L else 47997L
+    set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion",
+             sample.kind = "Rejection")
+    # In the known eigenbasis the second root has over 20,000 times
+    # the starting weight of the requested root. Its residual alone
+    # and the short independent probe both used to pass.
+    weights <- abs(reflect(rnorm(n)))
+    i <- which.min(weights)
+    j <- which.max(weights)
+    expect_gt(weights[j], 20000 * weights[i])
+    set.seed(if (s > 0) 15212L else 15249L)
+    d <- round(runif(n, -.9, .9) * 2^28) / 2^28
+    gap <- if (s > 0) 2^-25 else 2^-21
+    d[c(i, j)] <- s * c(1, 1 - gap)
+    du <- d * u
+    H <- tcrossprod(u, 2 * du - 2 * sum(u * du) * u)
+    A <- diag(d) - (H + t(H))
+    for (target in list(largest_magnitude(), if (s > 0) largest() else smallest())) {
+      fit <- eig_partial(A, 1L, target, seed = seed, allow_dense_fallback = "never")
+      expect_true(fit$certificate$passed)
+      expect_identical(fit$certificate$target_completeness, "probed")
+      expect_equal(fit$values, s, tolerance = 1e-11)
+      expect_gt(abs(reflect(drop(fit$vectors))[i]), 1 - 1e-7)
+      expect_equal(fit$restart$edge_trial$probe_tolerance, 1e-8 / 2^20, tolerance = 0)
+      expect_equal(fit$certificate$tolerance, 1e-8)
+    }
+  }
+})
+
+test_that("a visible third root cannot hide the opposite end during correction", {
+  skip_on_cran()
+  old <- options(eigencore.completeness_inertia_seconds = 0,
+                 eigencore.completeness_inertia_ratio = 0)
+  on.exit(options(old))
+  n <- 2048L
+  u <- rep(c(-1, 1), n / 2) / sqrt(n)
+  reflect <- function(x) x - 2 * u * sum(u * x)
+  seed <- 43527L
+  set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion",
+           sample.kind = "Rejection")
+  ord <- order(abs(reflect(rnorm(n))))
+  set.seed(15237L)
+  d <- round(runif(n, -.98, .98) * 2^28) / 2^28
+  # An accurate eigenvector at 1 - 2^-21 can win the projected search.
+  # The additional direction at -.98 is much easier to see than -1.
+  d[ord[c(1, n, n - 1L, n - 2L)]] <- c(-1, 1 - 2^-21, -.98, .945)
+  for (weak in c(TRUE, FALSE)) {
+    if (!weak) d[ord[c(1, n)]] <- c(-.9, -1.05)
+    du <- d * u
+    H <- tcrossprod(u, 2 * du - 2 * sum(u * du) * u)
+    A <- diag(d) - (H + t(H))
+    fit <- eig_partial(A, 1L, largest_magnitude(), seed = seed,
+                       allow_dense_fallback = "never")
+    e <- fit$restart$edge_trial
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "probed")
+    expect_equal(fit$values, min(d), tolerance = 1e-11)
+    expect_gt(abs(reflect(drop(fit$vectors))[which.min(d)]), 1 - 1e-7)
+    expect_lt(sqrt(sum((A %*% fit$vectors - min(d) * fit$vectors)^2)), 1e-9)
+    expect_equal(e$factorizations, 0L)
+    expect_lte(e$screen_steps, 192L)
+    expect_gte(e$probe_columns, e$screen_steps)
+    expect_gte(e$single_steps, e$cg_steps)
+    expect_gte(fit$operator_columns, e$steps + e$probe_columns + e$residual_checks)
+    if (weak && e$single_steps > 0L) {
+      # The additional search must reject before the ordinary eight
+      # products. An accurate retry alone would not test this veto.
+      expect_gt(e$screen_steps, 0L)
+      expect_false(e$accepted)
+      expect_equal(e$probe_columns, e$screen_steps)
+    }
+    if (!weak && e$single_steps > 0L) {
+      expect_true(e$accepted)
+      expect_gt(e$cg_steps, 0L)
+      expect_gt(e$screen_steps, 0L)
+      expect_equal(e$probe_columns, e$screen_steps + 8L)
+      check <- fit$certificate$completeness$operator_columns
+      expect_gt(check, 0L)
+      expect_equal(fit$operator_columns, e$steps + e$probe_columns + e$residual_checks + check)
+    }
+  }
+})
+
 test_that("magnitude searches without a factor check concentration in double", {
   old <- options(eigencore.completeness_inertia_seconds = 0,
                  eigencore.completeness_inertia_ratio = 0)

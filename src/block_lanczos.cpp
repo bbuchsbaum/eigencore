@@ -3419,7 +3419,7 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   const int n = nrows(A_), limit = asInteger(limit_), kind = asInteger(kind_);
   const double tol = asReal(tol_), norm_a = asReal(norm_a_);
   if (!isReal(A_) || !isMatrix(A_) || ncols(A_) != n || !isReal(start_) ||
-      XLENGTH(start_) != n || n < 512 || n > 32768 || limit < 2 || limit > 192 ||
+      XLENGTH(start_) != n || n < 512 || n > 32768 || limit < 2 || limit > 320 ||
       kind < 1 || kind > 3 || !(tol > 0 && R_FINITE(tol)) ||
       !(norm_a >= 1e-90 && norm_a <= 1e90)) {
     error("invalid scalar Lanczos trial inputs");
@@ -3457,7 +3457,7 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
                          "deflator_norm2", "factor_norm2",   "single_steps", "corrections",
                          "guarded_attempts", "guarded_factors", "diagonal_guard", "update_width",
                          "interior_values", "interior_residuals", "rounded_factor_bound",
-                         "pair_steps", ""};
+                         "pair_steps", "probe_tolerance", "cg_steps", "screen_steps", ""};
   SEXP detail = PROTECT(mkNamed(VECSXP, names));
   SET_VECTOR_ELT(detail, 0, ScalarLogical(success));
   SET_VECTOR_ELT(detail, 1, ScalarInteger(trial.steps));
@@ -3482,6 +3482,9 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   if (trial.rounded_width)
     SET_VECTOR_ELT(detail, 22, ScalarReal(trial.rounded_bound));
   SET_VECTOR_ELT(detail, 23, ScalarInteger(trial.pair_steps));
+  SET_VECTOR_ELT(detail, 24, ScalarReal(trial.probe_tol));
+  SET_VECTOR_ELT(detail, 25, ScalarInteger(trial.cg_steps));
+  SET_VECTOR_ELT(detail, 26, ScalarInteger(trial.screen_steps));
   if (trial.interior.count) {
     const int count = trial.interior.count;
     SEXP values = PROTECT(allocVector(REALSXP, count));

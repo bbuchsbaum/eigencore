@@ -6,6 +6,26 @@ It keeps the cold random vector generated in
 [reference_lanczos.R](../R/reference_lanczos.R). User starts, restart spaces,
 explicit methods and requests with certification disabled bypass this trial.
 
+## Step and memory limits
+
+The [automatic plan](../R/problem.R) allows up to 192 basis vectors
+below 2,048 rows and 320 from 2,048 through 32,768 rows. Extra basis
+columns cost at most 8 MiB per array. For example, at 4,096 rows this
+allows 256 columns above the original 23. The ordinary solver uses the
+same basis limit if the trial fails.
+
+The scalar recurrence normally shares its step limit across restarts.
+At 2,048 to 4,096 rows, an unfactored search with room for at least
+256 vectors can switch to a short recurrence for the correction.
+Together, the initial search and these corrections can use 384 steps.
+The correction stores five work vectors and eight nearby directions.
+It does not append a basis vector at each step.
+
+The packed triangle normally costs at most 24 MiB. On this longer
+route a diffuse second product can justify packing through order
+4,096, up to 33.5 MiB with padding. If packing is unavailable the
+recurrence uses double products.
+
 ## Checking the input
 
 For an immediate `eig_partial()` on a plain square double matrix of order
@@ -52,18 +72,23 @@ column, but accounts for little of the total energy by itself. The shift
 test avoids confusing a large scalar shift with a dominant direction.
 
 For largest magnitude without a factorization budget, the first two
-products always use double precision. The search must resolve both ends
-of the spectrum. Rounding too early can prolong the correction when many
-roots are close together. In this case, packing requires all three
-conditions above, a second product that has yet to isolate the edge, and
-$\sqrt{(d_2-c)^2+e_2^2} > 0.35 F$. Here $d_2$ is the second Lanczos diagonal
-and $e_2$ is the norm of the next residual. This estimates how much of the
-centered matrix the second direction captures, omitting the component
-along the first direction.
+products always use double precision. If they have yet to isolate the
+edge, there are two reasons to pack.
 
-These thresholds only schedule work. Packing still requires the usual
-tolerance, target, BLAS and 24 MiB workspace checks. The Rayleigh quotient,
-residual and any auxiliary eigenvalue intervals use the original doubles.
+- Under the three conditions above, require
+  $\sqrt{(d_2-c)^2+e_2^2} > 0.35 F$. Here $d_2$ is the second Lanczos
+  diagonal and $e_2$ is the next residual norm. This estimates how much
+  of the centered matrix the second direction captures, omitting the
+  component along the first direction.
+- On the longer route, if $b\sqrt n \leq 2 F$ and
+  $|c|\sqrt n < 0.5 F$, packing also requires an independent
+  [check of both ends](#checking-both-ends-after-a-packed-correction)
+  before accepting a pair on probe evidence.
+
+Packing above 24 MiB also requires $|d_2-c|+e_2 < 0.15 F$ after the
+first two products. All these choices are subject to the tolerance,
+target, BLAS and workspace checks. The Rayleigh quotient, residual
+and any auxiliary eigenvalue intervals use the original doubles.
 
 On Apple silicon the packed search normally starts at 1,024 rows.
 Accelerate, OpenBLAS and R's reference BLAS can pack from 768 rows
@@ -116,6 +141,86 @@ the selected endpoint by its index. The projected values guide the
 order and amount of work. Only fresh products in double precision
 supply intervals. A failed count leaves the ordinary fallback available.
 
+## A weak starting component
+
+Suppose the starting vector barely sees the leading root. Once the
+bulk of the spectrum has been suppressed, a unit vector can lie almost
+entirely along the second eigenvector. In a mixture of two orthogonal
+eigenvectors with coefficients $a$ and $b$, the residual at the
+Rayleigh quotient has norm $|ab|$ times the gap. This can be small
+even when the wrong component dominates. A short search of the
+orthogonal complement can also miss the leading root.
+
+Let $t$ be the requested tolerance and $u$ be double epsilon.
+Without a factorization budget the automatic trial first aims for
+$t_0 = \min(t, \max(128u, t/64))$. If a norm proof cannot exclude
+another extreme, the search target becomes
+$\min(t_0, \max(16u,t_0/16384))$, about $9.54\times10^{-15}$ for
+$t=10^{-8}$. The ordinary solver uses the same tighter target on
+a retry. The public certificate still tests the requested tolerance.
+The stricter internal target reduces the risk of reporting the
+second root. A finite probe can still miss a leading root.
+
+A packed search can restart from the residual computed on the
+original matrix near a relative projected residual of $10^{-6}$ and
+again near $5\times10^{-11}$. Each correction requires a sufficiently
+separated projected root or a norm bound.
+
+## Reusing directions during the correction
+
+On the longer route the [correction](../src/lanczos_correction.h)
+can reuse eight Ritz directions next to the selected end of the
+first projection. Take $s=1$ for the upper end or $s=-1$ for the
+lower. Given a unit vector $x$ with Rayleigh quotient $\theta$, put
+$P=I-xx^T$. On the orthogonal complement of $x$, solve approximately
+
+$$sP(\theta I-A)P z = sP(Ax-\theta x).$$
+
+The other Ritz vectors are projected off $x$ and normalized. For
+each such direction $q_i$ with Ritz value $\lambda_i$, add
+$\max(0, |\theta-c|/[s(\theta-\lambda_i)]-1)q_iq_i^T$ to the identity
+preconditioner. The trial requires every denominator to be positive.
+The preconditioner stays positive definite even if the directions
+lose mutual orthogonality.
+
+Conjugate gradients uses the packed matrix for the inner products
+with $A$. Each pass normalizes $x+z$ and recomputes both $\theta$ and
+the residual on the original matrix. At most three passes share the
+step allowance. Nonpositive curvature, stagnation or an exhausted
+budget returns control to the ordinary solver with the original start.
+
+## Checking both ends after a packed correction
+
+A correction can improve one end while losing sight of the other.
+Even two small residuals can miss a third, more extreme eigenvalue.
+The additional check takes a private Gaussian start in the orthogonal
+complement and runs up to 192 packed Lanczos steps. It examines both
+$PAP$ and $-PAP$ at $h=|\theta|-10^{-5}\max(b,|\theta|)$.
+
+For either end let $T$ be its tridiagonal projection with diagonal
+$a_j$ and positive off-diagonals $\beta_j$. The check computes
+
+$$p_j = h-a_j-\beta_{j-1}^2/p_{j-1},\qquad
+H_m = \prod_{j=1}^m \beta_j/p_j,$$
+
+omitting the quotient at the first step. With positive pivots,
+$H_m=\beta_m[(hI-T)^{-1}]_{1m}$. In exact arithmetic a unit eigenvector
+with eigenvalue at least $h$ has starting overlap at most $H_m$.
+This follows by projecting the eigenvector onto the Lanczos recurrence.
+The inverse entry decreases as the shift increases, and the overlap
+with the next unit Lanczos vector is at most one.
+
+Both ends must reach $H_m \le 10^{-5}/\sqrt n$ together. A nonpositive
+pivot, breakdown or an inconclusive search triggers the ordinary
+solver. The packed calculation is a heuristic. The original double
+complement checks still apply and the result remains `probed` unless
+a separate count proves completeness.
+
+In `restart$edge_trial`, `cg_steps` is included in `steps` and
+`single_steps`. The extra check reports `screen_steps` as part of
+`probe_columns`. Fresh products for residuals are in `residual_checks`.
+All these products count even when the solver has to start over.
+
 ## Two close roots
 
 A rounded recurrence can produce nearly duplicate Ritz values. For a single
@@ -153,7 +258,7 @@ On Linux arm64 with OpenBLAS, [check-lanczos-panels.cpp](../benchmarks/check-lan
 compares every row against scalar products on the original matrix.
 It exercises the 12 possible remainders after groups of three squares,
 checks the zero padding after two different inputs and tests both
-sides of the 24 MiB allocation limit.
+sides of the ordinary and extended allocation limits.
 
 Run [check-two-roots.R](../benchmarks/check-two-roots.R) against an
 installed package. It places the two extremes on disconnected blocks,
@@ -171,3 +276,11 @@ output path.
 ```sh
 R_LIBS=/path/to/library Rscript --vanilla benchmarks/check-unfactored-magnitude.R magnitude.csv
 ```
+
+[check-weak-start.R](../benchmarks/check-weak-start.R) places the
+leading root in the least visible coordinate of the start in a known
+orthogonal basis and the runner-up in the most visible. It checks
+720 solves using Walsh and Householder similarities, three scales,
+both signs and six gaps. These include 192 cases with a third,
+more visible root on the same side as the true leader. It tests a deliberate failure mode and
+does not estimate its frequency in ordinary use.

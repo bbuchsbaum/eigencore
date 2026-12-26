@@ -44,12 +44,13 @@ void check(int n, int exponent) {
       A[i + j * n] = A[j + i * n] = scale * draw(rng);
   EigencoreWorkspace workspace{};
   lanczos_edge::Panels panels;
-  require(panels.prepare(n, A.data(), scale, true, workspace) && panels.fused,
+  const bool extended = n > 3452;
+  require(panels.prepare(n, A.data(), scale, true, workspace, extended) && panels.fused,
           "expected a packed search");
   const int m = (n + 3) / 4 * 4;
   const int bytes = 4 * m * (m + 4) / 2;
   require(workspace.allocation_count == 1 && workspace.bytes_allocated == bytes &&
-          bytes <= 24 * 1024 * 1024, "incorrect packed workspace");
+          bytes <= (extended ? 67 : 48) * 512 * 1024, "incorrect packed workspace");
   for (int rep = 0; rep < 2; ++rep) {
     for (double& value : x) value = draw(rng);
     panels.apply(n, x.data(), y.data());
@@ -64,20 +65,27 @@ void check(int n, int exponent) {
 
 int main() {
   require(krylov::linux_arm_serial(), "use Linux arm64 with single-threaded OpenBLAS");
+  // A small overlap at one end is provisional. The other end needs
+  // another step, which exposes a nonpositive pivot at the first end.
+  lanczos_edge::ShiftProbe upper{1.}, lower{1.};
+  require(upper.advance(-.999999, 1e-7) && lower.advance(.999999, 1e-7) &&
+          upper.overlap < 1e-7 && lower.overlap > 1e-7, "expected one small overlap");
+  require(!upper.advance(1., .2), "a later pivot must override the early overlap");
   int count = 0;
   for (int n : {512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523,
-                767, 768, 769, 1023, 1024, 1025, 1411, 1939, 2048, 2431, 3072, 3271, 3452}) {
+                767, 768, 769, 1023, 1024, 1025, 1411, 1939, 2048, 2431, 3072, 3271, 3452,
+                3453, 3959, 4096}) {
     check(n, (count % 3 - 1) * 250);
     ++count;
   }
   // No matrix access or allocation for paths below the threshold or over budget.
-  for (int n : {511, 1023, 3453}) {
+  for (int n : {511, 1023, 3453, 3454, 4097}) {
     EigencoreWorkspace workspace{};
     lanczos_edge::Panels panels;
-    require(!panels.prepare(n, nullptr, 1., n != 1023, workspace) &&
+    require(!panels.prepare(n, nullptr, 1., n != 1023 && n != 3454, workspace, n > 3453) &&
             workspace.allocation_count == 0 && workspace.bytes_allocated == 0,
             "unexpected allocation");
   }
-  std::printf("%d searches, %d scalar comparisons, three allocation limits passed\n",
+  std::printf("%d searches, %d scalar comparisons, five allocation limits passed\n",
               count, 2 * count);
 }

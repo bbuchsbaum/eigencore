@@ -22,26 +22,9 @@
 #include "eigencore_lapack_compat.h"
 #include "native_operators.h"
 #include "real_norm.h"
+#include "probe_rng.h"
 
 namespace {
-
-struct ProbeRng {
-  uint64_t state;
-  uint64_t next() {
-    uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-  }
-  double uniform() {  // in (0, 1)
-    return (static_cast<double>(next() >> 11) + 0.5) * (1.0 / 9007199254740992.0);
-  }
-  double normal() {
-    const double u1 = uniform();
-    const double u2 = uniform();
-    return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
-  }
-};
 
 // Serial skinny products for the probe's tiny blocks (b <= 8 columns against
 // a basis of a few dozen columns). Plain loops avoid waking a threaded BLAS
@@ -290,7 +273,7 @@ SEXP completeness_probe_run(void* impl, EigencoreApplyFn apply, int n,
   std::vector<double> theta;
   std::vector<double> U;
 
-  ProbeRng rng{0x5EEDC0DEULL ^ (stream * 0x9E3779B97F4A7C15ULL)};
+  eigencore_probe::Rng rng{0x5EEDC0DEULL ^ (stream * 0x9E3779B97F4A7C15ULL)};
   auto seed_block = [&](double* dst, int cols) {
     for (int64_t i = 0; i < static_cast<int64_t>(n) * cols; ++i) dst[i] = rng.normal();
   };

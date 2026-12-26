@@ -1404,7 +1404,9 @@ auto_scalar_lanczos_controls <- function(problem, k, controls, edge_trial = FALS
     # Keep the additional basis within 8 MiB. The ordinary thick-restart
     # route also respects this ceiling if the trial fails.
     trial <- isTRUE(edge_trial) && n <= 32768L
-    ceiling <- if (trial) 192L else 96L
+    # On large problems a late correction can otherwise repeat the
+    # whole search in the ordinary solver. Keep the same byte budget.
+    ceiling <- if (!trial) 96L else if (n < 2048L) 192L else 320L
     controls$max_subspace <- as.integer(min(ceiling, controls$max_subspace + floor(2^20 / n)))
     controls$check_stride <- if (trial) 4L else 10L
     controls$dense_edge <- TRUE
