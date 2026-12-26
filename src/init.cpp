@@ -17,6 +17,7 @@ extern "C" SEXP eigencore_csc_randomized_apply(SEXP, SEXP, SEXP, SEXP, SEXP, SEX
 extern "C" SEXP eigencore_csc_randomized_sketch(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_randomized_project_transposed(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_csc_randomized_svd_controller(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern "C" SEXP eigencore_column_square_total(SEXP);
 extern "C" SEXP eigencore_csc_column_moments(SEXP, SEXP, SEXP);
 extern "C" SEXP eigencore_set_default_threads(SEXP);
 extern "C" SEXP eigencore_thread_info(void);
@@ -181,6 +182,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"eigencore_csc_randomized_sketch", (DL_FUNC) &eigencore_csc_randomized_sketch, 5},
   {"eigencore_csc_randomized_project_transposed", (DL_FUNC) &eigencore_csc_randomized_project_transposed, 5},
   {"eigencore_csc_randomized_svd_controller", (DL_FUNC) &eigencore_csc_randomized_svd_controller, 9},
+  {"eigencore_column_square_total", (DL_FUNC) &eigencore_column_square_total, 1},
   {"eigencore_csc_column_moments", (DL_FUNC) &eigencore_csc_column_moments, 3},
   {"eigencore_set_default_threads", (DL_FUNC) &eigencore_set_default_threads, 1},
   {"eigencore_thread_info", (DL_FUNC) &eigencore_thread_info, 0},

@@ -416,3 +416,39 @@ test_that("only opposite-signed return paths tighten the complement bound", {
   expect_true(ans$certificate$passed)
   expect_equal(Mod(ans$values), c(4.5, sqrt(20)))
 })
+
+test_that("sparse symmetry distinguishes row inversions from column boundaries", {
+  # Adjacent columns can repeat an index or decrease it. Gaps of empty
+  # columns must count as one transition even if the pointers repeat.
+  sym <- function(i, p, x, tol = 0) {
+    n <- length(p) - 1L
+    .Call("eigencore_csc_is_symmetric", i, p, x, c(n, n), tol, PACKAGE = "eigencore")
+  }
+  for (nz in c(255L, 256L, 257L, 263L, 264L)) {
+    i <- c(seq_len(nz - 2L), 0L, 1L)
+    p <- c(rep(0L, 4L), rep(nz - 2L, nz), nz)
+    x <- rep(1, nz)
+    expect_false(sym(i, p, x))
+    expect_true(sym(i, p, x * 0))
+    # The last column is invalid even though the first nonzero
+    # column has an asymmetric entry.
+    for (end in list(c(0L, 0L), c(1L, 0L))) {
+      bad <- c(i[seq_len(nz - 2L)], end)
+      expect_error(sym(bad, p, x), "strictly increasing")
+    }
+    expect_false(sym(i, p, replace(x, nz, Inf), 1))
+    expect_false(sym(i, p, replace(x, 1L, NaN), 1))
+  }
+})
+
+test_that("sparse symmetry uses the largest magnitude even in the short tail", {
+  for (n in 256:264) {
+    j <- seq_len(n)
+    x <- rep(1, n)
+    x[n] <- -2^27
+    A <- Matrix::sparseMatrix(i = c(j, 2L), j = c(j, 1L), x = c(x, 2))
+    expect_true(eigencore:::is_square_symmetric(A))
+    A[2, 1] <- 2 + 2^-50
+    expect_false(eigencore:::is_square_symmetric(A))
+  }
+})

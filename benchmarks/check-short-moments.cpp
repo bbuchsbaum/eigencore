@@ -8,6 +8,7 @@
 #include <cstring>
 #include <random>
 #include <stdexcept>
+#include <vector>
 #include "../src/short_moments.h"
 
 namespace {
@@ -36,6 +37,48 @@ Moments reference(const double* x, int n, int m) {
           "A retained statistic differs from its long double reference");
   return true;
 }
+[[maybe_unused]] void check_totals() {
+  std::mt19937_64 gen(378219);
+  std::vector<double> x(65537, 0.);
+  double out = 0.;
+  require(!short_moments::total(x.data(), 0, out) &&
+          !short_moments::total(x.data(), 65537, out), "Invalid length accepted");
+  for (double v : {-1., 0x1p-401, 0x1p401, std::numeric_limits<double>::infinity(),
+                   std::numeric_limits<double>::quiet_NaN()}) {
+    x.back() = v;
+    require(!short_moments::total(x.data() + 1, 65536, out), "Invalid tail accepted");
+  }
+  int tested = 0;
+  for (int n : {1, 2, 63, 64, 65, 127, 128, 129, 521, 4096, 65535, 65536}) {
+    for (int trial = 0; trial < 64; ++trial) {
+      const int e = trial == 0 ? -362 : trial == 1 ? 399 : int(gen() % 762) - 362;
+      for (int i = 0; i < n; ++i) {
+        const int shift = int(gen() % 38);
+        const double fraction = std::generate_canonical<double, 53>(gen);
+        x[i] = trial % 8 == 4 || gen() % 13 == 0 ? 0. :
+            std::ldexp(1. + fraction, e - shift);
+      }
+      if (n > 2 && trial % 8 == 3) {
+        // Long stretches of tiny addends, at the permitted limit.
+        std::fill_n(x.data(), n, std::ldexp(1., e - 38));
+        x[0] = std::ldexp(1., e);
+        x[n - 1] += std::ldexp(trial % 16 == 3 ? 1. : 3., e - 53);
+      }
+      long double ref = 0.;
+      for (int i = 0; i < n; ++i) ref += x[i];
+      const double expected = static_cast<double>(ref);
+      require(short_moments::total(x.data(), n, out), "Eligible total retried");
+      require(!std::memcmp(&expected, &out, sizeof(double)), "Total rounded differently");
+      ++tested;
+    }
+  }
+  x[0] = 0x1p-38;
+  x[1] = 1.;
+  require(short_moments::total(x.data(), 2, out), "Exact exponent bound rejected");
+  x[0] = std::nextafter(x[0], 0.);
+  require(!short_moments::total(x.data(), 2, out), "Overly wide total accepted");
+  std::printf("matched %d sums of column squares\n", tested);
+}
 }  // namespace
 
 int main() {
@@ -50,6 +93,7 @@ int main() {
   }
   require(!std::fesetround(FE_TONEAREST) && short_moments::enabled(),
           "Failed to restore rounding");
+  check_totals();
   double x[65] = {1., 2., -1., 4.};
   require(check(x, 4, 16), "Expected to retain a simple column");
   // Round both ways at exact half-ULPs, changing sign and scale.

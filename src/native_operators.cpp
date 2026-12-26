@@ -3186,6 +3186,46 @@ extern "C" SEXP eigencore_csc_randomized_project_transposed(
   EIGENCORE_ENTRY_END
 }
 
+extern "C" SEXP eigencore_column_square_total(SEXP x_) {
+  EIGENCORE_ENTRY_BEGIN
+  double out = 0.;
+  if (!isReal(x_) || XLENGTH(x_) > 65536 ||
+      !short_moments::total(REAL(x_), LENGTH(x_), out)) return R_NilValue;
+  return ScalarReal(out);
+  EIGENCORE_ENTRY_END
+}
+
+// Count all non-increasing transitions in one linear pass, then
+// subtract the legal ones at the start of each nonempty column.
+// Returns a negative value on invalid data, preserving the original
+// error order by falling through to the per-column scan.
+static double sorted_csc_scale(int n, const int* p, const int* i, const double* x) {
+  const int nz = p[n];
+  int descents = 0;
+  for (int j = 1; j < nz; ++j) descents += i[j] <= i[j - 1];
+  for (int j = 0; j < n; ++j) {
+    const int b = p[j];
+    if (b > 0 && b < p[j + 1]) descents -= i[b] <= i[b - 1];
+  }
+  if (descents != 0) return -1.;
+  double peaks[8] = {};
+  unsigned bad = 0;
+  int j = 0;
+  for (; j <= nz - 8; j += 8) {
+    for (int k = 0; k < 8; ++k) {
+      const double v = std::abs(x[j + k]);
+      peaks[k] = std::max(peaks[k], v);
+      bad |= !std::isfinite(v);
+    }
+  }
+  double scale = *std::max_element(peaks, peaks + 8);
+  for (; j < nz; ++j) {
+    scale = std::max(scale, std::abs(x[j]));
+    bad |= !std::isfinite(x[j]);
+  }
+  return bad ? -1. : scale;
+}
+
 // Compare a real CSC matrix to its transpose without materializing either
 // the transpose or the difference. A cursor in each column advances only
 // forward. An absent entry is zero even opposite an explicitly stored zero.
@@ -3201,14 +3241,17 @@ extern "C" SEXP eigencore_csc_is_symmetric(SEXP i_, SEXP p_, SEXP x_,
   if (n != INTEGER(dim_)[0]) return ScalarLogical(FALSE);
   const int *i = INTEGER(i_), *p = INTEGER(p_);
   const double* x = REAL(x_);
-  double scale = 0.0;
-  for (int j = 0; j < n; ++j) {
-    int previous = -1;
-    for (int h = p[j]; h < p[j + 1]; ++h) {
-      if (i[h] <= previous) error("CSC rows must be strictly increasing");
-      previous = i[h];
-      if (!std::isfinite(x[h])) return ScalarLogical(FALSE);
-      scale = std::max(scale, std::abs(x[h]));
+  double scale = p[n] >= 256 ? sorted_csc_scale(n, p, i, x) : -1.;
+  if (scale < 0.) {
+    scale = 0.;
+    for (int j = 0; j < n; ++j) {
+      int previous = -1;
+      for (int h = p[j]; h < p[j + 1]; ++h) {
+        if (i[h] <= previous) error("CSC rows must be strictly increasing");
+        previous = i[h];
+        if (!std::isfinite(x[h])) return ScalarLogical(FALSE);
+        scale = std::max(scale, std::abs(x[h]));
+      }
     }
   }
   if (scale == 0.0) return ScalarLogical(TRUE);

@@ -100,6 +100,37 @@ Adding the two accumulators once gives the same rounded sum as a
 single conversion from binary128, including an exact halfway case.
 The interval tests for the other three statistics still apply.
 
+## Computing the Frobenius norm
+
+The [CSC operator](../R/operator.R) takes the square root of the sum
+of the rounded column squares. When R uses 113-bit extended arithmetic
+and the platform checks above pass, the sum can use chunks of 64.
+The input contains at most $2^{16}$ nonnegative doubles. Each nonzero
+term lies between $2^{-400}$ and $2^{400}$, and none is smaller than
+$2^{-38}$ times the largest. Zeros contribute nothing. If any check
+fails, R computes the full sum as before.
+
+For a nonzero maximum in $[2^e, 2^{e+1})$, each input is a multiple
+of $h = 2^{e-90}$. Even the entire sum is below $2^{107}h$, so both
+R's sequential binary128 sum and a sum of exact chunks in binary128
+are exact. Within each chunk the same argument as for the column sum
+above applies. TwoSum accumulates the high parts and a second double
+collects the low parts exactly. Adding these parts in binary128 and
+rounding only the final total gives the same result as R.
+
+## Checking sparse row order
+
+For a square matrix with at least 256 stored entries the [symmetry
+test](../src/native_operators.cpp) counts adjacent pairs for which the
+row index stays the same or falls. Only the boundary between two
+nonempty columns can contain such a pair. Subtracting these boundaries
+once each gives the number of violations, even across a run of empty
+columns. A separate scan finds the largest absolute entry in groups
+of eight and includes any remaining tail. An invalid order or a
+nonfinite value sends the input through the original column loop to
+preserve the order of diagnostics. Row bounds and column pointers
+are always checked first.
+
 ## Checking the calculation
 
 From the repository root on Linux arm64, run the [standalone comparison](../benchmarks/check-short-moments.cpp).
@@ -112,6 +143,7 @@ c++ -std=c++17 -O2 benchmarks/check-short-moments.cpp -o check
 The program compares each retained result bit for bit with the extended
 calculation. It covers rounding ties, cancellation, directed rounding,
 mixed signs, extreme exponents, nearly constant columns and row counts
-up to the integer limit. On other platforms it checks that the shortcut
+up to the integer limit. It also compares totals with up to 65,536
+columns and checks the exponent boundary. On other platforms it checks that the shortcut
 is disabled. The [R tests](../tests/testthat/test-sparse-moments.R)
 compare the operator’s statistics with explicit dense columns.

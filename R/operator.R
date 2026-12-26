@@ -669,7 +669,12 @@ csc_matrix_as_operator <- function(x, input_storage = class(x)[[1L]]) {
   frobenius_norm <- if (is.null(moments)) {
     as.numeric(Matrix::norm(x, type = "F"))
   } else {
-    sqrt(sum(moments$sum_squares))
+    # On binary128 builds a sum of these nonnegative doubles can
+    # often be accumulated exactly in chunks. Retain R's sum otherwise.
+    ss <- if (identical(.Machine$longdouble.digits, 113L)) {
+      .Call(eigencore_column_square_total, moments$sum_squares)
+    }
+    sqrt(if (is.null(ss)) sum(moments$sum_squares) else ss)
   }
   if (!is.finite(frobenius_norm)) {
     # A finite entry can also overflow when squared. Distinguish that

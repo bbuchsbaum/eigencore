@@ -95,5 +95,32 @@ inline bool try_sparse(const double* x, int n, int m,
          unique(mu, dmu, ds / m, mean) && unique(t.hi, tail, dq, centered);
 }
 
+// The stored squares are already rounded to double. If they are
+// nonnegative and close in scale, every sum (including the reference
+// sequential sum) fits binary128. Combine exact chunks of 64 terms.
+inline bool total(const double* x, int n, double& out) {
+  if (n <= 0 || n > 65536 || !enabled()) return false;
+  long double total = 0.;
+  double largest = 0., smallest = 0x1p400;
+  for (int j = 0; j < n; j += 64) {
+    const int end = std::min(j + 64, n);
+    double hi = 0., lo = 0.;
+    for (int i = j; i < end; ++i) {
+      const double v = x[i];
+      if (v == 0.) continue;
+      if (!(v >= 0x1p-400 && v <= 0x1p400)) return false;
+      largest = std::max(largest, v);
+      smallest = std::min(smallest, v);
+      const Pair t = add(hi, v);
+      hi = t.hi;
+      lo += t.lo;
+    }
+    total += static_cast<long double>(hi) + lo;
+  }
+  if (smallest < largest * 0x1p-38) return false;
+  out = static_cast<double>(total);
+  return true;
+}
+
 }  // namespace short_moments
 #endif

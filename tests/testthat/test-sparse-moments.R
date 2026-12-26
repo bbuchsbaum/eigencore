@@ -32,3 +32,26 @@ test_that("near ties and cancellation preserve sparse statistics with implicit z
   centered <- sweep(X, 2L, colMeans(X))
   expect_equal(out$centered_sum_squares, colSums(centered^2), tolerance = 5e-12)
 })
+
+test_that("the column square total matches R across chunk and scale limits", {
+  total <- function(x) .Call("eigencore_column_square_total", x, PACKAGE = "eigencore")
+  for (n in c(1L, 63L, 64L, 65L, 8191L, 65536L)) {
+    for (x in list(rep(0, n), rep_len(c(1, 2^-38, 2^-38 + 2^-53, 0), n),
+                   rep_len(c(2^400, 2^363, 0, 2^367), n))) {
+      fast <- total(x)
+      if (!is.null(fast)) expect_identical(fast, sum(x))
+    }
+  }
+  for (x in list(numeric(), 1:2, c(1, -1), NaN, NA_real_, Inf, 2^-401,
+                 2^401, c(1, 2^-39), rep(1, 65537L))) {
+    expect_null(total(x))
+  }
+  # Also check callers on platforms without the extended summation.
+  for (n in c(63L, 64L, 65L, 65536L, 65537L)) {
+    X <- Matrix::sparseMatrix(i = rep(1L, n), j = seq_len(n),
+                              x = rep_len(c(1, 2^-19, 2^-18, 0, -1.75), n),
+                              dims = c(2L, n))
+    metadata <- as_operator(X)$metadata
+    expect_identical(metadata$frobenius_norm, sqrt(sum(metadata$column_sum_squares)))
+  }
+})
