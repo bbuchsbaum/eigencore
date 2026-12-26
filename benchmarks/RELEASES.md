@@ -1,5 +1,44 @@
 # eigencore benchmark results
 
+## 2.0.0 leading dense eigenvectors on Linux arm64, 26 December 2026
+
+**The new solver beat the preceding build on 37 of 48 fresh problems
+and the fastest accurate alternative on just one.** All 27 problems
+that used the [packed factor](../docs/guarded-cholesky.md) at least
+once ran faster than before, by 1.30× in geometric mean. The other 21
+averaged 0.99×. The change helps the factorization. The largest
+remaining gap was on decaying spectra, which needed no factorization.
+
+| [Problem](eigen-2.0.0-arm64.csv) | vs `8c18566` | vs fastest RSpectra | vs fastest alternative |
+|---|---:|---:|---:|
+| Covariance, largest | 10/12 · 1.22× | 0/12 · 0.50× | 0/12 · 0.50× |
+| Indefinite, largest magnitude | 11/12 · 1.20× | 0/12 · 0.45× | 0/12 · 0.44× |
+| Indefinite, smallest | 10/12 · 1.22× | 1/12 · 0.67× | 1/12 · 0.67× |
+| Decaying spectrum, largest | 6/12 · 1.00× | 0/12 · 0.37× | 0/12 · 0.32× |
+| **All orders** | **37/48 · 1.15×** | **1/48 · 0.49×** | **1/48 · 0.46×** |
+
+Each cell gives wins and the geometric mean of the other solver's median
+elapsed time divided by eigencore's. Above 1× favors eigencore. Against
+upstream `8847ab2` the new solver won all 48, averaging 4.77×. Dropping
+any single paired round preserved 31 wins against `8c18566`, including
+all 27 that used the new factor. The only win against the fastest
+alternative was narrow. At 2,048 rows, the smallest eigenpair took
+71.8 ms versus 73.0 ms for PRIMME.
+
+We compared `8e7a65e` with two earlier builds in six alternating rounds
+each and with four RSpectra 0.16.2 settings and PRIMME 3.2.6 in seven
+rotating rounds. All 912 calls on the new build passed, with
+maximum backward error below 3.02e−9. Of these, 760 verified the target
+by an eigenvalue count and 152 used probes. All RSpectra calls passed.
+On two largest-magnitude problems PRIMME returned a small residual
+at the wrong end of the spectrum in all seven rounds. We excluded it
+on those problems.
+
+These [48 problems](../docs/plans/2.0.0-integration.md#dense-counts-on-linux-arm64)
+cover orders 512–3,072 on one local Ubuntu arm64 container running
+R 4.6.2 and OpenBLAS 0.3.32 with one thread. They form a separate
+comparison from the macOS results below.
+
 ## 2.0.0 guarded counts and close sparse eigenvalues, 26 December 2026
 
 **Eigencore won 17 of the 24 original problems, up from four in the
