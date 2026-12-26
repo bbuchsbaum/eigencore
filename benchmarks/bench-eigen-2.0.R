@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:104))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:116))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -208,10 +208,16 @@ if (profile == "focus") {
       spec
     }), names(rates))
   }
-  # Test the full range added to the guarded count, including both ends.
+  # The first study covers the smaller orders. The second spans the
+  # full range of the guarded factor, including aligned and odd sizes.
   # Keep an isolated root in each panel to cover the path without a factor.
-  if (sample_id %in% 99:104) {
-    n <- c(512L, 559L, 613L, 671L, 719L, 767L)[sample_id - 98L]
+  if (sample_id %in% 99:116) {
+    n <- if (sample_id <= 104L) {
+      c(512L, 559L, 613L, 671L, 719L, 767L)[sample_id - 98L]
+    } else {
+      c(512L, 661L, 767L, 823L, 1024L, 1281L, 1536L, 1939L,
+        2048L, 2431L, 2767L, 3072L)[sample_id - 104L]
+    }
     cases <- cases[c("cov_mid", "indefinite", "lower", "decay")]
     for (id in names(cases)) cases[[id]]$n <- n
   }
@@ -694,7 +700,7 @@ audit <- function(z, result) {
 # On the smallest problems proc.time() can round a successful solve to
 # zero. Use process user + system time in microseconds for every size-study
 # method. Resolve the symbol on the warm-up, outside both timed regions.
-size_study <- sample_id %in% 33:104
+size_study <- sample_id >= 33L
 size_cpu <- local({
   clock <- NULL
   function() {
@@ -729,6 +735,7 @@ measure <- function(z, engine, seed, rep) {
                 c("exact", "inertia_verified", "probed", "repaired"))
   }
   counts <- if (engine == "eigencore" && !inherits(obj, "error")) work(obj)
+  edge <- if (engine == "eigencore" && is.list(obj$restart)) obj$restart$edge_trial
   number <- function(x) if (length(x) == 1L) as.numeric(x) else NA_real_
   left_error <- biorth <- NA_real_
   if (z$general && !is.null(obj$left_vectors)) {
@@ -775,6 +782,9 @@ measure <- function(z, engine, seed, rep) {
     certification_columns = number(counts$certification_operator_columns),
     adjoint_columns = number(counts$adjoint_columns),
     probe_columns = number(obj$certificate$completeness$operator_columns),
+    guarded_attempts = number(edge$guarded_attempts),
+    guarded_factors = number(edge$guarded_factors),
+    factor_ms = 1000 * number(edge$factor_seconds),
     diagnostic = if (length(warnings)) gsub("[\r\n]+", " ", paste(unique(warnings), collapse = " | ")) else "",
     row.names = NULL
   )

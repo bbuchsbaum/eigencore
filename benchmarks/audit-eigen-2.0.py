@@ -66,7 +66,9 @@ DENSITY_REPEAT = comparison_panels(range(75, 83), SIZE_CASES)
 DENSE_BLOCKS = comparison_panels(range(83, 89), DENSE_BLOCK_CASES)
 GUARDED = comparison_panels((89, 90))
 GUARDED_DENSITY = comparison_panels(range(91, 99), SIZE_CASES)
-SHORT_DENSE = comparison_panels(range(99, 105), ("cov_mid", "indefinite", "lower", "decay"))
+COUNT_CASES = ("cov_mid", "indefinite", "lower", "decay")
+SHORT_DENSE = comparison_panels(range(99, 105), COUNT_CASES)
+COUNT_RANGE = comparison_panels(range(105, 117), COUNT_CASES)
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
@@ -74,7 +76,7 @@ REPLAY = comparison_panels((14, 15))
 PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
           **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
           **MAGNITUDE, **DENSITY, **POWER_REPEAT, **VALIDATION_REPEAT, **DENSITY_REPEAT,
-          **DENSE_BLOCKS, **GUARDED, **GUARDED_DENSITY, **SHORT_DENSE}
+          **DENSE_BLOCKS, **GUARDED, **GUARDED_DENSITY, **SHORT_DENSE, **COUNT_RANGE}
 
 
 @lru_cache(maxsize=None)
@@ -144,12 +146,16 @@ def check_spectrum(panel, sample, pos, row, label):
                 (str(n), rank, target, "TRUE", "known diagonal blocks"),
                 f"Wrong dense triangular problem for {label}")
         return
-    elif panel in SHORT_DENSE:
-        n = (512, 559, 613, 671, 719, 767)[sample - 99]
+    elif panel in SHORT_DENSE or panel in COUNT_RANGE:
+        if panel in SHORT_DENSE:
+            n = (512, 559, 613, 671, 719, 767)[sample - 99]
+        else:
+            n = (512, 661, 767, 823, 1024, 1281, 1536, 1939,
+                 2048, 2431, 2767, 3072)[sample - 105]
         target = ("LA", "LM", "SA", "LA")[pos - 1]
         reference = "analytic" if pos == 4 else "LAPACK"
         require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
-                (str(n), "1", target, "FALSE", reference), f"Wrong small dense problem for {label}")
+                (str(n), "1", target, "FALSE", reference), f"Wrong dense count problem for {label}")
         return
     elif panel in DENSITY or panel in DENSITY_REPEAT or panel in GUARDED_DENSITY:
         j = sample - (91 if panel in GUARDED_DENSITY else 75 if panel in DENSITY_REPEAT else 59)
@@ -298,6 +304,8 @@ def main():
                        help="Repeat the size and density study on draws 91 through 98")
     group.add_argument("--short-dense", action="store_const", dest="study", const=SHORT_DENSE,
                        help="Check leading dense eigenpairs at 512 to 767 rows on draws 99 through 104")
+    group.add_argument("--count-range", action="store_const", dest="study", const=COUNT_RANGE,
+                       help="Check the full dense count range on draws 105 through 116")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,
