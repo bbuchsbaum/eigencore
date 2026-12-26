@@ -1,6 +1,7 @@
 // Compare the accelerated path against the original extended-precision
 // expressions on Linux arm64. No R installation is required.
 // c++ -std=c++17 -O2 benchmarks/check-short-moments.cpp -o check && ./check
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstdio>
@@ -51,8 +52,20 @@ int main() {
           "Failed to restore rounding");
   double x[65] = {1., 2., -1., 4.};
   require(check(x, 4, 16), "Expected to retain a simple column");
+  // Round both ways at exact half-ULPs, changing sign and scale.
+  // Exercise the last allowed exponent and the first excluded one.
+  for (double u : {-0x1p-90, 1., 0x1p128}) {
+    for (double k : {1., 3.}) {
+      double edge[] = {u, u * 0x1p-38, u * (0x1p-38 + k * 0x1p-53)};
+      require(check(edge, 3, 7), "Exact sum at exponent limit retried");
+      std::reverse(edge, edge + 3);
+      require(check(edge, 3, 7), "Reverse exact sum retried");
+      const double wide[] = {u, u * 0x1p-39, u * (0x1p-39 + k * 0x1p-53)};
+      require(!check(wide, 3, 7), "Ambiguous wide sum accepted");
+    }
+  }
   x[1] = 0x1p-53;
-  require(!check(x, 2, 4), "Halfway sum accepted");
+  require(!check(x, 2, 4), "Ambiguous sum accepted");
   x[1] = -1.;
   require(!check(x, 2, 4), "Unresolved cancellation accepted");
   // Each column reaches a different boundary with earlier statistics
@@ -73,6 +86,25 @@ int main() {
   require(!check(x, 0, 0) && !check(x, 65, 130) && !check(x, 64, 127),
           "Ineligible length or density accepted");
   require(check(x, 64, 128), "Half occupancy rejected");
+
+  // Fill short and long columns with exactly cancelling pairs across
+  // the eligible exponent range. Add a signed halfway sum last or first.
+  std::mt19937_64 signs(35993);
+  int tied = 0;
+  for (int r = 0; r < 20000; ++r) {
+    const int n = 4 + 2 * (r % 31);
+    const double base = std::ldexp(r % 2 ? -1. : 1., r % 217 - 89);
+    x[0] = .5 * base;
+    x[1] = base * (.5 + (r % 4 < 2 ? 1. : 3.) * 0x1p-53);
+    for (int j = 2; j < n; j += 2) {
+      x[j] = std::ldexp(base, -int(signs() % 39));
+      x[j + 1] = -x[j];
+    }
+    std::shuffle(x, x + n, signs);
+    if (check(x, n, 7 * n + 1)) ++tied;
+  }
+  require(tied > 10000, "Too few retained halfway sums");
+  std::printf("matched %d of 20000 shuffled halfway sums, retried the rest\n", tied);
 
   std::mt19937_64 gen(78998321);
   std::uniform_real_distribution<double> draw(-1., 1.);

@@ -76,9 +76,29 @@ rounding when computing the two endpoints. Each low part is below
 $2^{14}u$ times its scale, so rounding either perturbation costs less
 than $2^{15}u^2$ times the scale. If both endpoints round to the
 same double, monotonicity of rounding places the extended result there
-too. At an unresolved rounding boundary the original code decides.
+too. For the sum alone there is one additional exact test below.
+If any result remains uncertain, the original code computes all four.
 This argument concerns the returned numbers. The intermediate
 operations may set different floating-point exception flags.
+
+## Exact sums at a rounding boundary
+
+Suppose the largest stored magnitude is at most $2^{38}$ times the
+smallest. Let $e$ be the base-two exponent of the smallest magnitude
+and $h=2^{e-52}$. Each entry is an integer multiple of $h$ with
+magnitude below $2^{91}h$. Every exact partial sum of up to 64 entries
+fits in 97 bits, so the binary128 loop accumulates it exactly.
+
+In the compensated loop, rounding a multiple of $h$ to binary64 still
+gives a multiple of $h$. Larger magnitudes have spacing at least $h$,
+and smaller ones are exactly representable on this grid. The high
+sums, including the next term before rounding, stay below $2^{98}h$
+by the 65-term bound above. Each TwoSum error is therefore a multiple
+of $h$ smaller than $2^{45}h$ in magnitude. Even their absolute sum
+is below $2^{51}h$, so summing the errors in binary64 is exact too.
+Adding the two accumulators once gives the same rounded sum as a
+single conversion from binary128, including an exact halfway case.
+The interval tests for the other three statistics still apply.
 
 ## Checking the calculation
 

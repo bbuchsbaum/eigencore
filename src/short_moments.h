@@ -82,7 +82,16 @@ inline bool try_sparse(const double* x, int n, int m,
   const Pair f = product(s.hi, mu);
   const Pair t = add(q, -f.hi);
   const double tail = (r + t.lo) - (f.lo + (s.lo * mu + s.hi * dmu));
-  return unique(s.hi, s.lo, ds, sum) && unique(q, r, dq, square) &&
+  if (!unique(s.hi, s.lo, ds, sum)) {
+    // At a rounding boundary the sum can still be exact before its
+    // final rounding. Within 38 binary exponents, every low term and
+    // their partial sums fit the same binary64 lattice. The reference
+    // sum fits binary128. The other three results need their own checks.
+    for (int i = 0; i < n; ++i)
+      if (std::abs(x[i]) < scale * 0x1p-38) return false;
+    sum = s.hi;
+  }
+  return unique(q, r, dq, square) &&
          unique(mu, dmu, ds / m, mean) && unique(t.hi, tail, dq, centered);
 }
 
