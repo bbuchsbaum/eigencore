@@ -64,6 +64,9 @@ DENSE_BLOCK_CASES = ("band_real", "band_pair", "full_real", "full_pair", "perm_r
 VALIDATION_REPEAT = comparison_panels((73, 74))
 DENSITY_REPEAT = comparison_panels(range(75, 83), SIZE_CASES)
 DENSE_BLOCKS = comparison_panels(range(83, 89), DENSE_BLOCK_CASES)
+GUARDED = comparison_panels((89, 90))
+GUARDED_DENSITY = comparison_panels(range(91, 99), SIZE_CASES)
+SHORT_DENSE = comparison_panels(range(99, 105), ("cov_mid", "indefinite", "lower", "decay"))
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
@@ -71,7 +74,7 @@ REPLAY = comparison_panels((14, 15))
 PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
           **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
           **MAGNITUDE, **DENSITY, **POWER_REPEAT, **VALIDATION_REPEAT, **DENSITY_REPEAT,
-          **DENSE_BLOCKS}
+          **DENSE_BLOCKS, **GUARDED, **GUARDED_DENSITY, **SHORT_DENSE}
 
 
 @lru_cache(maxsize=None)
@@ -141,8 +144,15 @@ def check_spectrum(panel, sample, pos, row, label):
                 (str(n), rank, target, "TRUE", "known diagonal blocks"),
                 f"Wrong dense triangular problem for {label}")
         return
-    elif panel in DENSITY or panel in DENSITY_REPEAT:
-        j = sample - (75 if panel in DENSITY_REPEAT else 59)
+    elif panel in SHORT_DENSE:
+        n = (512, 559, 613, 671, 719, 767)[sample - 99]
+        target = ("LA", "LM", "SA", "LA")[pos - 1]
+        reference = "analytic" if pos == 4 else "LAPACK"
+        require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
+                (str(n), "1", target, "FALSE", reference), f"Wrong small dense problem for {label}")
+        return
+    elif panel in DENSITY or panel in DENSITY_REPEAT or panel in GUARDED_DENSITY:
+        j = sample - (91 if panel in GUARDED_DENSITY else 75 if panel in DENSITY_REPEAT else 59)
         k = (4, 7, 10, 11, 11, 10, 7, 4)[j]
         sizes = (5807 + 1141*j, 9811 + 1951*j, 557 + 203*j, 557 + 203*j,
                  543 + 180*j, 543 + 180*j) + (798 + 237*j,) * 4
@@ -282,6 +292,12 @@ def main():
                        help="Check independent matrices with the same sizes and densities on draws 75 through 82")
     group.add_argument("--dense-blocks", action="store_const", dest="study", const=DENSE_BLOCKS,
                        help="Check real dense triangular matrices with known roots on draws 83 through 88")
+    group.add_argument("--guarded", action="store_const", dest="study", const=GUARDED,
+                       help="Compare three builds and competitors on draws 89 and 90")
+    group.add_argument("--guarded-density", action="store_const", dest="study", const=GUARDED_DENSITY,
+                       help="Repeat the size and density study on draws 91 through 98")
+    group.add_argument("--short-dense", action="store_const", dest="study", const=SHORT_DENSE,
+                       help="Check leading dense eigenpairs at 512 to 767 rows on draws 99 through 104")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,

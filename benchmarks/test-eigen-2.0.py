@@ -81,7 +81,8 @@ class ThreeBuildComparison(unittest.TestCase):
         for panel in ("focus41", "prior42", "main43", "focus48",
                       "focus49", "main50", "prior51", "focus56",
                       "main57", "focus58", "prior59", "main66", "prior67", "focus72",
-                      "focus73", "main74", "prior75", "focus82", "main83", "focus88"):
+                      "focus73", "main74", "prior75", "focus82", "main83", "focus88",
+                      "main89", "prior90", "focus91", "main98", "focus99", "prior104"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -98,7 +99,8 @@ class ThreeBuildComparison(unittest.TestCase):
                              ("FOLLOWUP", (25, 26)), ("EXTREMES", (27, 28)),
                              ("EDGE", (29, 30)), ("REAL", (31, 32)),
                              ("DENSE_SETUP", (41, 42)), ("INTERIOR", (49, 50)),
-                             ("MAGNITUDE", (57, 58)), ("VALIDATION_REPEAT", (73, 74))):
+                             ("MAGNITUDE", (57, 58)), ("VALIDATION_REPEAT", (73, 74)),
+                             ("GUARDED", (89, 90))):
             panels = audit[group]
             self.assertFalse(used & set(panels))
             used.update(panels)
@@ -115,7 +117,8 @@ class ThreeBuildComparison(unittest.TestCase):
 
     def test_size_study_keeps_both_builds_and_every_external_setting(self):
         self.assertFalse(set(audit["SIZES"]) & set(audit["DENSITY"]))
-        for name, start in (("SIZES", 33), ("DENSITY", 59), ("DENSITY_REPEAT", 75)):
+        for name, start in (("SIZES", 33), ("DENSITY", 59), ("DENSITY_REPEAT", 75),
+                            ("GUARDED_DENSITY", 91)):
             self.check_sizes(audit[name], start)
 
     def check_sizes(self, panels, start):
@@ -137,7 +140,10 @@ class ThreeBuildComparison(unittest.TestCase):
                 (64, (11512, 19566, 1572, 1443, 1983), 10, "LR", "SR"),
                 (66, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR"),
                 (75, (5807, 9811, 557, 543, 798), 4, "SR", "LR"),
-                (82, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR")):
+                (82, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR"),
+                (91, (5807, 9811, 557, 543, 798), 4, "SR", "LR"),
+                (95, (10371, 17615, 1369, 1263, 1746), 11, "SR", "LR"),
+                (98, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR")):
             name = f"focus{sample}"
             a, b, sp, de, sym = sizes
             ns = (a, b, sp, sp, de, de, sym, sym, sym, sym)
@@ -154,6 +160,28 @@ class ThreeBuildComparison(unittest.TestCase):
                                    ("general", "FALSE" if pos <= 6 else "TRUE")):
                     with self.assertRaisesRegex(ValueError, "density"):
                         check(name, sample, pos, dict(row, **{col: value}), name)
+
+    def test_short_dense_covers_the_extended_guard_range(self):
+        panels = audit["SHORT_DENSE"]
+        self.assertEqual(len(panels), 18)
+        check = audit["check_spectrum"]
+        for sample, n in enumerate((512, 559, 613, 671, 719, 767), 99):
+            for prefix in ("main", "prior", "focus"):
+                panel = f"{prefix}{sample}"
+                draw, reps, cases = audit["PANELS"][panel]
+                self.assertEqual(draw, sample)
+                self.assertEqual(cases, ("cov_mid", "indefinite", "lower", "decay"))
+                external = prefix == "focus"
+                timed = reps * sum(len(audit["schedule"](panel, c, external)) for c in cases)
+                self.assertEqual(timed, 168 if external else 48)
+                for pos, target in enumerate(("LA", "LM", "SA", "LA"), 1):
+                    row = dict(n=str(n), k="1", target=target, general="FALSE",
+                               reference="analytic" if pos == 4 else "LAPACK")
+                    check(panel, draw, pos, row, panel)
+                    for field, bad in (("n", "0"), ("k", "2"), ("target", "SM"),
+                                       ("general", "TRUE"), ("reference", "unverified")):
+                        with self.assertRaisesRegex(ValueError, "small dense"):
+                            check(panel, draw, pos, dict(row, **{field: bad}), panel)
 
     def test_decay_study_keeps_every_exponent_and_external_setting(self):
         self.assertEqual(len(audit["DECAY"]), 18)

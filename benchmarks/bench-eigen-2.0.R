@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:88))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:104))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -140,7 +140,7 @@ if (profile == "focus") {
     })
   }
   # Keep dimensions fixed when drawing fresh matrices for the same task.
-  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42, 49:50, 57:58, 73:74)) {
+  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42, 49:50, 57:58, 73:74, 89:90)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
@@ -150,9 +150,10 @@ if (profile == "focus") {
   # Separate size study for the three original gaps. Each requested
   # nonsymmetric rank occurs at two sizes and both real-part directions.
   # The LAPACK reference can add one root to complete a conjugate pair.
-  if (sample_id %in% c(33:40, 59:66, 75:82)) {
+  if (sample_id %in% c(33:40, 59:66, 75:82, 91:98)) {
     varied <- sample_id >= 59L
-    first <- if (sample_id >= 75L) 75L else if (varied) 59L else 33L
+    starts <- c(33L, 59L, 75L, 91L)
+    first <- max(starts[starts <= sample_id])
     j <- sample_id - first
     ranks <- if (varied) c(4L, 7L, 10L, 11L) else c(4L, 7L, 9L, 11L)
     k <- c(ranks, rev(ranks))[j + 1L]
@@ -206,6 +207,13 @@ if (profile == "focus") {
       if (names(rates)[i] == "mixed076") spec$mixed <- TRUE
       spec
     }), names(rates))
+  }
+  # Test the full range added to the guarded count, including both ends.
+  # Keep an isolated root in each panel to cover the path without a factor.
+  if (sample_id %in% 99:104) {
+    n <- c(512L, 559L, 613L, 671L, 719L, 767L)[sample_id - 98L]
+    cases <- cases[c("cov_mid", "indefinite", "lower", "decay")]
+    for (id in names(cases)) cases[[id]]$n <- n
   }
   # Six real dense triangular families. Every family has one rank-one
   # and one rank-six problem for each of the three nonsymmetric targets.
@@ -686,7 +694,7 @@ audit <- function(z, result) {
 # On the smallest problems proc.time() can round a successful solve to
 # zero. Use process user + system time in microseconds for every size-study
 # method. Resolve the symbol on the warm-up, outside both timed regions.
-size_study <- sample_id %in% 33:88
+size_study <- sample_id %in% 33:104
 size_cpu <- local({
   clock <- NULL
   function() {
