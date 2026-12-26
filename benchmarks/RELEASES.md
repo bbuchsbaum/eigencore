@@ -1,5 +1,164 @@
 # eigencore benchmark results
 
+## 2.0.0 guarded counts and close sparse eigenvalues, 26 December 2026
+
+**Eigencore won 17 of the 24 original problems, up from four in the
+draft.** All 24 ran faster than the draft. The geometric mean speedup
+was 2.14×. On new draws eigencore won 16 of 24 with Accelerate and nine
+with OpenBLAS. On Accelerate it beat the fastest accurate RSpectra
+setting on all 12 new leading dense eigenvector problems. On OpenBLAS
+it beat that setting on two.
+
+| Problem | [Draft wins](eigen-2.0.0.csv) | [Original, Accelerate](eigen-2.0.0-guarded-original.csv) | Original vs upstream | [New, Accelerate](eigen-2.0.0-guarded.csv) | [New, OpenBLAS](eigen-2.0.0-guarded-openblas.csv) |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 3/4 · 1.34× | 91.93× | 3/4 · 1.37× | 3/4 · 1.41× |
+| General nonsymmetric | 1/8 | 5/8 · 1.34× | 3.27× | 3/8 · 0.95× | 4/8 · 0.97× |
+| Leading dense eigenvector | 1/12 | 9/12 · 1.45× | 5.83× | 10/12 · 1.46× | 2/12 · 0.71× |
+| **Three groups** | 4/24 | 17/24 · 1.39× | 7.61× | 16/24 · 1.25× | 9/24 · 0.88× |
+| Sparse symmetric, 20–60 vectors | 12/12 | 12/12 · 1.38× | 1.97× | 11/12 · 1.37× | 11/12 · 1.15× |
+
+Each pair shows wins and the geometric mean of the competitor’s median
+elapsed time divided by eigencore’s. A ratio above 1× favors eigencore.
+For each matrix we took the fastest setting of RSpectra 0.16.2 or,
+where applicable, PRIMME 3.2.6 that returned the requested set and
+passed the vector checks in all seven rounds. Nonsymmetric comparisons
+ask for right eigenvectors. The separate upstream column compares with
+`8847ab2`. We used R 4.5.1 on an Apple M3 Max with one thread per
+solver and BLAS. The [summary](eigen-2.0.0-guarded-summary.csv) also
+gives process times, counts of qualified pairs and results against each
+earlier build.
+
+On the original inputs, eigencore beat the best RSpectra setting on
+19 of 24 problems and the default on 20 of the 22 where it qualified.
+All 17 wins against the fastest alternative held when we removed any
+one round. The [preceding run](eigen-2.0.0-blocks-original.csv) had
+21 wins on the same matrices. Five wins with ratios below 1.05×
+became losses and one loss became a win. **Both runs had 16 wins
+with ratios of at least 1.05×.** The higher-rank cases count separately.
+Their time ratio against the draft was 1.001×.
+
+On draws 89 and 90 the ratio against the previous build `6d6de88`
+on the three groups combined was 0.995× on Accelerate and 1.033×
+on OpenBLAS. The [packed Cholesky factor](../docs/guarded-cholesky.md)
+helped OpenBLAS on the leading dense problems. Nine of 12 ran faster,
+with a ratio of 1.068× over all 12. The two wins against alternatives
+both came on the 3,271-row covariance problems, which used no factor.
+On the 1,939-row covariance matrices, separate profiling put the
+factorization at 65–67% of the total time on OpenBLAS and 34–38% on
+Accelerate. See `qa/blas-phase.csv` and `qa/leading-phase.csv` in
+the [local archive](../docs/plans/2.0.0-integration.md#evidence-for-8c18566).
+
+![Eigencore time ratios against the fastest accurate alternative on draws 89 and 90, by BLAS and problem.](eigen-2.0.0-guarded.png)
+
+### Does the result hold across sizes?
+
+On draws 91–98, eigencore won **60 of 80 on Accelerate and 37 on
+OpenBLAS**. Removing any one round preserved 57 and 37 wins. The
+previous build withheld a certificate on one sparse magnitude case.
+The two columns comparing with that build use 79 pairs. All 80
+problems qualified for comparison with the fastest alternative.
+
+| Problem | [vs previous, Accelerate](eigen-2.0.0-guarded-density.csv) | [vs previous, OpenBLAS](eigen-2.0.0-guarded-density-openblas.csv) | vs fastest, Accelerate | vs fastest, OpenBLAS |
+|---|---:|---:|---:|---:|
+| Triangular nonsymmetric | 8/16 · 1.01× | 10/16 · 1.01× | 12/16 · 1.38× | 14/16 · 1.41× |
+| General by magnitude | 10/15 · 1.01× | 8/15 · 1.01× | 12/16 · 1.09× | 10/16 · 1.13× |
+| General by real part | 6/16 · 1.00× | 7/16 · 1.01× | 13/16 · 1.23× | 13/16 · 1.23× |
+| Leading dense eigenvector | 19/32 · 0.99× | 26/32 · 1.12× | 23/32 · 1.12× | 0/32 · 0.65× |
+| **All sizes** | 43/79 · 1.00× | 51/79 · 1.05× | 60/80 · 1.18× | 37/80 · 0.96× |
+
+The general nonsymmetric results depend on rank, size and spectrum.
+On both libraries, eigencore lost both sparse magnitude cases on
+draws 89–90 but won six of eight in the size study. It took 25 of
+the 32 general problems with Accelerate and 23 with OpenBLAS.
+
+**With OpenBLAS, eigencore lost all 32 leading dense comparisons**, even
+though 21 cases gained at least 1.05× over the previous build.
+On Accelerate eigencore won 23 of 24 covariance and indefinite cases.
+PRIMME won all eight decaying spectra on both libraries.
+
+### Where does the smaller factor help?
+
+Draws 99–104 cover 512 to 767 rows, below the old threshold of 768.
+Each size contributes a covariance problem, two indefinite problems
+and a decaying spectrum. We kept these 24 cases separate.
+
+| BLAS | vs previous, all 24 | vs previous, covariance and indefinite | vs fastest RSpectra | vs fastest alternative |
+|---|---:|---:|---:|---:|
+| [Accelerate](eigen-2.0.0-guarded-short.csv) | 17/24 · 1.02× | 15/18 · 1.03× | 7/24 · 0.73× | 7/24 · 0.72× |
+| [OpenBLAS](eigen-2.0.0-guarded-short-openblas.csv) | 19/24 · 1.25× | 18/18 · 1.32× | 0/24 · 0.44× | 0/24 · 0.44× |
+| [R reference](eigen-2.0.0-guarded-short-reference.csv) | 19/24 · 2.79× | 18/18 · 3.97× | 20/24 · 2.09× | 20/24 · 2.01× |
+
+On R’s reference BLAS, eigencore beat default RSpectra on all 24
+problems. The fastest accurate RSpectra setting beat eigencore on
+four. These ratios compare packages using the same BLAS and say
+nothing about which BLAS is fastest in absolute terms.
+
+### Can we distinguish a close sparse pair?
+
+On [draw 79](eigen-2.0.0-guarded-boundary.csv), both builds found
+the correct 12 roots in all seven starts on each library. The previous
+build withheld a certificate. Allowing it to search the entire
+complement of dimension 1,357 resolved the order. The new build
+verified a larger set of 18, ranked those roots on the original
+matrix and checked the six just outside the requested set from
+another independent start. It kept the same resolution of 0.0001.
+
+| Method | Accelerate median | OpenBLAS median | Extra R vector heap, both |
+|---|---:|---:|---:|
+| Previous, inconclusive | 67.5 ms | 77.2 ms | 12.1 MiB |
+| Previous, exhaustive | 935.9 ms | 2,188.6 ms | 87.1 MiB |
+| Current, probed | 54.6 ms | 53.8 ms | 10.9 MiB |
+
+Heap measurements exclude native workspaces. Draw 79 was a known
+failure used in development. The [independent probes](../docs/sparse-magnitude.md)
+give numerical evidence and can miss roots of a nonnormal matrix.
+
+Draw 95 independently tested the same difficulty. The relative gap
+between roots 12 and 13 was 0.0000841. Both earlier builds returned
+the correct set but withheld a certificate. The new solver passed all
+19 trials on each library. In a separate replay of the seven external
+comparison starts per library, all 14 used the enlarged window and
+checked its outer boundary. RSpectra with a wide search still won,
+taking 42.9 versus 62.4 ms with Accelerate and 43.1 versus 66.5 ms
+with OpenBLAS. See `qa/magnitude/` and the draw 95 rows in the size
+study above.
+
+### How sensitive are the results to the clock and interface?
+
+A [repeat on the original inputs](eigen-2.0.0-guarded-precision.csv)
+used a microsecond process clock. Each of three groups used seven
+starts. The elapsed win totals were 16, 17 and 18, with 15 common to
+all three. Process time gave 17, 17 and 19, with 16 in common.
+All 504 candidate runs passed. On the original seven starts none of
+the 1,092 accuracy decisions changed. The repeat measures sensitivity
+on familiar matrices and leaves the main results unchanged.
+
+We also timed 2,472 calls through the compatible interfaces on
+draws 89 and 90. The first row compares with the fastest qualifying
+RSpectra setting. The last three compare with default RSpectra,
+reading only the indicated half when one triangle is supplied.
+
+| Interface | Accelerate | OpenBLAS |
+|---|---:|---:|
+| `eigs()` | [5/12 · 1.02×](eigen-2.0.0-guarded-eigs.csv) | [6/12 · 1.04×](eigen-2.0.0-guarded-eigs-openblas.csv) |
+| `eigs_sym()`, full | [10/12 · 1.41×](eigen-2.0.0-guarded-eigs-sym.csv) | [3/12 · 0.75×](eigen-2.0.0-guarded-eigs-sym-openblas.csv) |
+| `eigs_sym()`, lower | 9/12 · 1.28× | 2/12 · 0.69× |
+| `eigs_sym()`, upper | 6/12 · 1.20× | 2/12 · 0.69× |
+
+### Accuracy and scope
+
+All 6,460 eigencore timings among the 23,364 primary trials passed.
+The maximum backward error under the benchmark scaling was below
+5e−9 and the largest eigenvalue-set error used less than 8.24% of its allowance.
+A second check used spectral-norm bounds on the reported comparisons.
+Six upstream runs needed per-vector residuals to establish that bound.
+All six passed. No diagnostic replaced a measured time.
+
+See the [protocol and platform checks](../docs/plans/2.0.0-integration.md#guarded-counts-and-crowded-sparse-spectra)
+for `8c18566`. These are local real-matrix results. The complex
+Hermitian failure on system Accelerate with R 4.5.1 also reproduced
+in base R. Hosted and Windows checks remain outstanding.
+
 ## 2.0.0 dense triangular solves and input validation, 25 December 2026
 
 **Eigencore won 21 of the 24 original problems, up from four in the

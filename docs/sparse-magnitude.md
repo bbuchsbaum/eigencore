@@ -197,6 +197,7 @@ Rscript --vanilla benchmarks/check-arnoldi-basis.R basis.csv
 Rscript --vanilla benchmarks/check-arnoldi-deflation.R deflation.csv
 Rscript --vanilla benchmarks/check-power-trials.R power.csv
 Rscript --vanilla benchmarks/check-sparse-window.R window.csv
+Rscript --vanilla benchmarks/check-sparse-singletons.R singletons.csv
 ```
 
 The replay includes 252 original cases and 12 additional development
@@ -228,3 +229,10 @@ bounded by 1, 3, 30, 300 or 3,000. Each case supplies a correct set, an
 omission and a repair attempt. The check records which cases use the
 enlarged window, including ties at its outer boundary, one-sided spectra
 and inner gaps too small for the block to rank reliably.
+
+The [real-root check](../benchmarks/check-sparse-singletons.R) uses
+324 spectra with both real and conjugate roots. Swapping two real roots
+of opposite sign gives a wrong set that still passes the residual test.
+Each case checks the valid and swapped sets, then attempts to repair
+the swap. It checks the returned roots individually, verifies residuals
+on the input matrix and checks that the probe restores the random stream.
