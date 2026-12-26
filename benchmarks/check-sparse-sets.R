@@ -130,11 +130,26 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
     res <- residual(result$values, result$vectors)
     passed <- result$status %in% c("probed", "repaired")
     if (result$status == "repaired") stopifnot(task == "repair", result$certificate$passed)
-    data.frame(d, study, route, task, powered, status = result$status,
+    row <- data.frame(d, study, route, task, powered, status = result$status,
                passed, err, res, miss = passed && (err > tol || res > tol),
                charged, used, columns = r$operator_columns, restarts = r$restarts,
                stalled_exhaustions = if (is.null(r$stalled_exhaustions)) 0L else r$stalled_exhaustions,
                reason = if (is.null(r$reason)) "" else r$reason)
+    if (study == "window") {
+      window <- r$boundary_window
+      row$expanded <- !is.null(window)
+      row$checked_outside <- isTRUE(window$outside_checked)
+      row$resolved <- isTRUE(window$resolved)
+      row$inner_gap <- if (is.null(window$inner_gap)) NA_real_ else window$inner_gap
+      row$outer_gap <- if (is.null(window$outer_gap)) NA_real_ else window$outer_gap
+      if (row$resolved) {
+        stopifnot(row$checked_outside, passed, r$boundary_passes == 3L,
+                  r$boundary_resolved, r$crowding_gap < 1e-4,
+                  window$outer_gap > 2e-4, window$condition >= 1,
+                  is.finite(window$invariance_defect))
+      }
+    }
+    row
   }
   do.call(rbind, lapply(c("omit", "repair", "valid"), one))
 }

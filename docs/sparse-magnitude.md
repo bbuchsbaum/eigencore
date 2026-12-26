@@ -22,7 +22,9 @@ orthogonalization. Every dot product keeps the original order of its terms.
 The additional inverse permutation and input vector use twelve bytes per row.
 
 The [primary trial](../R/arnoldi_filter.R) uses a scaled thirteenth power
-to separate moduli. It keeps extra directions across all restarts. After
+to separate moduli. It keeps extra directions across all restarts. The
+search starts with 28 columns through rank six, 36 through rank ten,
+40 at rank eleven and 44 at rank twelve. After
 convergence the [Schur reduction](../src/arnoldi.cpp) can drop trailing
 blocks before computing the projection on the original matrix. It keeps
 the entire prefix through the last root within 5% of the powered cutoff
@@ -127,15 +129,60 @@ and at most 12 requested roots. Explicit probe controls disable this policy.
   automatic screen with a successful power start, the first confirmation
   uses a fresh Gaussian draw and one third of the order in starting
   products, rounded up to a multiple of four. It still doubles the wanted
-  count and widens the basis. Later confirmations after disagreement,
-  recovery or a repair keep their ordinary starts. A retry cannot clear
-  a suspect from the powered confirmation by losing it.
+  count and widens the basis. Later confirmations after disagreement
+  or recovery keep their ordinary starts. A retry cannot clear a suspect
+  from the powered confirmation by losing it.
 * After recovery the checker measures the spacing of distinct complement
   moduli separately. Distant returned roots cannot inflate that estimate.
 
 This provides probe evidence. It gives no deterministic guarantee of
 ordering for an arbitrary nonnormal matrix. A repair must pass a new
 original-operator residual check and another complement search.
+
+## Resolving a small group near the cutoff
+
+Two searches can agree on the same neighbours even though the gap to
+the returned set is smaller than the probe resolution (normally
+$10^{-4}$ relative to the spectral scale). A third search can sometimes
+verify a larger group whose **outer** gap is well resolved. This keeps
+the resolution setting unchanged. The [window check](../R/completeness_window.R)
+only runs on an automatic sparse magnitude problem with a tolerance of
+$10^{-8}$ or tighter. It requires a closed returned set, including both
+members of each conjugate pair, with no outstanding warning. A repaired
+set must pass a new residual check and obtain a clean ordinary screen
+before this check can start.
+
+1. If the first screen suggests such a gap, run the first independent
+   confirmation at the solve tolerance. Require agreement with the screen,
+   adequate median spacing, and twelve converged complement roots. Split
+   them into six neighbours and six predictions of the outside spectrum.
+   Their intervening gap must exceed two resolution radii.
+2. Extract the six neighbouring directions from a fresh projection of the
+   original matrix on the second search basis. Adjoin them to the returned
+   basis. The resulting $W$ must have the expected dimension $d=k+6$,
+   have orthogonality loss at most $10^{-10}$ and satisfy
+   $\|AW-WH\|_F \le \sqrt{d}\,\mathrm{tol}\,s$, where $H=W^T AW$ and
+   $s$ is the spectral scale. Diagonalize the whole small matrix $H$.
+   Match the returned values once each to the **first** $k$ roots by
+   modulus, then the neighbours to the remaining six.
+3. Let $b$ be the largest of the earlier margin, twice the new invariance
+   defect and $256\epsilon s$. The gap at $k$ inside the block must exceed
+   $8\kappa_2(V)b$, where $V$ holds the eigenvectors of $H$. This rejects
+   ill-conditioned rankings within the block. It cannot bound the
+   sensitivity of a nonnormal matrix to coupling outside the block.
+4. Run a third search on the complement of $W$ with a fresh Gaussian start.
+   It must recover the six predicted outside roots at the solve tolerance,
+   cover both real half-planes, respect the growth check and confirm a gap
+   of more than two resolution radii below the enlarged block. The tight
+   confirmation and this search each use up to 32 cycles and start with
+   half the matrix order in power products, rounded up to a multiple of four.
+
+The result remains probe evidence. The original pairs are unchanged.
+The record in `completeness$boundary_window` includes the dimension added,
+which checks ran and, when available, the relative gaps and the condition
+number of the small eigenvector matrix. A tie at the outer cutoff, a
+failed check or disagreement keeps the result inconclusive. Explicit
+probe settings disable this automatic procedure.
 
 ## Reproducing the omissions
 
@@ -149,6 +196,7 @@ Rscript --vanilla benchmarks/check-sparse-magnitude.R ordinary.csv replay ordina
 Rscript --vanilla benchmarks/check-arnoldi-basis.R basis.csv
 Rscript --vanilla benchmarks/check-arnoldi-deflation.R deflation.csv
 Rscript --vanilla benchmarks/check-power-trials.R power.csv
+Rscript --vanilla benchmarks/check-sparse-window.R window.csv
 ```
 
 The replay includes 252 original cases and 12 additional development
@@ -173,3 +221,10 @@ scratch on 240 sparse matrices with known spectra and ranks 3 through 12.
 It covers split conjugate pairs, close neighbors and coincident powers.
 It checks the returned set and residuals even when the independent probe
 withholds a certificate, and reports those cases separately.
+
+The [window check](../benchmarks/check-sparse-window.R) uses 500 matrices
+from 578 to 1,834 rows. Diagonal similarities have condition numbers
+bounded by 1, 3, 30, 300 or 3,000. Each case supplies a correct set, an
+omission and a repair attempt. The check records which cases use the
+enlarged window, including ties at its outer boundary, one-sided spectra
+and inner gaps too small for the block to rank reliably.

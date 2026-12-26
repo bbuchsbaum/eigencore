@@ -39,6 +39,7 @@ test_that("the sparse trial respects requests for ordinary Arnoldi", {
     plan_solver(magnitude, k = k, left_vectors = "none")$controls$polynomial_trial$width
   }
   expect_gt(width(8L), width(4L))
+  expect_gt(width(12L), width(10L))
   steps <- function(problem = magnitude, ...) {
     plan_solver(problem, k = 4L, left_vectors = "none", ...)$controls$complement_power
   }

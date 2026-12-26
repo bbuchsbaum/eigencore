@@ -722,7 +722,7 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     run_probe <- function(probe_tol, restarts = controls$restarts,
                           wanted = controls$wanted, subspace = controls$subspace,
                           stream = round, screen = FALSE, power = NULL,
-                          growth_limit = NULL) {
+                          growth_limit = NULL, deflate = Q, start_edge = edge) {
       probe_controls <- controls
       probe_controls$restarts <- restarts
       probe_controls$wanted <- wanted
@@ -730,15 +730,15 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       probe_controls$growth_limit <- growth_limit
       probe_controls$panel_probe <- automatic_panel && probe_tol > tol && probe_tol >= 1e-4
       if (screen) probe_controls$screen_edge <- edge
-      if (!is.null(power)) probe_controls$start_edge <- edge
+      if (!is.null(power)) probe_controls$start_edge <- start_edge
       probe_controls$start_steps <- power
-      probe <- if (ncol(Q) >= op$dim[[1L]]) {
+      probe <- if (ncol(deflate) >= op$dim[[1L]]) {
         # The returned subspace is the whole space: the complement is empty.
         list(theta = complex(), residuals = numeric(),
              basis = matrix(0, op$dim[[1L]], 0L), converged = TRUE,
              exhausted = TRUE, matvecs = 0L, restarts = 0L, subspace = 0L)
       } else {
-        nonsym_deflated_probe(op, Q, kind, probe_tol, probe_controls, stream = stream)
+        nonsym_deflated_probe(op, deflate, kind, probe_tol, probe_controls, stream = stream)
       }
       probe$tolerance <- probe_tol
       record$subspace <<- probe$subspace
@@ -789,8 +789,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
     loose_tol <- max(tol, min(sqrt(tol), controls$screen_tol))
     # One probe pass (wanted, subspace, stream): the screen, then the
     # solve-tolerance re-run when needed.
-    probe_pass <- function(wanted, subspace, stream, confirm_steps = NULL) {
-      screened <- loose_tol > tol
+    probe_pass <- function(wanted, subspace, stream, confirm_steps = NULL, tight = FALSE) {
+      screened <- !tight && loose_tol > tol
       first <- !is.null(screen_width) && stream == 0L && screened && loose_tol >= 1e-4
       if (first) subspace <- screen_width
       guard <- ((sparse_magnitude && stream == round) ||
@@ -810,7 +810,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
       power <- if (guard && dense_magnitude) {
         if (n <= 1024L) 192L else 256L
       } else if (first && (guard || taylor)) start_steps else confirm_steps
-      probe <- run_probe(loose_tol, min(controls$restarts, limit),
+      if (tight) limit <- 32L
+      probe <- run_probe(if (tight) tol else loose_tol, min(controls$restarts, limit),
                          wanted = wanted, subspace = subspace, stream = stream,
                          screen = first, power = power)
       verdict <- assess(probe)
@@ -933,9 +934,21 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
                                isTRUE(prev$probe$power_start$used)) {
             as.integer(4 * ceiling(n / 12))
           }
+          # A direct ranking inside a larger block needs a tight second
+          # window. Only try this for a closed returned set. A split
+          # conjugate pair or an unresolved warning rules it out. A
+          # repaired set has already passed its new original residual
+          # check and must first get a clean ordinary screen of its own.
+          eligible <- !is.null(confirm_steps) ||
+            (repaired && level == 1L && prev$screened && sparse_magnitude &&
+               automatic_magnitude && !is.null(start_steps))
+          expand <- eligible && gap < controls$resolution && ncol(Q) == k &&
+            !length(basis$unmatched) && tol <= 1e-8
+          if (expand) confirm_steps <- as.integer(4 * ceiling(n / 8))
           nxt <- probe_pass(min(2L * prev$wanted, cap - 1L),
                             min(as.integer(ceiling(1.5 * prev$subspace)), cap),
-                            stream = round + 1009L * passes, confirm_steps = confirm_steps)
+                            stream = round + 1009L * passes, confirm_steps = confirm_steps,
+                            tight = expand)
           passes <- passes + 1L
           if (!clean_pass(nxt)) {
             if (any(nxt$verdict$suspect)) {
@@ -984,9 +997,28 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
             record$complement_spacing <- below
             if (is.finite(below) && below < 2 * controls$resolution) unresolved <- TRUE
           }
-          if ((is.finite(spacing) && spacing < 2 * controls$resolution) ||
-              edge_gap(v) < controls$resolution) {
-            unresolved <- TRUE
+          if (is.finite(spacing) && spacing < 2 * controls$resolution) unresolved <- TRUE
+          if (edge_gap(v) < controls$resolution) {
+            if (expand && !unresolved && is.finite(spacing) && level == 1L) {
+              project <- function(X) {
+                record$operator_columns <<- record$operator_columns + ncol(X)
+                record$operator_block_calls <<- record$operator_block_calls + 1L
+                nonsym_apply(op, X)
+              }
+              outside <- function(W, cutoff) {
+                run_probe(tol, min(32L, controls$restarts), controls$wanted,
+                          pass$subspace, stream = round + 4093L, power = confirm_steps,
+                          deflate = W, start_edge = cutoff)
+              }
+              window <- nonsym_boundary_window(Q, values, pass, controls$wanted,
+                                                scale, controls$resolution, tol,
+                                                project, outside)
+              record$boundary_window <- window
+              if (window$outside_checked) passes <- passes + 1L
+              unresolved <- !window$resolved
+            } else {
+              unresolved <- TRUE
+            }
           }
         }
         # An unresolved boundary on a small complement: span all of it (the
@@ -1246,7 +1278,7 @@ nonsym_completeness_after_arnoldi <- function(op, iter, k, target, tol, certify,
   # column count in matvecs, and report the two costs separately.
   probe <- probed$certificate$completeness
   merges <- probe$merge_certifications %||% 0L
-  if (!is.null(probe$mixed_screen) || merges > 0L) {
+  if (!is.null(probe$mixed_screen) || !is.null(probe$boundary_window) || merges > 0L) {
     # A merge already includes its residual block in the legacy column
     # total. Separate that block from solve work without adding it twice.
     attempts <- nrow(iter$restart$attempt_history)

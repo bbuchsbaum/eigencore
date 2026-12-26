@@ -274,9 +274,9 @@ test_that("the dense complement limit respects explicit memory controls", {
   expect_equal(ctl(600L, 6L, dense = TRUE)$exhaust_limit, 150L)
 })
 
-# Mix real rotation blocks by a sparse orthogonal similarity. The first
-# h pairs give exact eigenvectors, but the next pair outranks the last.
-sparse_omitted_pair <- function(seed, angles, radii, scale, condition = 1, h = 4L) {
+# Mix rotation blocks by a sparse similarity. Return the first h
+# conjugate pairs and the alternative that substitutes the next pair.
+sparse_rotation_pairs <- function(seed, angles, radii, scale, condition = 1, h = 4L) {
   blocks <- function(z) {
     j <- 2L * seq_along(z)
     Matrix::sparseMatrix(i = c(j - 1L, j, j - 1L, j), j = c(j - 1L, j - 1L, j, j),
@@ -299,8 +299,121 @@ sparse_omitted_pair <- function(seed, angles, radii, scale, condition = 1, h = 4
        wanted = pairs(c(seq_len(h - 1L), h + 1L)))
 }
 
+# Known top two pairs. A third pair sits just below the cutoff, and
+# the next two make a group of six extra real directions.
+window_pairs <- function(gap = 6e-5, outer = .986, scale = 1) {
+  sparse_rotation_pairs(
+    7238338L,
+    function() {
+      f <- runif(289L, .09, pi - .09)
+      f[3:8] <- c(1.05, 2.44, .53, 2.11, .65, 2.7)
+      f
+    },
+    function() c(1.04, 1, 1 - gap, .996, .992, outer, .978, .966,
+                 sort(runif(281L, .15, .91), decreasing = TRUE)),
+    scale, h = 2L)
+}
+
+probe_window <- function(a) {
+  eigencore:::nonsym_completeness_check(
+    a$op, a$values, a$X, largest_magnitude(), 1e-8,
+    certify_fn = function(...) stop("unexpected repair"),
+    screen_width = 36L, start_steps = 144L)
+}
+
+test_that("a sparse sub-resolution cutoff needs a separated and checked outer window", {
+  for (s in 2^c(-70, 0, 70)) {
+    a <- window_pairs(scale = s)
+    state <- .Random.seed
+    checked <- probe_window(a)
+    expect_identical(.Random.seed, state)
+    expect_identical(checked$status, "probed")
+    expect_identical(checked$values, a$values)
+    expect_identical(checked$vectors, a$X)
+    r <- checked$record
+    w <- r$boundary_window
+    expect_true(w$resolved && w$outside_checked && r$boundary_resolved)
+    expect_false(r$exhausted)
+    expect_identical(r$boundary_passes, 3L)
+    expect_identical(w$added, 6L)
+    expect_equal(w$inner_gap, 6e-5 / 1.04, tolerance = 1e-8)
+    expect_equal(w$outer_gap, .006 / 1.04, tolerance = 1e-8)
+    expect_lt(w$invariance_defect / s, 1e-7)
+    expect_lt(r$crowding_gap, 1e-4)
+    expect_lt(r$operator_block_calls, r$operator_columns)
+    expect_length(r$power_starts, 3L)
+  }
+  for (a in list(window_pairs(gap = 3e-8), window_pairs(outer = .992))) {
+    x <- probe_window(a)
+    expect_identical(x$status, "inconclusive")
+    expect_false(isTRUE(x$record$boundary_window$resolved))
+  }
+  old <- options(eigencore.nonsym_probe_resolution = 1e-4)
+  on.exit(options(old))
+  manual <- probe_window(window_pairs())
+  expect_identical(manual$status, "inconclusive")
+  expect_null(manual$record$boundary_window)
+  expect_null(manual$record$power_starts)
+})
+
+test_that("the enlarged complement must reproduce each outside root and charge every block", {
+  raw <- eigencore:::nonsym_deflated_probe
+  calls <- list()
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      p <- raw(op, Q, kind, tol, controls, stream)
+      calls[[length(calls) + 1L]] <<- list(width = ncol(Q), stream = stream,
+                                          products = p$matvecs, columns = ncol(p$basis))
+      # Same moduli, different arguments. Preserve conjugate partners.
+      if (ncol(Q) > 4L) p$theta[1:2] <- -p$theta[1:2]
+      p
+    }, .package = "eigencore")
+  x <- probe_window(window_pairs())
+  expect_identical(x$status, "inconclusive")
+  r <- x$record
+  expect_true(r$boundary_window$outside_checked)
+  expect_false(r$boundary_window$resolved)
+  expect_identical(vapply(calls, function(p) p$width, 1L), c(4L, 4L, 10L))
+  expect_length(unique(vapply(calls, function(p) p$stream, 1L)), 3L)
+  products <- sum(vapply(calls, function(p) p$products, 1L))
+  expect_equal(r$operator_columns, products + 4L + calls[[2L]]$columns + 10L)
+  expect_equal(r$operator_block_calls, products + 3L)
+})
+
+test_that("an enlarged block must rank the original set first and be well conditioned", {
+  # Isolate the direct ranking guard on an exact invariant block.
+  check <- function(preferred = 1, coupling = 0) {
+    top <- c(1.2, preferred)
+    extra <- c(-.99994, .99)
+    rest <- c(-.96, .94)
+    roots <- c(top, extra, rest)
+    A <- diag(roots)
+    A[2, 4] <- coupling
+    I <- diag(length(roots))
+    start <- list(used = TRUE, growth = .1, columns = 8L, steps = 8L)
+    pass <- list(probe = list(power_start = start, basis = I[, 3:6]),
+                 verdict = list(theta = roots[3:6], key = abs(roots[3:6]),
+                                res = numeric(4L), converged_values = rep(TRUE, 4L),
+                                margin = 1e-8))
+    eigencore:::nonsym_boundary_window(
+      I[, 1:2], top, pass, 2L, 1.2, 1e-4, 1e-8, function(X) A %*% X,
+      function(W, cutoff) list(converged = TRUE, power_start = start,
+                               theta = rest, residuals = numeric(2L)))
+  }
+  expect_true(check()$resolved)
+  # All four roots are still in the block but the second has slipped
+  # behind a neighbour. A match to the union would be insufficient.
+  swapped <- check(preferred = .999)
+  expect_false(swapped$resolved)
+  expect_false(swapped$outside_checked)
+  ill <- check(coupling = 1e3)
+  expect_gt(ill$condition, 1e4)
+  expect_false(ill$resolved)
+  expect_false(ill$outside_checked)
+})
+
 omitted_sector <- function() {
-  sparse_omitted_pair(
+  sparse_rotation_pairs(
     51432L, function() runif(404, .05, pi - .05),
     function() c(seq(1.005, 1.003, length.out = 4)[1:3], 1, 1.0003, .993,
                  sort(runif(398, .75, .9995), decreasing = TRUE)), 2^-70)
@@ -309,7 +422,7 @@ omitted_sector <- function() {
 test_that("late convergence after a long start cannot hide a larger sparse pair", {
   # The first six converged complement roots can miss the pair at
   # 1.0003 even though their moduli look comfortably separated from 1.
-  a <- sparse_omitted_pair(
+  a <- sparse_rotation_pairs(
     3567024L, function() runif(276L, .05, pi - .05),
     function() c(seq(1.005, 1.003, length.out = 5L)[1:4], 1, 1.0003, .993,
                  sort(runif(269L, .75, .9995), decreasing = TRUE)), 2^70, h = 5L)
@@ -523,7 +636,7 @@ test_that("a low-rank real-part retry leaves the first probe and explicit budget
 })
 
 test_that("a loose modulus estimate inside the margin does not prove a tie", {
-  a <- sparse_omitted_pair(
+  a <- sparse_rotation_pairs(
     61489L, function() runif(702, .05, pi - .05),
     function() c(seq(1.002, 1.001, length.out = 4)[1:3], 1, 1.0000001, .993,
                  seq(.99, .97, length.out = 7), sort(runif(689, .2, .84), decreasing = TRUE)),

@@ -21,8 +21,9 @@ sparse_arnoldi_filter <- function(problem, k, execution) {
   # transform determines multiplicity or ordering in the original spectrum.
   taylor <- kind != "largest_magnitude"
   # A power can place many arguments in the same angular sector.
-  # Leave more expansion columns for larger wanted windows.
-  width <- if (taylor) 32L else if (k >= 7L) 36L else 28L
+  # A quarter of the space can be retained as a guard band. Leave
+  # room to expand again at high rank, even after keeping that band.
+  width <- if (taylor) 32L else if (k >= 7L) max(36L, 4L * (k - 1L)) else 28L
   list(polynomial = if (taylor) "taylor" else "power",
        degree = if (taylor) 16L else 13L, width = width, cycles = 8L,
        scale = switch(kind, largest_real = 11, smallest_real = -11, 1) / rms)
