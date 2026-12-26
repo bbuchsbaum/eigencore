@@ -2,7 +2,6 @@
 #define EIGENCORE_LANCZOS_EDGE_H
 
 #include "lanczos_panels.h"
-#include "guarded_cholesky.h"
 #include "rounded_cholesky.h"
 
 // Included after the dense operator and the thick-restart result packer.
@@ -357,10 +356,10 @@ struct Search {
     double allowance = 0.;
     const auto* lib = rounded_cholesky::available(n, norm_a, tol);
     const int width = lib ? rounded_cholesky::choose_width(
-        n, scale, spread.norm, gap, allowance) : 0;
-    bool use_guard = width || guarded_cholesky::available(n, norm_a, tol);
+        *lib, n, scale, spread.norm, gap, allowance) : 0;
+    bool use_guard = width != 0;
     if (use_guard) {
-      const int count = (width ? rounded_cholesky::strip : guarded_cholesky::width) * ld;
+      const int count = lib->scratch_width() * ld;
       scratch.reset(new (std::nothrow) float[count]);
       if (scratch) {
         rows.resize(n);
@@ -374,12 +373,11 @@ struct Search {
     // across the two ends and across any retries.
     const size_t entries = static_cast<size_t>(ld) * n;
     auto factor = [&](double direction, bool deflate, bool guarded) {
-      const bool rounded = guarded && width;
-      if (rounded && !single) {
+      if (guarded && !single) {
         H.reset();
         single.reset(new (std::nothrow) float[entries]);
         if (!single) return false;
-      } else if (!rounded && !H) {
+      } else if (!guarded && !H) {
         single.reset();
         H.reset(new (std::nothrow) double[entries]);
         if (!H) return false;
@@ -389,7 +387,7 @@ struct Search {
       if (guarded) ++guarded_attempts;
       double guard = 0., out[3] = {};
       bool ok;
-      if (rounded) {
+      if (guarded) {
         rounded_width = width;
         guard = allowance;
         rounded_cholesky::form(n, op.dense.values, deflate ? x.data() : nullptr,
@@ -399,13 +397,6 @@ struct Search {
             rounded_cholesky::inspect(n, width, single.get(), ld, rows.data(), out[1], bound) &&
             bound <= guard;
         if (ok) rounded_bound = std::max(rounded_bound, bound);
-      } else if (guarded) {
-        deflated_cholesky::form(n, op.dense.values, deflate ? 1 : 0, x.data(),
-                                direction, shift, deflate ? bump : 0, H.get(), ld);
-        const int info = guarded_cholesky::factor(
-            n, H.get(), ld, scratch.get(), rows.data(), guard);
-        deflated_cholesky::inspect(n, H.get(), ld, info, out);
-        ok = out[0] == 0 && out[2] > 0;
       } else {
         deflated_cholesky::factor(n, op.dense.values, deflate ? 1 : 0, x.data(),
                                   direction, shift, deflate ? bump : 0, H.get(), ld, out);
@@ -422,7 +413,7 @@ struct Search {
     };
     // A nearby opposite Ritz value can rule out a useful single-precision
     // attempt. Always check that end, falling back to double independently.
-    const bool try_other = use_guard && (!width || std::abs(theta) - opposite >= allowance);
+    const bool try_other = use_guard && std::abs(theta) - opposite >= allowance;
     if (kind == 3 && !(try_other && factor(-sign, false, true)) &&
         !factor(-sign, false, false)) return false;
     auto solve = [&](double* y) {

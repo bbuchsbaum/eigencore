@@ -517,15 +517,12 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
     delta <- delta_for(a$shift, a$bump, a$factor_norm2, a$deflator_norm2)
     update_delta <- 0
     if (guarded > 0L) {
-      # A fully rounded triangle must cover the measured factor error
-      # with its initial diagonal subtraction. The mixed update instead
-      # subtracts a row allowance at every block. Both leave only double
-      # errors to charge. Allow two double subtractions per update and
-      # bound the sum of panel product norms by twice ||L||_F^2.
-      if (!isTRUE(is.finite(a$diagonal_guard) && a$diagonal_guard > 0) ||
-          !isTRUE(is.finite(a$update_width) && a$update_width > 0)) return(NULL)
+      # Each rounded triangle must cover its measured factor error.
+      # Retain the extra allowance for double arithmetic in the bound.
       bound <- a$rounded_factor_bound
-      if (!is.null(bound) &&
+      if (!isTRUE(is.finite(a$diagonal_guard) && a$diagonal_guard > 0) ||
+          !isTRUE(a$update_width %in% c(32L, 96L, 128L)) ||
+          !is.numeric(bound) || length(bound) != 1L ||
           !isTRUE(is.finite(bound) && bound > 0 && bound <= a$diagonal_guard)) return(NULL)
       terms <- sqrt(n) * (ctx$normA + abs(a$shift) + a$diagonal_guard) +
         a$bump * a$deflator_norm2 + 2 * a$factor_norm2

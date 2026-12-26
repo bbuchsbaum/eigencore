@@ -1,0 +1,114 @@
+// Standalone check of the production kernel, independent of BLAS selection.
+// c++ -std=c++17 -O2 -I"$(R RHOME)/include" benchmarks/check-packed-cholesky.cpp -o check-packed
+#include <algorithm>
+#include <cfenv>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <random>
+#include <stdexcept>
+#include <vector>
+
+static void eigencore_check_interrupt() {}
+#include "../src/rounded_cholesky.h"
+
+namespace {
+void require(bool ok, const char* why) {
+  if (!ok) throw std::runtime_error(why);
+}
+
+double check(int n, int ld, int kind) {
+  constexpr int w = guarded_cholesky::width;
+  std::mt19937 rng(39713 + n * 5 + kind);
+  std::uniform_real_distribution<double> draw(-1., 1.);
+  std::vector<double> A(n * n), scale(n), x(n), rows(n), error(n);
+  for (int j = 0; j < n; ++j) {
+    // Exercise early, central and final columns within each panel.
+    const int t = j % w;
+    scale[j] = kind == 1 ? std::ldexp(1., (j * 19) % 49 - 36) : 1.;
+    x[j] = (t == 0 || t == 16 || t == 31) ? draw(rng) : 0.;
+  }
+  // Before diagonal scaling the perturbation has norm below 1/4.
+  // Adding a positive rank-one term leaves the input positive definite.
+  for (int j = 0; j < n; ++j) {
+    for (int i = j; i < n; ++i) {
+      const double v = (i == j ? 1. : 0.) + draw(rng) / (4 * n) + .2 * x[i] * x[j];
+      A[j * n + i] = scale[i] * scale[j] * v;
+    }
+  }
+  if (kind == 2) {
+    // Products and solve right-hand sides at and below the normal range.
+    for (int j = 0; j < n - 1; ++j) A[j * n + n - 1] = std::ldexp(draw(rng), -122 - j % 26);
+    A[n * n - 1] = 1e-22;
+  }
+  const float poison = std::numeric_limits<float>::quiet_NaN();
+  std::vector<float> L(ld * n, poison), work(ld * w, poison);
+  rounded_cholesky::form(n, A.data(), nullptr, 1., 0., 0., 0., L.data(), ld);
+  require(guarded_cholesky::factor(n, L.data(), ld, work.data()), "positive factor failed");
+  double norm2 = 0., bound = 0.;
+  require(rounded_cholesky::inspect(n, w, L.data(), ld, rows.data(), norm2, bound),
+          "valid factor failed inspection");
+  require(std::isfinite(bound) && bound > 0., "invalid bound");
+
+  // Each product of two stored floats is exact in double. Reconstruct
+  // the lower triangle with compensated summation, including the cast error.
+  for (int j = 0; j < n; ++j) {
+    for (int i = 0; i < ld; ++i) {
+      if (i < j || i >= n) {
+        require(std::isnan(L[j * ld + i]), "upper triangle or padding modified");
+        continue;
+      }
+      double sum = -A[j * n + i], low = 0.;
+      for (int k = 0; k <= j; ++k) {
+        const double product = static_cast<double>(L[k * ld + i]) * L[k * ld + j];
+        const double next = sum + product;
+        low += std::abs(sum) >= std::abs(product) ? (sum - next) + product
+                                                : (product - next) + sum;
+        sum = next;
+      }
+      const double e = std::abs(sum + low);
+      require(std::isfinite(e), "nonfinite reconstruction");
+      error[i] += e;
+      if (i != j) error[j] += e;
+    }
+  }
+  double ratio = *std::max_element(error.begin(), error.end()) / bound;
+  require(ratio <= 1., "observed error exceeds bound");
+  for (float bad : {0.f, -1.f, 1e-14f, 1e9f, poison}) {
+    L[(ld + 1) * (n - 1)] = bad;
+    require(!rounded_cholesky::inspect(n, w, L.data(), ld, rows.data(), norm2, bound),
+            "accepted invalid pivot");
+  }
+  A[n * n - 1] = -1.;
+  rounded_cholesky::form(n, A.data(), nullptr, 1., 0., 0., 0., L.data(), ld);
+  require(!guarded_cholesky::factor(n, L.data(), ld, work.data()), "accepted negative last pivot");
+  return ratio;
+}
+
+void sweep(const char* label) {
+  double worst = 0.;
+  int count = 0;
+  for (int n = 63; n <= 130; ++n) {
+    for (int k = 0; k < 3; ++k) {
+      for (int ld : {n, n + 11}) {
+        worst = std::max(worst, check(n, ld, k));
+        ++count;
+      }
+    }
+  }
+  for (int n : {768, 769, 799, 800, 801}) {
+    worst = std::max(worst, check(n, n, n % 3));
+    ++count;
+  }
+  std::printf("%s: %d reconstructions, maximum error / bound %.9g\n", label, count, worst);
+}
+}  // namespace
+
+int main() {
+  require(std::fesetenv(FE_DFL_ENV) == 0, "cannot set the default FP environment");
+  sweep("default");
+#ifdef FE_DFL_DISABLE_DENORMS_ENV
+  require(std::fesetenv(FE_DFL_DISABLE_DENORMS_ENV) == 0, "cannot enable subnormal flushing");
+  sweep("flush to zero");
+#endif
+}

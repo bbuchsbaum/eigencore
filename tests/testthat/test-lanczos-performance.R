@@ -75,19 +75,18 @@ test_that("dense scalar panels handle a short last panel on a known spectrum", {
     expect_lt(sqrt(sum((A %*% fit$vectors - top * fit$vectors)^2)) / top, 3e-8)
     expect_lte(fit$operator_bytes_allocated, 24 * 2^20)
     edge <- fit$restart$edge_trial
-    if (!is.null(edge$rounded_factor_bound)) {
-      # The triangle has a padded leading dimension of 1,424.
-      # A separate 128-column product and row allowances guard the factor.
-      search <- if (edge$single_steps > 0L) 4 * floor(n * (n + 192) / 2) else 0
+    if (isTRUE(edge$guarded_attempts > 0L)) {
+      # The packed factor uses a single 32-column buffer and the
+      # vendor products a 128-column buffer. Both have stride 1,424.
+      expect_true(edge$update_width %in% c(32L, 96L, 128L))
+      expect_false(is.null(edge$rounded_factor_bound))
+      packed <- edge$update_width == 32L
+      columns <- if (packed) 32L else 128L
+      search <- if (edge$single_steps == 0L) 0 else if (packed) {
+        4 * 4^2 * sum(1:353)
+      } else 4 * floor(n * (n + 192) / 2)
       expect_equal(fit$operator_allocations, 2 + (search > 0))
-      expect_equal(fit$operator_bytes_allocated, search + 4 * 1424 * 128 + 8 * n)
-    } else if (isTRUE(edge$guarded_attempts > 0L)) {
-      # At n = 1411, the single-precision search packs 353 groups of
-      # four rows. The two extra buffers hold a 1424 by 96 single
-      # panel and the double row allowances. No product buffer is needed.
-      search <- if (edge$single_steps > 0L) 4 * 4^2 * sum(1:353) else 0
-      expect_equal(fit$operator_allocations, 2 + (search > 0))
-      expect_equal(fit$operator_bytes_allocated, search + 4 * 1424 * 96 + 8 * n)
+      expect_equal(fit$operator_bytes_allocated, search + 4 * 1424 * columns + 8 * n)
     } else {
       expect_equal(fit$operator_allocations, as.numeric(fit$operator_bytes_allocated > 0))
     }

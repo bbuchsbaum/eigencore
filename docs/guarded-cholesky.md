@@ -83,44 +83,67 @@ those double errors. The R check also requires the recorded bound to fit
 the allowance. Failure at any stage retries that end from the original
 matrix in double.
 
-### Mixed panel updates on OpenBLAS
+### Packed factor on OpenBLAS
 
-[The block update](../src/guarded_cholesky.h) factors each diagonal
-block and solves for its rectangular panel $B$ in double precision. It
-rounds $B$ to single precision and computes 12 rows by 6 columns of
-$BB^T$ at a time. Each dot product starts at zero. The routine subtracts
-the resulting entries directly from the lower triangle in double
-precision. This requires one 96-column float buffer for the panel.
-The last tile reads zero padding and writes only existing entries on
-or below the diagonal.
-For the lower triangle reflected symmetrically, write the result as
-$BB^T+E$. With $w\le96$ panel columns, $u=2^{-24}$ and
-$\gamma_j=ju/(1-ju)$, the [standard dot product bound](https://eprints.maths.manchester.ac.uk/2849/1/paper_eprint.pdf#page=16)
-gives $|E|\le\gamma_{w+2}|B||B|^T$ apart from underflow. Two of the
-roundings cover conversion of the operands.
+On Apple silicon with OpenBLAS the [local kernel](../src/guarded_cholesky.h)
+keeps the same single-precision triangle and uses blocks of $w=32$.
+It needs the single matrix-vector product from the same BLAS library
+for inverse iteration. It does its own factorization and triangular
+solves. The solve packs eight rows together so that one buffer supplies
+both sides of each eight by eight product. A short group gets private
+zero padding. Only the lower triangle is read or modified.
 
-For each row the implementation subtracts an additional diagonal amount
+The order of the packed arithmetic lets us count the roundings more
+closely. Number the columns of $L$ from zero. For column $j$, write
+$b_j=\lfloor j/w\rfloor$, $t=j\bmod w$, and use
 
 $$
-D_{ii}=1.01(w+2)u\sum_k |B_{ik}|\sum_j |B_{jk}|+10^{-21}.
+m_j=b_j+\max(t,w-t)+4.
 $$
 
-The factor 1.01 covers the denominator and double summations. The panel
-column sums must be below $10^8$. Even if single-precision subnormals
-flush to zero, at most $3072\cdot96$ products per row can each lose two
-input terms of size at most $10^8\cdot2^{-126}$ and subnormal intermediate
-results. The additive allowance covers their sum. Thus $D+E$ is
-symmetric diagonally dominant with nonnegative diagonal. It is positive
-semidefinite, so the updated trailing matrix is smaller in the
-positive semidefinite order. Every local allowance embeds in the original
-matrix on its trailing indices. Their sum preserves the same inequality.
+Consider any contribution $L_{ij} L_{kj}$ to the reconstructed matrix.
+
+* If both rows are in later blocks, this product entered a sum initialized
+  at zero. There are at most $w-t$ rounded additions from its inclusion
+  to the end of the sum, plus one rounding of the multiplication.
+* If one row is in the block of column $j$, reconstruct the diagonal
+  factorization or triangular equation backwards. For an earlier product
+  subtracted from a running residual, undo the preceding $t$ subtractions
+  and allow one rounding of that product. For the final product,
+  undo $t$ subtractions and two roundings. These are the reciprocal and
+  multiplication for a solve. For a diagonal entry the rounded square
+  root occurs twice in the squared pivot.
+
+In either case, expansion back to the double input crosses $b_j$
+earlier panel updates and one cast. A fused multiply-add uses no more
+roundings. The coefficient $\gamma_{m_j}$ thus bounds the relative
+error on this contribution, apart from underflow. This argument
+requires the specified order within each sum. The kernel is disabled
+under fast math. A residual flushed before scaling by a reciprocal
+contributes its unscaled error when the triangular equation is
+reconstructed by multiplying by the pivot. If the result is flushed
+after scaling, its error is charged after multiplication by the pivot,
+as in the earlier underflow allowance.
+
+The [factor inspection](../src/rounded_cholesky.h) uses the same pivot,
+column-sum and underflow checks as above. In double precision it computes
+
+$$
+  \mathtt{rounded\_factor\_bound} =
+    1.02 u \max_i \sum_j m_j |L_{ij}| \sum_k |L_{kj}| + 10^{-20}.
+$$
+
+Again this upper bound on the error must be at most $g$. The preliminary
+choice of $g$ uses a typical column position to predict cost. If the
+projected gap looks too small for the allowance, the solver can go
+straight to double precision. Each tail has to pass its own test.
 
 ### Remaining double errors
 
 [The inertia check](../R/completeness_inertia.R) retains the double
 formation and triangular factor bounds. It adds an allowance for rounding
 up to two double subtractions per update. For $p=\lceil n/w\rceil$
-with $w=96$ on OpenBLAS, the additional bound is
+with $w=32$ on OpenBLAS, the additional bound is
 
 $$
 2\gamma^{(64)}_{2p}\big[
@@ -128,9 +151,8 @@ $$
 \big],
 $$
 
-where the double bound uses R's machine epsilon, $d$ is the sum of the
-largest diagonal allowances across panels or the initial allowance $g$,
-and $L$ is the computed factor.
+where the double bound uses R's machine epsilon, $d$ is the initial
+allowance $g$, and $L$ is the computed factor.
 The first two terms cover the input and allowances. The panel products
 are bounded in sum by twice the squared Frobenius norm of the factor
 because the panels occupy disjoint parts of $L$. For two tails the check
@@ -156,4 +178,17 @@ the leading eigenvector on the last coordinate for each possible short
 tile. [Additional checks](../benchmarks/check-rounded-cholesky.R)
 construct known spectra at the panel boundaries and compare the returned
 vectors with the assigned eigenvectors. The [storage check](../tests/testthat/test-lanczos-performance.R)
-counts the panel, row allowances and search workspace separately.
+counts the panel, row sums and search workspace separately.
+
+The [standalone reconstruction check](../benchmarks/check-packed-cholesky.cpp)
+builds the local kernel even on machines where the solver would use
+another route. It reconstructs the error by compensated
+summation in double precision and compares the maximum absolute row
+sum against the bound. It also checks untouched storage, unusable factors and,
+where supported, arithmetic with subnormals flushed to zero. From the
+repository root, run
+
+```sh
+c++ -std=c++17 -O2 -I"$(R RHOME)/include" benchmarks/check-packed-cholesky.cpp -o /tmp/check-packed
+/tmp/check-packed
+```

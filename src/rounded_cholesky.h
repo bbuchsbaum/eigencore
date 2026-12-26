@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cfloat>
 #include "krylov_products.h"
+#include "guarded_cholesky.h"
 
 // Test a slightly smaller triangle in single precision. Accept its factor
 // only if the measured backward error fits inside the diagonal subtraction.
@@ -25,18 +26,30 @@ struct Kernels {
   Potrf potrf;
   Trsm trsm;
   Gemm gemm;
+  bool packed = false;
+
+  int scratch_width() const { return packed ? guarded_cholesky::width : strip; }
 };
 
 // R does not guarantee single-precision BLAS/LAPACK. Require the same
-// loaded BLAS for every product and Apple's LP64 C ABI for the small
-// diagonal blocks. Never load a library or modify its thread settings.
+// loaded BLAS for every BLAS product. On OpenBLAS the package itself
+// factors the rounded matrix. On Accelerate use Apple's LP64 LAPACK
+// interface. Never load a library or modify its thread settings.
 inline const Kernels* available(int n, double norm, double tol) {
 #if defined(__APPLE__) && defined(__aarch64__) && !defined(__FAST_MATH__) && \
     !defined(EIGENCORE_REFERENCE_BLAS)
   if (n < 768 || n > 3072 || !(norm >= 1e-6 && norm <= 1e6) ||
       !(tol >= 1e-10 && tol <= 1e-6) || std::fegetround() != FE_TONEAREST ||
-      !krylov::arm_accelerate() || !krylov::single_product()) return nullptr;
+      !krylov::single_product()) return nullptr;
   static const Kernels kernels = []() -> Kernels {
+    if (krylov::products() == krylov::Products::arm_openblas) {
+      Dl_info mv{}, mm{};
+      if (dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) &&
+          dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) &&
+          mv.dli_fbase == mm.dli_fbase) return {nullptr, nullptr, nullptr, true};
+      return {};
+    }
+    if (!krylov::arm_accelerate()) return {};
     void* diag = dlsym(RTLD_DEFAULT, "spotrf$NEWLAPACK");
     void* solve = dlsym(RTLD_DEFAULT, "strsm_");
     void* product = dlsym(RTLD_DEFAULT, "sgemm_");
@@ -50,7 +63,7 @@ inline const Kernels* available(int n, double norm, double tol) {
     return {reinterpret_cast<Kernels::Potrf>(diag), reinterpret_cast<Kernels::Trsm>(solve),
             reinterpret_cast<Kernels::Gemm>(product)};
   }();
-  return kernels.potrf ? &kernels : nullptr;
+  return kernels.packed || kernels.potrf ? &kernels : nullptr;
 #else
   return nullptr;
 #endif
@@ -66,8 +79,18 @@ inline double coefficient(int n, int w) {
 // This is a cost decision only. Use the spread to predict how much
 // rounding the off-diagonal entries may contribute. A smaller block
 // usually admits a smaller allowance at the cost of more updates.
-inline int choose_width(int n, double scale, double spread, double gap, double& guard) {
+inline int choose_width(const Kernels& lib, int n, double scale, double spread,
+                        double gap, double& guard) {
   const double ratio = spread / scale;
+  if (lib.packed) {
+    constexpr int w = guarded_cholesky::width;
+    // The packed update has column-specific error weights. Predict a
+    // typical column in an early panel, where a column has more entries.
+    const double steps = .75 * w + .375 * ((n + w - 1) / w) + 4;
+    const double estimate = scale * (n / 24. + .5 * ratio * ratio);
+    guard = 1.02 * steps * (.5 * FLT_EPSILON) * estimate;
+    return guard > 0 && guard < .08 * scale && 1.5 * guard <= gap ? w : 0;
+  }
   const double estimate = scale * (.025 * n + .75 * ratio * ratio);
   for (int w : {128, 96}) {
     const double amount = coefficient(n, w) * estimate;
@@ -100,6 +123,8 @@ inline void form(int n, const double* A, const double* x, double sign, double sh
 // Keep each panel product separate from the running triangle. A GEMM
 // with beta = 1 could round an earlier contribution once per inner step.
 inline bool factor(const Kernels& lib, int n, int width, float* H, int ld, float* work) {
+  if (lib.packed)
+    return width == guarded_cholesky::width && guarded_cholesky::factor(n, H, ld, work);
   const char lower = 'L', right = 'R', trans = 'T', normal = 'N';
   const float one = 1.f, zero = 0.f;
   for (int j = 0; j < n; j += width) {
@@ -125,11 +150,12 @@ inline bool factor(const Kernels& lib, int n, int width, float* H, int ld, float
   return true;
 }
 
-// For the computed L, bound || |L||L|' ||_infinity by multiplying the
-// absolute column sums back into the rows. Keep the norm and all sums in
+// Bound each absolute error row by multiplying weighted absolute column
+// sums back into the rows. Keep the factor norm and all sums in
 // double. Reject nonfinite factors, very small pivots and extreme scales.
 inline bool inspect(int n, int width, const float* H, int ld, double* sums,
                     double& norm2, double& bound) {
+  const bool packed = width == guarded_cholesky::width;
   norm2 = 0.;
   std::fill_n(sums, n, 0.);
   for (int j = 0; j < n; ++j) {
@@ -152,10 +178,18 @@ inline bool inspect(int n, int width, const float* H, int ld, double* sums,
     double weight = 0.;
     for (double x : parts) weight += x;
     if (!(weight < 1e8)) return false;
+    if (packed) {
+      // An earlier dot uses the suffix of the panel. A diagonal
+      // equation or triangular solve uses the prefix. Expansion back
+      // to the input also crosses j / width block subtractions.
+      const int t = j % width;
+      weight *= j / width + std::max(t, width - t) + 4;
+    }
     for (double x : squares) norm2 += x;
     for (int r = j; r < n; ++r) sums[r] += weight * std::abs(col[r]);
   }
-  bound = coefficient(n, width) * *std::max_element(sums, sums + n) + 1e-20;
+  const double coeff = packed ? 1.02 * (.5 * FLT_EPSILON) : coefficient(n, width);
+  bound = coeff * *std::max_element(sums, sums + n) + 1e-20;
   return true;
 }
 

@@ -16,6 +16,9 @@ test_that("a rounded factor must fit its recorded diagonal allowance", {
     eigencore:::inertia_deflated_cholesky_check(
       ctx, "largest", 1, x, -1, 1e-12, 1e-10, -1, trial)
   }
+  expect_null(verify(NULL))
+  expect_null(verify(c(1e-4, 2e-4)))
+  expect_null(verify("1e-4"))
   expect_true(verify(1e-4)$verified)
   expect_true(verify(2e-4)$reused)
   for (bad in c(-1e-4, 0, 2.001e-4, Inf, NA_real_, NaN)) {

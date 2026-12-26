@@ -444,7 +444,7 @@ test_that("the dense two-column probe matches an independent operator including 
 test_that("the last coordinate survives every partial Cholesky tile", {
   skip_on_cran()
   set.seed(9166L)
-  for (n in 768:779) {
+  for (n in c(768:779, 798:801, 831:833)) {
     f <- edge_fixture(c(1, .978, runif(n - 2L, -.92, .92)))
     # Put most of the leading vector's mass on the final diagonal entry.
     perm <- c(2:n, 1L)
@@ -458,6 +458,8 @@ test_that("the last coordinate survives every partial Cholesky tile", {
     a <- fit$restart$edge_trial
     if (a$guarded_attempts > 0L) {
       expect_equal(a$guarded_factors, 1L)
+      expect_gt(a$rounded_factor_bound, 0)
+      expect_lte(a$rounded_factor_bound, a$diagonal_guard)
       expect_true(fit$certificate$completeness$reused_cholesky)
     }
   }
@@ -494,18 +496,14 @@ test_that("a guarded update counts both tails and includes any double retry", {
     expect_equal(a$factorizations, 2L + a$guarded_attempts - a$guarded_factors)
     expect_equal(fit$operator_columns, a$steps + a$residual_checks + a$probe_columns)
     if (a$guarded_attempts > 0L) {
-      # The whole-factor guard goes straight to double on a close
-      # opposite end. The panel guard attempts both and retries one.
-      rounded <- !is.null(a$rounded_factor_bound)
-      expect_equal(a$guarded_attempts, if (rounded && gap < .01) 1L else 2L)
+      # A very close opposite end goes straight to double.
+      expect_equal(a$guarded_attempts, if (gap < .01) 1L else 2L)
       expect_equal(a$guarded_factors, if (gap > .01) 2L else 1L)
       expect_equal(proof$guarded_factors, a$guarded_factors)
       expect_gt(proof$diagonal_guard, 0)
-      if (rounded) {
-        expect_equal(proof$rounded_factor_bound, a$rounded_factor_bound)
-        expect_gt(proof$rounded_factor_bound, 0)
-        expect_lte(proof$rounded_factor_bound, proof$diagonal_guard)
-      }
+      expect_equal(proof$rounded_factor_bound, a$rounded_factor_bound)
+      expect_gt(proof$rounded_factor_bound, 0)
+      expect_lte(proof$rounded_factor_bound, proof$diagonal_guard)
       expect_gt(proof$update_delta, 0)
       expect_gt(proof$cholesky_delta, proof$update_delta)
     }
@@ -518,26 +516,40 @@ test_that("a concentrated row can force a full-precision Cholesky retry", {
   d <- .03 * sin(seq_len(n))
   d[1:6] <- c(1, .94, .91, .89, .87, .85)
   d[n] <- 0
-  A <- diag(d)
   j <- 7:(n - 1L)
-  A[j, n] <- A[n, j] <- .955 / sqrt(length(j))
-  # The trailing arrow has norm at most .955 + .03. Its last row
-  # stresses the measured absolute error despite the small average spread.
-  fit <- eig_partial(A, 1L, largest(), seed = 554L, allow_dense_fallback = "never")
-  a <- fit$restart$edge_trial
-  proof <- fit$certificate$completeness
-  expect_true(fit$certificate$passed)
-  expect_identical(fit$certificate$target_completeness, "inertia_verified")
-  expect_true(proof$reused_cholesky)
-  expect_equal(fit$values, 1, tolerance = 1e-11)
-  expect_gt(abs(fit$vectors[1L, 1L]), 1 - 1e-9)
-  expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 2e-8)
-  expect_equal(proof$factorizations, a$factorizations)
-  expect_equal(a$factorizations, 1L + a$guarded_attempts - a$guarded_factors)
-  if (!is.null(a$rounded_factor_bound)) {
-    expect_equal(a$guarded_attempts, 1L)
-    expect_equal(a$guarded_factors, 0L)
-    expect_equal(a$factorizations, 2L)
-    expect_null(proof$rounded_factor_bound)
+  # The sine transform is orthogonal. Moving part of the arrow into
+  # this dense block keeps the trailing norm at most .955 + .03 but
+  # increases the absolute row error of the last coordinate.
+  k <- length(j)
+  grid <- seq_len(k)
+  S <- sqrt(2 / (k + 1)) * sin((pi / (k + 1)) * outer(grid, grid))
+  for (weight in c(0, .1)) {
+    A <- diag(d)
+    A[j, n] <- A[n, j] <- (.955 - weight) / sqrt(k)
+    A[j, j] <- A[j, j] + weight * S
+    fit <- eig_partial(A, 1L, largest(), seed = 554L, allow_dense_fallback = "never")
+    a <- fit$restart$edge_trial
+    proof <- fit$certificate$completeness
+    expect_true(fit$certificate$passed)
+    expect_identical(fit$certificate$target_completeness, "inertia_verified")
+    expect_true(proof$reused_cholesky)
+    expect_equal(fit$values, 1, tolerance = 1e-11)
+    expect_gt(abs(fit$vectors[1L, 1L]), 1 - 1e-9)
+    expect_lt(sqrt(sum((A %*% fit$vectors - fit$vectors)^2)), 2e-8)
+    expect_equal(proof$factorizations, a$factorizations)
+    expect_equal(a$factorizations, 1L + a$guarded_attempts - a$guarded_factors)
+    if (a$guarded_attempts > 0L) {
+      expect_equal(a$guarded_attempts, 1L)
+      if (weight == 0 && a$update_width == 32L) {
+        expect_equal(a$guarded_factors, 1L)
+        expect_equal(a$factorizations, 1L)
+        expect_gt(proof$rounded_factor_bound, 0)
+        expect_lte(proof$rounded_factor_bound, proof$diagonal_guard)
+      } else {
+        expect_equal(a$guarded_factors, 0L)
+        expect_equal(a$factorizations, 2L)
+        expect_null(proof$rounded_factor_bound)
+      }
+    }
   }
 })

@@ -3470,8 +3470,7 @@ extern "C" SEXP eigencore_lanczos_dense_edge(SEXP A_, SEXP start_, SEXP limit_,
   SET_VECTOR_ELT(detail, 16, ScalarInteger(trial.guarded_attempts));
   SET_VECTOR_ELT(detail, 17, ScalarInteger(trial.guarded_factors));
   SET_VECTOR_ELT(detail, 18, ScalarReal(trial.diagonal_guard));
-  SET_VECTOR_ELT(detail, 19, ScalarInteger(trial.rounded_width ? trial.rounded_width :
-                                          guarded_cholesky::width));
+  SET_VECTOR_ELT(detail, 19, ScalarInteger(trial.rounded_width));
   if (trial.rounded_width)
     SET_VECTOR_ELT(detail, 22, ScalarReal(trial.rounded_bound));
   SET_VECTOR_ELT(detail, 23, ScalarInteger(trial.pair_steps));
