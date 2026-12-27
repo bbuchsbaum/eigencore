@@ -76,6 +76,17 @@ polynomial trial. Restoring the caller's random state is part of the check.
 The certificate records the requested steps, charged columns, use of the
 start and measured growth under `completeness$power_starts`.
 
+### Computing the projections
+
+On Linux arm64, [Neon instructions](../src/arnoldi_projection.h) can
+compute eight basis coefficients together in the scalar Arnoldi loop.
+Each coefficient still adds even and odd entries separately. The
+four-column power trial uses twelve partial sums per dot product when
+projecting out $D$, combines them in order and adds any remaining
+terms. The [standalone check](../benchmarks/check-arnoldi-projection.cpp)
+compares both reductions with the original loops for every possible
+tail length, including inputs with widely different scales.
+
 ## When the result is uncertain
 
 On a crowded arc of the unit circle, the columns of a Krylov basis can

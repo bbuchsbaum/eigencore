@@ -18,6 +18,7 @@
 #include "krylov_sparse.h"
 #include "arnoldi_schur.h"
 #include "arnoldi_rows.h"
+#include "arnoldi_projection.h"
 
 static Rcomplex complex_conj(Rcomplex z) {
   Rcomplex out;
@@ -76,6 +77,11 @@ static void arnoldi_gemv_t(int n, int cols, const double* __restrict__ V,
                            const double* __restrict__ w, double* __restrict__ out) {
   if (arnoldi_shared_products(n)) return krylov::project(n, cols, V, w, out);
   int c = 0;
+#ifdef EIGENCORE_LINUX_NEON
+  for (; c <= cols - 8; c += 8) {
+    arnoldi_projection::eight(n, V + static_cast<int64_t>(c) * n, w, out + c);
+  }
+#endif
   for (; c + 4 <= cols; c += 4) {
     const double* __restrict__ v0 = V + static_cast<int64_t>(c) * n;
     const double* __restrict__ v1 = v0 + n;

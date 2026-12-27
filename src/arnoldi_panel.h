@@ -12,8 +12,13 @@ constexpr int width = 4;
 inline void project_out(int n, int d, const double* base, double* v) {
   double coeff[32];
   int k = 0;
+#ifdef EIGENCORE_LINUX_NEON
+  for (; k <= d - 4; k += 4) arnoldi_projection::panel<4>(n, base + k * n, v, coeff + k);
+  for (; k < d; ++k) arnoldi_projection::panel<1>(n, base + k * n, v, coeff + k);
+#else
   for (; k <= d - 4; k += 4) krylov::dots<4, 12>(n, base + k * n, v, coeff + k);
   for (; k < d; ++k) krylov::dots<1, 12>(n, base + k * n, v, coeff + k);
+#endif
   k = 0;
   for (; k <= d - 4; k += 4) {
     const double* a = base + k * n;
