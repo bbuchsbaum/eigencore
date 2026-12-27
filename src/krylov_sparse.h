@@ -5,6 +5,7 @@
 #include <cstdint>
 #include "eigencore_common.h"
 #include "native_operators.h"
+#include "krylov_products.h"
 
 namespace krylov {
 
@@ -13,6 +14,15 @@ namespace krylov {
 // by length once per solve, retaining the summation order within a row.
 template<int lanes, int tail, bool pad = false>
 struct PackedRows {
+  // Eligibility and accounting use the original row groups. On Linux
+  // arm64, subdivide a group for two independent pairs of gathers.
+#ifdef EIGENCORE_LINUX_NEON
+  static constexpr int width = 4;
+#else
+  static constexpr int width = lanes;
+#endif
+  static_assert(lanes % width == 0, "Incomplete row group");
+
   CSCOperator* matrix;
   bool transposed;
   int ends[tail + 1] = {};
@@ -66,9 +76,11 @@ struct PackedRows {
     workspace->bytes_allocated += static_cast<int64_t>(count) * (sizeof(double) + sizeof(int));
     int k = 0;
     for (int len = 1; len < tail; ++len) {
-      for (int i = ends[len - 1]; i <= ends[len] - lanes; i += lanes) {
+      const int start = ends[len - 1];
+      const int stop = ends[len] - (ends[len] - start) % lanes;
+      for (int i = start; i < stop; i += width) {
         for (int j = 0; j < len; ++j) {
-          for (int r = 0; r < lanes; ++r) {
+          for (int r = 0; r < width; ++r) {
             const int row = order[i + r], pos = p[row] + j;
             const bool filled = !pad || pos < p[row + 1];
             const int col = filled ? matrix->row_idx[pos] : 0;
@@ -89,14 +101,27 @@ struct PackedRows {
     for (int len = 0; len <= tail; ++len) {
       const int end = ends[len];
       if (len < tail) {
-        for (; i <= end - lanes; i += lanes) {
-          double sum[lanes] = {};
-          for (int j = 0; j < len; ++j, k += lanes) {
-            for (int r = 0; r < lanes; ++r) {
+        const int stop = end - (end - i) % lanes;
+        for (; i < stop; i += width) {
+#ifdef EIGENCORE_LINUX_NEON
+          float64x2_t sum[2] = {};
+          for (int j = 0; j < len; ++j, k += width) {
+            for (int r = 0; r < width; r += 2) {
+              const float64x2_t pair = {x[indices[k + r]], x[indices[k + r + 1]]};
+              sum[r / 2] += vld1q_f64(values + k + r) * pair;
+            }
+          }
+          for (int r = 0; r < width; ++r)
+            y[permuted ? i + r : order[i + r]] = sum[r / 2][r % 2];
+#else
+          double sum[width] = {};
+          for (int j = 0; j < len; ++j, k += width) {
+            for (int r = 0; r < width; ++r) {
               sum[r] += values[k + r] * x[indices[k + r]];
             }
           }
-          for (int r = 0; r < lanes; ++r) y[permuted ? i + r : order[i + r]] = sum[r];
+          for (int r = 0; r < width; ++r) y[permuted ? i + r : order[i + r]] = sum[r];
+#endif
         }
         if (pad) continue;
       }

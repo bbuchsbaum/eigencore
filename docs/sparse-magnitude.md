@@ -14,6 +14,14 @@ original entry count, the last group stays unpacked. Each length boundary
 can add at most seven terms, so one full group of the longest packed
 length always covers the excess.
 
+On Linux arm64 with NEON, the kernel splits each packed group into
+sets of four rows. It loads two pairs of vector entries per term and
+accumulates the four rows in parallel. Each row keeps its original
+summation order. Group boundaries, padding and storage limits stay
+the same. The [standalone check](../benchmarks/check-packed-rows.cpp)
+compares both Arnoldi row orders and the symmetric Lanczos layout with
+a scalar product on the original sparse columns.
+
 For a power or Taylor trial with 512–4,096 rows and at most twelve entries
 per row on average, the [polynomial loop](../src/arnoldi.cpp) applies
 the same permutation to both matrix axes and the input vector. The loop
