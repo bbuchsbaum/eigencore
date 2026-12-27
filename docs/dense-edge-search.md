@@ -36,6 +36,14 @@ early. Only a finite, exactly symmetric matrix keeps the proposed identity
 and column statistics. The digest has the same input order and attributes
 as the ordinary operator identity. There is no cache shared across inputs.
 
+For every eight rows the scan processes two rounds of four identity
+words in their original order. On Linux arm64 with Neon, the [transpose
+check](../src/dense_symmetry.h) compares two rows with eight columns
+at once. It subtracts each two-by-two square from the transpose of
+its partner. Both signs of zero compare equal. Two matching infinities
+produce a nonfinite difference and fail the check. The same check
+also protects the triangle selected by `eigs_sym()`.
+
 After a mismatch, the [relative test](../src/dense_symmetry.h) skips only
 columns already verified exactly. It still takes the largest absolute
 entry over the whole matrix. A matrix within the relative tolerance can

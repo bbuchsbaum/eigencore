@@ -229,3 +229,23 @@ test_that("an early asymmetric pair uses the same identity, norms and global sca
     A[2L, 1L] <- 0
   }
 })
+
+test_that("each transpose pair detects mismatches and matching infinities", {
+  triangle <- function(A, lower) .Call(eigencore:::eigencore_dense_from_triangle, A, lower)
+  scan <- function(A) .Call(eigencore:::eigencore_dense_exact_identity, list(A), A)
+  # The identity and triangle paths use 128 and 256 columns per panel.
+  # Place a single discrepancy in every lane of an off-diagonal block.
+  A <- diag(267L)
+  A[3L, 257L] <- -0
+  expect_true(is.list(scan(A)))
+  for (i in 5:6) for (j in 257:264) {
+    B <- A
+    B[i, j] <- 1
+    expect_identical(scan(B), c(TRUE, FALSE, FALSE))
+    expect_identical(triangle(B, TRUE), A)
+    B[j, i] <- 1
+    expect_true(is.list(scan(B)))
+    B[i, j] <- B[j, i] <- Inf
+    expect_error(triangle(B, FALSE), "NA, NaN, or Inf")
+  }
+})

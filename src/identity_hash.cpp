@@ -271,15 +271,19 @@ class StreamHash {
         // The last group may leave fewer than eight words to hash.
         // Those words go through word() below, starting at next.
         if (i > n - lead - 8) continue;
-        std::uint64_t words[8];
-        std::memcpy(words, col + i + lead, sizeof(words));
-        for (auto& w : words) w = (w << 1) == 0 ? 0 : w;
-        for (int k = 0; k < 8; k += 4) {
-          a = lane_round(a, words[k]);
-          b = lane_round(b, words[k + 1]);
-          c = lane_round(c, words[k + 2]);
-          d = lane_round(d, words[k + 3]);
-        }
+        // Keep the four words of each round in registers. A loop
+        // over two rounds can spill all eight words on arm64.
+        auto round = [&](const double* p) {
+          std::uint64_t words[4];
+          std::memcpy(words, p, sizeof(words));
+          for (auto& w : words) w = (w << 1) == 0 ? 0 : w;
+          a = lane_round(a, words[0]);
+          b = lane_round(b, words[1]);
+          c = lane_round(c, words[2]);
+          d = lane_round(d, words[3]);
+        };
+        round(col + i + lead);
+        round(col + i + lead + 4);
         next = i + 8 + lead;
       }
       for (int r = 0; i < end; ++i, ++r) {
