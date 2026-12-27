@@ -90,6 +90,11 @@ int main() {
     ++count;
   }
   // No matrix access or allocation for paths below the threshold or over budget.
+  static_assert(!lanczos_edge::Panels::needs_extension(3452) &&
+                lanczos_edge::Panels::needs_extension(3453),
+                "Unexpected 24 MiB boundary");
+  static_assert(lanczos_edge::Panels::capacity(4096) * sizeof(float) == 67 * 512 * 1024,
+                "Unexpected maximum padded triangle size");
   for (int n : {511, 1023, 3453, 3454, 4097}) {
     EigencoreWorkspace workspace{};
     lanczos_edge::Panels panels;

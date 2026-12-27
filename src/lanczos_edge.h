@@ -587,6 +587,11 @@ struct Search {
         norm_a * root_n > 2. * spread.norm && norm_a < .2 * spread.norm &&
         std::abs(spread.center) * root_n < .5 * spread.norm;
     const bool extended = !use_factor && n >= 2048 && n <= 4096 && limit >= 256;
+    // The short packed search normally stops at 24 MiB. On Linux
+    // with serial OpenBLAS, wait for three double products before
+    // deciding whether a concentrated spectrum warrants extra space.
+    const bool deferred = extended && concentrated && kind != 3 &&
+        op.use_symv && Panels::needs_extension(n);
     // For a diffuse magnitude problem the first packed correction may
     // discard the other end entirely. Screen both ends independently.
     screen = extended && kind == 3 && norm_a * root_n <= 2. * spread.norm &&
@@ -602,16 +607,23 @@ struct Search {
       const bool pack_now = unfactored_magnitude ?
           (steps == 3 && (screen || (concentrated &&
            std::hypot(d[1] - spread.center, e[1]) > .35 * spread.norm))) :
-          (concentrated ? steps == 1 : steps == 3);
-      if (can_pack && pack_now && (steps == 1 ||
+          (concentrated ? steps == (deferred ? 4 : 1) : steps == 3);
+      if (can_pack && pack_now && (steps != 3 ||
           !separated_dense_edge(spread, kind, d[1], e[1], v - n, n))) {
-        const auto pack = native_timer_now();
         // On smaller matrices packing only pays for longer searches.
-        // If the second product already captures much of the centered
-        // Frobenius norm, expect an isolated root and stay in double.
-        const bool long_search = steps == 3 &&
+        bool prefer_packed = steps == 3 &&
             std::abs(d[1] - spread.center) + e[1] < .15 * spread.norm;
-        if (panels.prepare(n, op.dense.values, norm_a, long_search, workspace, extended))
+        if (deferred) {
+          // Compare a Ritz value with the centered norm. This only
+          // predicts cost. Acceptance still needs a fresh residual on A.
+          const auto t = native_timer_now();
+          prefer_packed = m == 4 && proj.update(kind, 3, d.data(), e.data()) &&
+              separated_dense_edge(spread, kind, proj.theta, 0.);
+          stage.projected_eigensolve += native_timer_elapsed(t);
+          stage.projected_solve = stage.projected_eigensolve;
+        }
+        const auto pack = native_timer_now();
+        if (panels.prepare(n, op.dense.values, norm_a, prefer_packed, workspace, extended))
           op.calls_until_pack = 0;
         stage.apply += native_timer_elapsed(pack);
       }

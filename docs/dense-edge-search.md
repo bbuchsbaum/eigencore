@@ -21,10 +21,12 @@ Together, the initial search and these corrections can use 384 steps.
 The correction stores five work vectors and eight nearby directions.
 It does not append a basis vector at each step.
 
-The packed triangle normally costs at most 24 MiB. On this longer
-route a diffuse second product can justify packing through order
-4,096, up to 33.5 MiB with padding. If packing is unavailable the
-recurrence uses double products.
+The packed triangle normally costs at most 24 MiB. With no factorization
+and room for at least 256 steps, the trial can pack through order 4,096,
+up to 33.5 MiB with padding. Two cases can justify the extra space.
+A diffuse spectrum can require many products. On Linux arm64, a
+concentrated spectrum can also repay the copy even in a short search.
+If packing is unavailable the recurrence uses double products.
 
 ## Checking the input
 
@@ -93,10 +95,24 @@ edge, there are two reasons to pack.
   [check of both ends](#checking-both-ends-after-a-packed-correction)
   before accepting a pair on probe evidence.
 
-Packing above 24 MiB also requires $|d_2-c|+e_2 < 0.15 F$ after the
-first two products. All these choices are subject to the tolerance,
-target, BLAS and workspace checks. The Rayleigh quotient, residual
-and any auxiliary eigenvalue intervals use the original doubles.
+Above the usual 24 MiB limit, a diffuse search requires
+$|d_2-c|+e_2 < 0.15 F$ after the first two products. For a concentrated
+spectrum at orders 3,453 through 4,096, a largest or smallest algebraic
+request on single-threaded Linux arm64 OpenBLAS can take a different
+route. It makes three double products, then finds the requested extreme
+Ritz value $t$ of the three-by-three tridiagonal. Let $s=1$ for the
+largest and $s=-1$ for the smallest. The trial packs from product four
+only if that projection succeeds and
+
+$$
+\sqrt{2}\,s(t-c) > 1.01 F.
+$$
+
+This predicts the cost of the remaining iterations. It cannot certify
+the result. A close pair can give the first projection little evidence
+of a dominant direction, in which case the same recurrence continues in
+double precision. The Rayleigh quotient, residual and any auxiliary
+eigenvalue intervals use the original doubles.
 
 On Apple silicon the packed search normally starts at 1,024 rows.
 Accelerate, OpenBLAS and R's reference BLAS can pack from 768 rows
@@ -265,6 +281,14 @@ included in `steps` and shares its limit. The two final checks contribute
 to `residual_checks`. Rejected work is included in the solve totals.
 
 ## Checks
+
+[check-concentrated-edge.R](../benchmarks/check-concentrated-edge.R)
+compares both ends against known eigenspaces just inside and outside the
+two storage limits. It includes a tie, a narrow gap and a larger root
+at the wrong end. The controlled starts check the first packed product.
+A separate public call uses its own random start. Use a new output file
+and the installed package. Add `--extended` only for the single-threaded
+Linux arm64 OpenBLAS configuration.
 
 On Linux arm64 with OpenBLAS, [check-lanczos-panels.cpp](../benchmarks/check-lanczos-panels.cpp)
 compares every row against scalar products on the original matrix.

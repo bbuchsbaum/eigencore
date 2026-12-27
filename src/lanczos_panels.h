@@ -28,7 +28,16 @@ struct Panels {
   double scale = 1;
   krylov::Sgemv gemv = nullptr;
 
-  bool prepare(int n, const double* A, double norm, bool long_search,
+  static constexpr int64_t capacity(int n) {
+    // Allow 32 extra rows per column for padding and alignment.
+    return static_cast<int64_t>(n) * (n + width + 64) / 2;
+  }
+
+  static constexpr bool needs_extension(int n) {
+    return capacity(n) > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float));
+  }
+
+  bool prepare(int n, const double* A, double norm, bool prefer_packed,
                EigencoreWorkspace& workspace, bool extended = false) {
     // The space for 32 extra rows per column covers either the ordinary
     // stride (at most 31), or up to 63 floats of initial alignment and
@@ -37,20 +46,17 @@ struct Panels {
     const bool linux_serial = krylov::linux_arm_serial();
     fused = linux_serial || krylov::products() == krylov::Products::arm_openblas ||
             krylov::arm_reference();
-    const int minimum = long_search && linux_serial ? 512 :
-                        long_search && (aligned || fused) ? 768 : 1024;
-    const int64_t count = static_cast<int64_t>(n) * (n + width + 64) / 2;
-    // Only a long unfactored search can justify the extra storage.
+    const int minimum = prefer_packed && linux_serial ? 512 :
+                        prefer_packed && (aligned || fused) ? 768 : 1024;
     // At 4096 rows the padded triangle occupies at most 33.5 MiB.
     if (n < minimum || n > 4096 ||
-        (count > 24 * 1024 * 1024 / static_cast<int64_t>(sizeof(float)) &&
-         !(long_search && extended))) return false;
+        (needs_extension(n) && !(prefer_packed && extended))) return false;
     gemv = krylov::single_product();
     if (!gemv && !krylov::arm_reference()) return false;
     const int m = fused ? (n + group - 1) / group * group : n;
     // With full diagonal squares the fused layout holds m/group groups
-    // of heights group, 2*group, ..., m. Its size never exceeds count.
-    const int64_t size = fused ? static_cast<int64_t>(m) * (m + group) / 2 : count;
+    // of heights group, 2*group, ..., m. Its size never exceeds capacity(n).
+    const int64_t size = fused ? static_cast<int64_t>(m) * (m + group) / 2 : capacity(n);
     data.reset(new (std::nothrow) float[static_cast<size_t>(size)]);
     if (!data) return false;
     if (aligned) {
