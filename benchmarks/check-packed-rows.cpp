@@ -85,7 +85,8 @@ void run(int n, int pattern, std::mt19937_64& gen) {
   for (int j = 0; j < n; ++j) {
     input[j] = exact ? static_cast<int>(gen() % 129) - 64 : draw(gen);
     const int len = std::min(n, pattern == 0 ? 0 : pattern == 1 ? j % 24 :
-      pattern == 2 ? (j % 7 ? 1 : 0) : pattern == 3 ? 7 : static_cast<int>(gen() % 23));
+      pattern == 2 ? (j % 7 ? 1 : 0) : pattern == 3 ? 7 :
+      pattern == 6 ? 24 + (j % 2) : static_cast<int>(gen() % 23));
     const int first = static_cast<int>(gen() % (n - len + 1));
     for (int k = 0; k < len; ++k) {
       idx.push_back(first + k);
@@ -103,6 +104,6 @@ void run(int n, int pattern, std::mt19937_64& gen) {
 int main() {
   std::mt19937_64 gen(673911);
   for (int n : {1, 3, 4, 7, 8, 15, 16, 17, 31, 47, 255, 512, 513, 547, 1025, 2047, 4099})
-    for (int pattern = 0; pattern < 6; ++pattern) run(n, pattern, gen);
+    for (int pattern = 0; pattern < 7; ++pattern) run(n, pattern, gen);
   std::printf("Checked %d packed products including empty rows and unpadded tails\n", products);
 }

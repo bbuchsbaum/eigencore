@@ -21,6 +21,7 @@ struct PackedRows {
 #else
   static constexpr int width = lanes;
 #endif
+  static constexpr int max_entries = pad ? 12 : 16;
   static_assert(lanes % width == 0, "Incomplete row group");
 
   CSCOperator* matrix;
@@ -156,7 +157,7 @@ inline int apply_rows(void* impl, EigencoreTranspose op,
   if (op == EIGENCORE_TRANSPOSE_ADJOINT && block_cols == 1 &&
       workspace && ldx >= n && ldy >= n &&
       alpha == 1.0 && beta == 0.0 && n >= 512 && bytes <= (16 << 20) &&
-      nnz <= 12LL * n && eigencore_thread_count() == 1) {
+      nnz <= static_cast<int64_t>(Rows::max_entries) * n && eigencore_thread_count() == 1) {
     if (!rows->order && ++rows->calls == 16) {
       // Allocate once on R's transient stack. Unwind the solver's C++
       // buffers if any of the three R allocations fails.
@@ -175,7 +176,7 @@ inline int apply_rows(void* impl, EigencoreTranspose op,
 
 // Small irregular Arnoldi matrices benefit from shorter, padded packets.
 // The two layouts have the same memory cap.
-using ShortRows = PackedRows<16, 17>;
+using ShortRows = PackedRows<16, 25>;
 using ArnoldiRows = PackedRows<8, 21, true>;
 constexpr auto apply_csc = apply_rows<ShortRows>;
 constexpr auto apply_arnoldi_csc = apply_rows<ArnoldiRows>;

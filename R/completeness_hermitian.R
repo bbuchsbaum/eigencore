@@ -768,7 +768,8 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
                                                force_part = NA_integer_,
                                                controls = hermitian_completeness_controls(),
                                                initial_residuals = NULL,
-                                               repeated = FALSE) {
+                                               repeated = FALSE,
+                                               initial_loss = NULL) {
   Y <- std$Y
   k <- length(values)
   record <- list(
@@ -790,24 +791,35 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
   repaired <- FALSE
   round <- 0L
   status <- "probed"
+  certified <- identical(std$space, "standard") && ncol(Y) == k &&
+    length(initial_residuals) == k && all(is.finite(initial_residuals))
+  # In the original coordinates the residual certificate also measures
+  # max|Y'Y - I|. Multiplying by k bounds the spectral norm of that error.
+  # The probe still projects twice at the start and checks the norm loss
+  # after each later projection. Repaired sets always take a fresh QR.
+  reuse <- certified && !repeated && is.null(std$fixed) &&
+    length(initial_loss) == 1L && is.finite(initial_loss) && initial_loss >= 0 &&
+    k * initial_loss <= min(1e-10, tol / 100)
   repeat {
     parts <- hermitian_completeness_parts(target, values)
-    basis <- cbind(std$fixed, Y)
-    basis <- qr.Q(qr(basis))
+    if (round == 0L && reuse) {
+      basis <- Y
+      record$initial_basis_reused <- TRUE
+    } else {
+      basis <- qr.Q(qr(cbind(std$fixed, Y)))
+    }
     hit <- NULL
     for (p in seq_along(parts)) {
       part <- parts[[p]]
       pop <- hermitian_completeness_part_operator(std, part, values[part$idx], solve_T)
       record$probe_operators <- unique(c(record$probe_operators, pop$space))
       vG <- pop$map(values[part$idx])
-      Yp <- Y[, part$idx, drop = FALSE]
-      if (round == 0L && identical(std$space, "standard") &&
-          identical(pop$space, "direct") && length(initial_residuals) == k &&
-          all(is.finite(initial_residuals))) {
+      if (round == 0L && certified && identical(pop$space, "direct")) {
         # Same values, vectors, operator and coordinates as the fresh
         # residual certificate. A repaired or transformed set never reuses it.
         rG <- initial_residuals[part$idx]
       } else {
+        Yp <- Y[, part$idx, drop = FALSE]
         GY <- as.matrix(apply_operator(pop$G, Yp))
         rG <- col_norms(GY - sweep(Yp, 2L, vG, `*`))
         record$operator_columns <- record$operator_columns + ncol(Yp)
@@ -1074,7 +1086,8 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
                                            norm_scale = cert$scale,
                                            controls = controls,
                                            initial_residuals = if (adaptive) cert$residuals,
-                                           repeated = repeated)
+                                           repeated = repeated,
+                                           initial_loss = if (adaptive) cert$max_orthogonality_loss)
   record <- pc$record
   record$seconds <- proc.time()[["elapsed"]] - started
   record$constrained <- !is.null(constraints)

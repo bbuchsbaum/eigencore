@@ -461,8 +461,9 @@ static void reorth_gemm_nn_minus(int n, int k, int b, const double* V,
   const double one = 1.0;
   const double minus_one = -1.0;
   const int threads = eigencore_reorth_threads();
-  if (b == 1 && n > kReorthSlabRows && threads <= 1 && krylov::use_local_vectors(n)) {
-    krylov::add(n, k, -1.0, V, C, W);
+  if (b == 1 && n > kReorthSlabRows && threads <= 1 &&
+      (krylov::use_local_vectors(n) || krylov::linux_arm_serial())) {
+    krylov::local_add(n, k, -1.0, V, C, W);
     return;
   }
   if (threads <= 1 || n <= kReorthSlabRows) {
@@ -1419,7 +1420,7 @@ static int block_lanczos_projected_residual(const double* V_locked, int n_locked
                                             int prev_start, int prev_cols,
                                             int last_start, int last_cols,
                                             bool last_column_known,
-                                            double* W) {
+                                            double* W, bool adaptive) {
   const char trans_T = 'T';
   const char trans_N = 'N';
   const double one = 1.0;
@@ -1472,15 +1473,41 @@ static int block_lanczos_projected_residual(const double* V_locked, int n_locked
 
   // CGS pass(es) against [locked | active]; active coefficients complete H.
   double pre_norm = block_frobenius_norm(W, n, b);
+  // Only the automatic scalar CSC expansion can omit a correction.
+  // Measure every coefficient and keep it in T. In the first pass, bound
+  // the 2-norm of the omitted coefficients over both bases by 64 eps
+  // times the entering norm. A DGKS second pass always subtracts in full.
+  double cut = 0.0;
+  if (adaptive && b == 1 && pre_norm >= DBL_MIN / DBL_EPSILON && R_FINITE(pre_norm)) {
+    const double width = static_cast<double>(n_locked) + m_active;
+    cut = std::min(8.0, 64.0 / std::sqrt(width)) * DBL_EPSILON * pre_norm;
+  }
+  auto subtract = [&](int k, const double* V) {
+    if (cut == 0.0) {
+      reorth_gemm_nn_minus(n, k, b, V, coeff, k, W);
+      return;
+    }
+    int j = 0;
+    while (j < k) {
+      if (std::abs(coeff[j]) <= cut) {
+        ++j;
+        continue;
+      }
+      const int first = j++;
+      while (j < k && !(std::abs(coeff[j]) <= cut)) ++j;
+      reorth_gemm_nn_minus(n, j - first, 1, V + static_cast<int64_t>(first) * n,
+                           coeff + first, j - first, W);
+    }
+  };
   int passes_done = 0;
   for (int pass = 0; pass < 2; ++pass) {
     if (n_locked > 0) {
       reorth_gemm_tn(n, n_locked, b, V_locked, W, coeff, n_locked);
-      reorth_gemm_nn_minus(n, n_locked, b, V_locked, coeff, n_locked, W);
+      subtract(n_locked, V_locked);
     }
     if (m_active > 0) {
       reorth_gemm_tn(n, m_active, b, buf->V_active, W, coeff, m_active);
-      reorth_gemm_nn_minus(n, m_active, b, buf->V_active, coeff, m_active, W);
+      subtract(m_active, buf->V_active);
       for (int col = 0; col < b; ++col) {
         const int abs_col = last_start + col;
         for (int row = 0; row < m_active; ++row) {
@@ -1504,6 +1531,7 @@ static int block_lanczos_projected_residual(const double* V_locked, int n_locked
       break;
     }
     pre_norm = post_norm;
+    cut = 0.0;
   }
   for (int col = 0; col < b; ++col) {
     for (int row = col + 1; row < b; ++row) {
@@ -1571,7 +1599,8 @@ static int block_lanczos_expand_basis_to_budget(
     const int residual_passes = block_lanczos_projected_residual(
       V_locked, n_locked, buf, n, m_max, *m_active,
       *previous_block_start, *previous_block_cols,
-      *last_block_start, *last_block_cols, *last_column_known, buf->Z_block);
+      *last_block_start, *last_block_cols, *last_column_known, buf->Z_block,
+      apply == krylov::apply_csc);
     *last_column_known = true;
     if (ortho_passes_out != nullptr) {
       *ortho_passes_out += residual_passes;
