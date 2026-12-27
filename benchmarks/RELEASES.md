@@ -1,5 +1,64 @@
 # eigencore benchmark results
 
+## 2.0.0 on four priority groups, 27 December 2026
+
+**Eigencore won 20 of the original 24 problems, up from four in the
+draft.** It also won all 24 new higher-rank sparse comparisons on
+each macOS library and 14 on Linux arm64. It was slower on most
+leading dense problems under OpenBLAS.
+
+These results describe `b45cb58` with solver `41ce225`. All 10,944
+timed eigencore calls passed their accuracy checks. Six separate
+Arnoldi assertions failed under Valgrind. Keep this build for
+comparison only. See the [qualification record](../docs/plans/2.0.0-integration.md#four-priority-groups-on-three-arm64-configurations).
+
+### Original inputs on Accelerate
+
+| [Original on Accelerate](eigen-2.0.0-priorities-replays.csv) | Draft wins | Wins vs fastest accurate | Wins vs best RSpectra | vs draft | vs upstream |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 | 4/4 | 1.69× | 108.47× |
+| General nonsymmetric | 1/8 | 6/8 | 6/8 | 2.38× | 3.30× |
+| Leading dense eigenvector | 1/12 | 10/12 | 12/12 | 2.11× | 5.99× |
+| All three | 4/24 | 20/24 | 22/24 | 2.11× | 7.96× |
+| Higher-rank sparse | — | 12/12 | 12/12 | 1.27× | 2.56× |
+
+All 20 wins survived removing any one of the seven rounds. Nineteen
+had a margin of at least 5%. RSpectra won twice on sparse magnitude
+and PRIMME won twice on decaying spectra. Two of those losses were
+within 0.1%. The [draft results](eigen-2.0.0.csv) and the upstream
+comparison use different baselines.
+
+### New inputs on three systems
+
+Each entry shows wins among eligible cases and the geometric mean
+of the other solver’s median elapsed time divided by eigencore’s.
+Above 1× favors eigencore. Each comparison uses the fastest
+setting that passed every round. Eigencore also had to certify every result.
+“All three” covers the original groups. Higher sparse ranks are
+reported separately.
+
+| [Fresh problems](eigen-2.0.0-priorities.csv) | macOS Accelerate | macOS OpenBLAS | Linux arm64 OpenBLAS |
+|---|---:|---:|---:|
+| Triangular nonsymmetric | 21/24 · 1.53× | 21/24 · 1.55× | 18/24 · 1.29× |
+| General nonsymmetric | 37/48 · 1.27× | 40/48 · 1.30× | 38/48 · 1.23× |
+| Leading dense eigenvector | 32/48 · 1.18× | 13/48 · 0.71× | 6/48 · 0.64× |
+| All three | 90/120 · 1.28× | 74/120 · 1.06× | 62/120 · 0.95× |
+| Higher-rank sparse | 24/24 · 1.68× | 24/24 · 1.34× | 14/24 · 1.09× |
+| All three vs best RSpectra | 94/120 · 1.31× | 74/120 · 1.08× | 62/120 · 0.97× |
+| All three vs previous | 66/120 · 1.00× | 65/120 · 1.01× | 82/120 · 1.06× |
+| All three vs upstream | 119/119 · 7.28× | 118/119 · 6.77× | 118/119 · 8.85× |
+
+On all three systems eigencore beat `50f4dde` on every new higher-rank
+sparse problem. The geometric mean gains were 1.27× on Accelerate,
+1.24× on macOS OpenBLAS and 1.38× on Linux. On the other 120
+problems, Linux gained 6% over that build. The two macOS averages
+changed by less than 1%.
+
+The [summary](eigen-2.0.0-priorities-summary.csv) includes CPU time
+and eligibility counts. Upstream withheld a completeness certificate for
+one sparse magnitude input on each system. The other settings still
+supplied a comparison on every matrix.
+
 ## 2.0.0 on 120 new problems and the original 24, 27 December 2026
 
 **Eigencore won 20 of the original 24 comparisons on Accelerate, up
