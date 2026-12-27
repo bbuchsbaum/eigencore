@@ -28,17 +28,54 @@ separate limit of twelve entries per row on average.
 The [expansion](../src/block_lanczos.cpp) first subtracts the previous and
 current Lanczos terms. Let $w$ be what remains, $m$ the number of locked
 and active columns together, and $u$ the spacing of doubles at one. It
-measures all the projection coefficients. In the first pass it skips
+normally measures every projection coefficient. On the first pass it skips
 reading a basis column again when its coefficient has magnitude at most
 
 $$\min(8,64/\sqrt m)\,u\,\lVert w\rVert_2.$$
 
-Thus the vector of omitted coefficients has norm at most
+Thus the vector of measured coefficients skipped this way has norm at most
 $64u\lVert w\rVert_2$. This is a bound on those coefficients, independent
-of the convergence tolerance. The projected matrix retains all the active
-coefficients. The norm-loss test still runs and any second pass applies
+of the convergence tolerance. The projected matrix retains all
+measured active coefficients. The norm-loss test still runs and any second pass applies
 all corrections. Nonfinite and very small input norms disable the shortcut.
 The ordinary restart and breakdown rules still apply.
+
+## Checking the full basis after a group of steps
+
+For a large sparse problem, rereading all earlier vectors can take longer
+than multiplying by the matrix. The automatic scalar solver can use
+two full projections followed by up to four steps of the three-term
+Lanczos recurrence. In those four steps it still projects against
+locked vectors and removes the two local terms. A known restart column
+always takes the full projection. So does a second pass after norm loss.
+
+This schedule requires order at least 2,048, rank at least 12, tolerance
+at least $10^{-9}$ and one eigencore thread. It runs with Accelerate or
+OpenBLAS on macOS arm64 and single-threaded OpenBLAS on Linux arm64.
+
+Before Rayleigh–Ritz, the solver computes $E=V^TV-I$ for **all** active
+vectors in one symmetric matrix product. Both measured errors must pass
+
+$$
+\max_{ij}|E_{ij}|\le\min(2\times10^{-12},\mathrm{tol}/1024),
+\qquad
+\lVert E\rVert_F\le\min(10^{-11},\mathrm{tol}/128).
+$$
+
+A breakdown ends the trial early. The first full step after each group
+can also end it if a coupling to an older column exceeds
+$2\times10^{-12}\lVert Av\rVert_2$ for the current vector $v$.
+
+On any failure, the solver discards the new columns and restores the
+saved projection and starting indices. It repeats the sweep with full
+projections and keeps them for the rest of the solve. Iterations,
+operator products and elapsed time include discarded work. The index
+used for deterministic continuation ignores discarded steps. No
+tentative vector can be locked.
+
+The Gram check controls the search basis. Final certification still
+applies the original matrix to the returned vectors and checks the
+requested set separately.
 
 ## Checking the requested set
 
@@ -58,8 +95,12 @@ An available inertia count still takes precedence in automatic mode.
   layouts with scalar products and checks the byte accounting.
 - [The package tests](../tests/testthat/test-lanczos-performance.R) include
   an omitted leading direction, an imperfect basis and examples on either
-  side of the packing limit.
+  side of the packing limit. They check a single sweep against the nodes of
+  Gauss–Chebyshev quadrature and exercise deterministic continuation.
 - [The spectrum check](../benchmarks/check-sparse-lanczos.R) applies
   orthogonal similarities and permutations to known spectra at orders
   513 through 4,097. It forces the probe to exercise repeated roots and
   close cutoffs, and independently checks the set, residuals and Gram matrix.
+  Pass `--rotations` after the output path to test orders 2,047 through
+  32,771 using several rounds of paired plane rotations. The original
+  diagonal gives the reference spectrum even after the coordinates mix.

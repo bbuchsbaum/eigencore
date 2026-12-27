@@ -1413,14 +1413,19 @@ static inline void projection_set_pair(double* T_proj, int ldt, int row, int col
 // restart fallback), W = A V_last - V_active H is formed directly and
 // reorthogonalised with the usual DGKS scheme; H is left untouched.
 //
-// Returns the number of full projection passes performed.
+// A local step uses only the three-term coefficients for the active
+// basis in pass one. Its far couplings remain zero. The driver checks
+// the resulting basis before the projected solve and can retry in full.
+//
+// Returns the number of passes against either basis.
 static int block_lanczos_projected_residual(const double* V_locked, int n_locked,
                                             ThickRestartBuffers* buf, int n,
                                             int m_max, int m_active,
                                             int prev_start, int prev_cols,
                                             int last_start, int last_cols,
                                             bool last_column_known,
-                                            double* W, bool adaptive) {
+                                            double* W, bool adaptive,
+                                            bool defer_active) {
   const char trans_T = 'T';
   const char trans_N = 'N';
   const double one = 1.0;
@@ -1474,8 +1479,8 @@ static int block_lanczos_projected_residual(const double* V_locked, int n_locked
   // CGS pass(es) against [locked | active]; active coefficients complete H.
   double pre_norm = block_frobenius_norm(W, n, b);
   // Only the automatic scalar CSC expansion can omit a correction.
-  // Measure every coefficient and keep it in T. In the first pass, bound
-  // the 2-norm of the omitted coefficients over both bases by 64 eps
+  // Among coefficients measured on the first pass, bound the 2-norm
+  // of the omitted corrections over both bases by 64 eps
   // times the entering norm. A DGKS second pass always subtracts in full.
   double cut = 0.0;
   if (adaptive && b == 1 && pre_norm >= DBL_MIN / DBL_EPSILON && R_FINITE(pre_norm)) {
@@ -1505,7 +1510,7 @@ static int block_lanczos_projected_residual(const double* V_locked, int n_locked
       reorth_gemm_tn(n, n_locked, b, V_locked, W, coeff, n_locked);
       subtract(n_locked, V_locked);
     }
-    if (m_active > 0) {
+    if (m_active > 0 && (!defer_active || pass != 0)) {
       reorth_gemm_tn(n, m_active, b, buf->V_active, W, coeff, m_active);
       subtract(m_active, buf->V_active);
       for (int col = 0; col < b; ++col) {
@@ -1522,7 +1527,7 @@ static int block_lanczos_projected_residual(const double* V_locked, int n_locked
         }
       }
     }
-    ++passes_done;
+    if (!defer_active || pass != 0 || n_locked > 0) ++passes_done;
     if (pass + 1 >= 2) {
       break;
     }
@@ -1557,6 +1562,26 @@ static double block_max_column_norm(const double* X, int n, int cols) {
   return out;
 }
 
+// Check all active columns together before Rayleigh-Ritz uses the short
+// recurrence. S_eig is scratch until the projection is copied.
+static bool lanczos_basis_ok(const ThickRestartBuffers& buf, int m, int n, double tol) {
+  const char upper = 'U', trans = 'T';
+  const double one = 1.0, zero = 0.0;
+  F77_CALL(dsyrk)(&upper, &trans, &m, &n, &one, buf.V_active, &n,
+                  &zero, buf.S_eig, &m FCONE FCONE);
+  const double element_limit = std::min(2e-12, tol / 1024.0);
+  const double norm_limit = std::min(1e-11, tol / 128.0);
+  double sum = 0.0;
+  for (int j = 0; j < m; ++j) {
+    for (int i = 0; i <= j; ++i) {
+      const double h = buf.S_eig[i + static_cast<int64_t>(j) * m] - (i == j);
+      if (!(std::abs(h) <= element_limit)) return false;
+      sum += (i == j ? 1.0 : 2.0) * h * h;
+    }
+  }
+  return sum <= norm_limit * norm_limit;
+}
+
 static int block_lanczos_expand_basis_to_budget(
     void* impl,
     EigencoreApplyFn apply,
@@ -1579,11 +1604,16 @@ static int block_lanczos_expand_basis_to_budget(
     int* iterations_out,
     int* matvecs_out,
     int* operator_columns_out,
-    int* ortho_passes_out) {
+    int* ortho_passes_out,
+    bool delayed,
+    int discarded) {
   // m_stop bounds this expansion pass; buffers (V_active, AV_active, T_proj)
   // remain sized by m_max. With mid-sweep checks (m_stop < m_max) the driver
   // expands one chunk, evaluates convergence, then re-enters to continue the
   // same sweep. Legacy behaviour is m_stop == m_max (a single full sweep).
+  // During a tentative sweep any short expansion requests a full retry.
+  constexpr int period = 6;
+  const int origin = *m_active;
   while (*m_active < m_stop && *last_block_cols > 0) {
     eigencore_check_interrupt();
     auto timer = native_timer_now();
@@ -1596,14 +1626,32 @@ static int block_lanczos_expand_basis_to_budget(
     if (!(ref_norm > 0.0) || !R_FINITE(ref_norm)) {
       ref_norm = 1.0;
     }
+    // Two fully projected steps separate runs of at most four local
+    // steps. Always remove the previous and current terms and project
+    // against locked vectors. A restarted coupling needs a full pass.
+    const int position = *m_active - origin;
+    const bool defer_active = delayed && position % period >= 2 &&
+      *previous_block_cols == 1 && *last_block_cols == 1 && !*last_column_known;
     const int residual_passes = block_lanczos_projected_residual(
       V_locked, n_locked, buf, n, m_max, *m_active,
       *previous_block_start, *previous_block_cols,
       *last_block_start, *last_block_cols, *last_column_known, buf->Z_block,
-      apply == krylov::apply_csc);
+      apply == krylov::apply_csc, defer_active);
     *last_column_known = true;
     if (ortho_passes_out != nullptr) {
       *ortho_passes_out += residual_passes;
+    }
+    // In a scalar three-term recurrence the older couplings should be
+    // small. If the first full step after a local run sees a substantial
+    // coupling, retry immediately instead of filling an unreliable basis.
+    if (delayed && position > 0 && position % period == 0) {
+      const double* h = buf->T_proj + static_cast<int64_t>(*last_block_start) * m_max;
+      for (int i = 0; i < *previous_block_start; ++i) {
+        if (!(std::abs(h[i]) <= 2e-12 * av_norm)) {
+          stages->reorthogonalization += native_timer_elapsed(timer);
+          return 0;
+        }
+      }
     }
     stages->reorthogonalization += native_timer_elapsed(timer);
 
@@ -1618,6 +1666,7 @@ static int block_lanczos_expand_basis_to_budget(
     );
     stages->reorthogonalization += native_timer_elapsed(timer);
     if (accepted == 0) {
+      if (delayed) return 0;  // retry the sweep before any continuation
       // Exact breakdown can occur in an invariant subspace that is not the
       // requested target. Continue deterministically instead of locking it.
       int continuation_accepted = 0;
@@ -1628,7 +1677,8 @@ static int block_lanczos_expand_basis_to_budget(
              *m_active < m_max;
            ++attempt) {
         std::memset(buf->z, 0, sizeof(double) * static_cast<size_t>(n));
-        const int idx_basis = ((*iterations_out + 1) * 17 + attempt * 31) % n;
+        const int idx_basis = static_cast<int>(
+          ((*iterations_out - discarded + 1LL) * 17 + attempt * 31LL) % n);
         buf->z[idx_basis < 0 ? -idx_basis : idx_basis] = 1.0;
         timer = native_timer_now();
         continuation_accepted += block_accept_work_vector(
@@ -2531,6 +2581,13 @@ static int native_block_thick_restart_lanczos_run(
   // from the right one only within the tie), yet small enough that a confirmed
   // window stays cheap.
   const int complement_steps = 8;
+  // Only use the extra Gram product when a fast symmetric update is
+  // available. A failed check disables local steps for the rest of the solve.
+  bool delayed = adaptive && apply == krylov::apply_csc && n >= 2048 &&
+    k_target >= 12 && tol >= 1e-9 && eigencore_thread_count() == 1 &&
+    (krylov::linux_arm_serial() || krylov::arm_accelerate() ||
+     krylov::products() == krylov::Products::arm_openblas);
+  int discarded = 0;
   int stalled = 0;
 
   while (true) {
@@ -2557,15 +2614,48 @@ static int native_block_thick_restart_lanczos_run(
       m_stop = (target < static_cast<int64_t>(m_max)) ?
         static_cast<int>(target) : m_max;
     }
-    rc = block_lanczos_expand_basis_to_budget(
-      impl, apply, n, m_max, m_stop, block_size, V_out, n_locked, norm_scale,
-      &buf, &workspace, stages, &m_active, &previous_block_start,
-      &previous_block_cols, &last_block_start, &last_block_cols,
-      &last_column_known, iterations_out,
-      matvecs_out, operator_columns_out, ortho_passes_out
-    );
-    if (rc != 0) {
-      return rc;
+    auto expand = [&](bool use_local_steps) {
+      return block_lanczos_expand_basis_to_budget(
+        impl, apply, n, m_max, m_stop, block_size, V_out, n_locked, norm_scale,
+        &buf, &workspace, stages, &m_active, &previous_block_start,
+        &previous_block_cols, &last_block_start, &last_block_cols,
+        &last_column_known, iterations_out, matvecs_out, operator_columns_out,
+        ortho_passes_out, use_local_steps, discarded);
+    };
+    bool need_full_sweep = !delayed || m_stop - m_active < 3;
+    if (!need_full_sweep) {
+      // Expansion only appends to V and AV. Save the small projection in
+      // the unused Ritz workspace. No tentative column can be locked.
+      const int start = m_active, steps = *iterations_out;
+      const int prev = previous_block_start, prev_cols = previous_block_cols;
+      const int last = last_block_start, last_cols = last_block_cols;
+      const bool known = last_column_known;
+      const size_t bytes = sizeof(double) * static_cast<size_t>(m_max) * m_max;
+      timer = native_timer_now();
+      std::memcpy(buf.Z_eig, buf.T_proj, bytes);
+      stages->reorthogonalization += native_timer_elapsed(timer);
+      rc = expand(true);
+      if (rc != 0) return rc;
+      timer = native_timer_now();
+      if (m_active < m_stop || !lanczos_basis_ok(buf, m_active, n, tol)) {
+        // Charge all work, but keep the deterministic continuation index
+        // independent of rejected steps. Use full projections from now on.
+        delayed = false;
+        need_full_sweep = true;
+        discarded = *iterations_out - steps;
+        m_active = start;
+        previous_block_start = prev;
+        previous_block_cols = prev_cols;
+        last_block_start = last;
+        last_block_cols = last_cols;
+        last_column_known = known;
+        std::memcpy(buf.T_proj, buf.Z_eig, bytes);
+      }
+      stages->reorthogonalization += native_timer_elapsed(timer);
+    }
+    if (need_full_sweep) {
+      rc = expand(false);
+      if (rc != 0) return rc;
     }
 
     if (m_active < 1) {

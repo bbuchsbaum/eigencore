@@ -1,8 +1,10 @@
 # Run from a source tree against its installed copy in R_LIBS.
 # Rscript --vanilla benchmarks/check-sparse-lanczos.R results.csv
+# Rscript --vanilla benchmarks/check-sparse-lanczos.R rotations.csv --rotations
 suppressPackageStartupMessages({ library(Matrix); library(eigencore) })
 args <- commandArgs(TRUE)
-stopifnot(length(args) == 1L, !file.exists(args[1L]),
+rotations <- identical(args[-1L], "--rotations")
+stopifnot(length(args) == 1L || rotations, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 out <- args[1L]
 cat(find.package("eigencore"), sessionInfo()$BLAS, "\n")
@@ -13,18 +15,50 @@ design <- expand.grid(type = c("LA", "SA", "LM"), size = 1:4,
                       style = c("separated", "cluster", "repeated"),
                       span = c(7L, 13L, 16L, 24L), stringsAsFactors = FALSE)
 
+if (rotations) {
+  design <- expand.grid(type = c("LA", "SA", "LM"), size = 1:6,
+                        style = c("separated", "cluster", "repeated", "outlier"),
+                        stringsAsFactors = FALSE)
+  design$span <- 2L + (design$size %% 2L)
+}
+
+# Mix neighboring pairs, then new random pairs. Each round uses disjoint
+# plane rotations, so the reference values are still the original diagonal.
+rotate_sparse <- function(d, layers) {
+  n <- length(d)
+  A <- Diagonal(x = d)
+  for (j in seq_len(layers)) {
+    p <- if (j == 1L) seq_len(n) else sample.int(n)
+    i <- seq.int(1L, n - 1L, by = 2L)
+    theta <- runif(length(i), 0.2, 1.3)
+    a <- cos(theta)
+    b <- sin(theta)
+    u <- p[i]
+    v <- p[i + 1L]
+    diag <- rep.int(1, n)
+    diag[u] <- diag[v] <- a
+    G <- sparseMatrix(i = c(seq_len(n), u, v), j = c(seq_len(n), v, u),
+                      x = c(diag, b, -b), dims = c(n, n))
+    A <- forceSymmetric(G %*% A %*% t(G), uplo = "U")
+  }
+  A
+}
+
 # A block-orthogonal similarity and a random permutation give independent
 # reference eigenvalues. A last partial block exercises the scalar rows.
 one <- function(i) {
   z <- design[i, ]
-  n <- c(513L, 1019L, 2053L, 4097L)[z$size]
-  k <- c(8L, 20L, 36L, 60L)[z$size]
+  n <- if (rotations) c(2047L, 2048L, 2049L, 8191L, 16769L, 32771L)[z$size] else
+    c(513L, 1019L, 2053L, 4097L)[z$size]
+  k <- if (rotations) c(12L, 12L, 11L, 20L, 36L, 60L)[z$size] else
+    c(8L, 20L, 36L, 60L)[z$size]
   scale <- 2^c(-70, 0, 70)[1L + (i + z$size + z$span) %% 3L]
   set.seed(643175L + i, kind = "Mersenne-Twister", normal.kind = "Inversion",
            sample.kind = "Rejection")
   target <- switch(z$type, LA = largest(), SA = smallest(), LM = largest_magnitude())
   top <- seq(3, 1.25, length.out = k)
   if (z$style == "repeated") top[2:3] <- top[1]
+  if (z$style == "outlier") top[1L] <- 40
   tail <- runif(n - k, -1, 1)
   if (z$style == "cluster") {
     top[k - 1L] <- top[k] + 2e-5
@@ -33,14 +67,18 @@ one <- function(i) {
   if (z$type == "SA") top <- -top
   if (z$type == "LM") top[seq.int(2L, k, 2L)] <- -top[seq.int(2L, k, 2L)]
   truth <- sample(c(top, tail))
-  groups <- split(truth, (seq_len(n) - 1L) %/% z$span)
-  Q <- qr.Q(qr(matrix(rnorm(z$span^2), z$span)))
-  block <- function(d) {
-    m <- length(d)
-    U <- if (m == z$span) Q else qr.Q(qr(matrix(rnorm(m^2), m)))
-    forceSymmetric(U %*% (d * t(U)), uplo = "U")
+  if (rotations) {
+    A <- rotate_sparse(truth, z$span)
+  } else {
+    groups <- split(truth, (seq_len(n) - 1L) %/% z$span)
+    Q <- qr.Q(qr(matrix(rnorm(z$span^2), z$span)))
+    block <- function(d) {
+      m <- length(d)
+      U <- if (m == z$span) Q else qr.Q(qr(matrix(rnorm(m^2), m)))
+      forceSymmetric(U %*% (d * t(U)), uplo = "U")
+    }
+    A <- bdiag(lapply(groups, block))
   }
-  A <- bdiag(lapply(groups, block))
   p <- sample.int(n)
   A <- methods::as(A[p, p] * scale, "generalMatrix")
   state <- .Random.seed

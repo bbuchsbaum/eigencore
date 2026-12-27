@@ -251,3 +251,45 @@ test_that("adaptive Lanczos packs a thirteen-diagonal sparse band within its byt
   expect_true(wide$certificate$passed)
   expect_equal(wide$operator_bytes_allocated, 0)
 })
+
+test_that("a scalar sparse sweep agrees with discrete Chebyshev quadrature", {
+  n <- 2063L
+  nodes <- function(m) cos((seq_len(m) - 0.5) * (pi / m))
+  # The equal-weight n-point rule integrates through degree 2n-1.
+  # A single m-step projection with constant start has the m-point nodes.
+  d <- nodes(n)
+  start <- matrix(1, n, 1L)
+  for (kind in c(1L, 2L)) {
+    out <- .Call("eigencore_block_thick_restart_lanczos_csc",
+                 seq_len(n) - 1L, 0:n, d, c(n, n), 12L, 56L, 1L, kind,
+                 1e-8, 0L, 1, start, 0L, TRUE, PACKAGE = "eigencore")
+    wanted <- nodes(56L)[1:12] * if (kind == 1L) 1 else -1
+    expect_equal(sort(out$values), sort(wanted), tolerance = 1e-11)
+    expect_equal(out$iterations, 55L)
+    expect_lt(max(abs(crossprod(out$vectors) - diag(12L))), 1e-10)
+  }
+})
+
+test_that("a sparse breakdown or an outlying spectrum leaves a clean projection", {
+  n <- 2063L
+  start <- matrix(cos(seq_len(n) * 1.72), n)
+  solve_one <- function(d, tol) {
+    .Call("eigencore_block_thick_restart_lanczos_csc",
+          seq_len(n) - 1L, 0:n, as.numeric(d), c(n, n), 12L, 56L, 1L, 1L,
+          tol, 0L, as.numeric(max(abs(d))), start, 0L, TRUE, PACKAGE = "eigencore")
+  }
+  # Four distinct roots force a deterministic continuation. The thirteen
+  # outliers amplify tiny projections onto earlier directions. On the
+  # guarded path both cases can require retrying a partial sweep.
+  for (d in list(rep_len(1:4, n), c(17:5, seq(-1, 1, length.out = n)[-(1:13)]))) {
+    fit <- solve_one(d, 1e-8)
+    full <- solve_one(d, 1e-10)
+    expect_equal(full$iterations, 55L)
+    expect_gte(fit$iterations, 55L)
+    expect_lte(fit$iterations, 110L)
+    expect_equal(fit$operator_columns - full$operator_columns, fit$iterations - 55L)
+    expect_equal(fit$values, full$values, tolerance = 1e-9)
+    expect_lt(max(abs(d * fit$vectors - sweep(fit$vectors, 2L, fit$values, "*"))), 1e-7)
+    expect_lt(max(abs(crossprod(fit$vectors) - diag(12L))), 1e-9)
+  }
+})
