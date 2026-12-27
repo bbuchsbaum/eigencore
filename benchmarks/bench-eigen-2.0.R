@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:144))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:156))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -245,6 +245,43 @@ if (profile == "focus") {
     n <- c(2048L, 2141L, 2359L, 2483L, 2637L, 2849L, 3025L, 3173L,
            3331L, 3451L, 3581L, 3959L)[j + 1L]
     for (id in c("cov_mid", "indefinite", "lower", "decay")) cases[[id]]$n <- n
+  }
+  # Pair the three original gaps with two larger symmetric sparse
+  # problems per draw. Cross the 16 MiB dense copy boundary and both
+  # sides of the sparse packing limit. Only the four general random
+  # problems can grow by one root to complete a conjugate pair.
+  if (sample_id %in% 145:156) {
+    j <- sample_id - 145L
+    i <- j + 1L
+    cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
+                     "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
+    cases$directed4$n <- 5849L + 827L * j
+    cases$directed6$n <- 9389L + 1523L * j
+    degree <- c(3L, 5L, 7L, 8L, 10L, 11L, 4L, 9L, 12L, 6L, 7L, 5L)
+    cases$sparse_mod$degree <- degree[i]
+    cases$sparse_real$degree <- rev(degree)[i]
+    sp <- c(512L, 641L, 731L, 883L, 1007L, 1024L, 1025L, 1211L,
+            1411L, 1561L, 1847L, 2003L)[i]
+    de <- c(559L, 713L, 793L, 991L, 1079L, 1311L, 1448L, 1449L,
+            1537L, 1801L, 2029L, 2048L)[i]
+    ranks <- c(4L, 5L, 7L, 8L, 11L, 10L)
+    for (id in c("sparse_mod", "sparse_real", "dense_mod", "dense_real")) {
+      cases[[id]]$n <- if (startsWith(id, "sparse")) sp else de
+      cases[[id]]$k <- c(ranks, rev(ranks))[i]
+    }
+    cases$sparse_real$which <- if (j %% 2L) "LR" else "SR"
+    cases$dense_real$which <- if (j %% 2L) "SR" else "LR"
+    n <- c(557L, 701L, 768L, 913L, 1193L, 1543L, 2017L, 2197L,
+           2491L, 3089L, 3453L, 4001L)[i]
+    for (id in c("cov_mid", "indefinite", "lower", "decay")) cases[[id]]$n <- n
+    width <- c(5L, 7L, 9L, 11L, 13L, 15L, 16L, 17L, 12L, 8L, 6L, 14L)
+    slot <- 1L + (j + j %/% 3L) %% 3L
+    cases$rank_a <- list(family = "sparse_wide", n = 9997L + 541L * j,
+                         k = c(20L, 24L, 32L)[slot], d = width[i],
+                         which = c("LA", "SA", "LM")[1L + j %% 3L])
+    cases$rank_b <- list(family = "sparse_wide", n = 19681L + 1399L * j,
+                         k = c(60L, 48L, 40L)[slot], d = rev(width)[i],
+                         which = c("LM", "LA", "SA")[1L + j %% 3L])
   }
   # Six real dense triangular families. Every family has one rank-one
   # and one rank-six problem for each of the three nonsymmetric targets.
@@ -833,6 +870,11 @@ read_case <- function(id, directory = load_inputs) {
   if (identical(spec$family, "dense_triangular")) {
     stopifnot(is.matrix(z$A), is.double(z$A), isTRUE(z$general), z$k == spec$k,
               identical(z$upper, spec$upper), identical(z$reference, "known diagonal blocks"))
+  }
+  if (sample_id %in% 145:156 && identical(spec$family, "sparse_wide")) {
+    stopifnot(identical(z$d, spec$d), identical(z$k, spec$k), identical(z$general, FALSE),
+              identical(z$reference, "oversampled consensus"),
+              inherits(z$A, "dgCMatrix"), Matrix::isSymmetric(z$A, tol = 0))
   }
   if (!is.null(spec$degree)) {
     stopifnot(identical(z$degree, spec$degree), inherits(z$A, "dgCMatrix"),

@@ -84,7 +84,7 @@ class ThreeBuildComparison(unittest.TestCase):
                       "focus73", "main74", "prior75", "focus82", "main83", "focus88",
                       "main89", "prior90", "focus91", "main98", "focus99", "prior104",
                       "main105", "prior110", "focus116", "main117", "prior129", "focus132",
-                      "main133", "prior137", "focus144"):
+                      "main133", "prior137", "focus144", "main145", "prior150", "focus156"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -149,7 +149,11 @@ class ThreeBuildComparison(unittest.TestCase):
                 (98, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR"),
                 (133, (5549, 9901, 597, 545, 2048), 4, "SR", "LR"),
                 (137, (8833, 15593, 1033, 1053, 2637), 11, "SR", "LR"),
-                (144, (14580, 25554, 1796, 1942, 3959), 4, "LR", "SR")):
+                (144, (14580, 25554, 1796, 1942, 3959), 4, "LR", "SR"),
+                (145, (5849, 9389, 512, 559, 557), 4, "SR", "LR"),
+                (151, (10811, 18527, 1025, 1448, 2017), 10, "SR", "LR"),
+                (152, (11638, 20050, 1211, 1449, 2197), 11, "LR", "SR"),
+                (156, (14946, 26142, 2003, 2048, 4001), 4, "LR", "SR")):
             name = f"focus{sample}"
             a, b, sp, de, sym = sizes
             ns = (a, b, sp, sp, de, de, sym, sym, sym, sym)
@@ -157,7 +161,7 @@ class ThreeBuildComparison(unittest.TestCase):
             targets = ("LM", "LM", "LM", sparse_side, "LM", dense_side, "LA", "LM", "SA", "LA")
             for pos, (n, k, target) in enumerate(zip(ns, ranks, targets), 1):
                 row = dict(n=str(n), k=str(k), target=target, general="TRUE" if pos <= 6 else "FALSE")
-                if name in audit["LONG_SEARCH"]:
+                if name in audit["LONG_SEARCH"] or name in audit["INTEGRATED"]:
                     row["reference"] = "analytic" if pos in (1, 2, 10) else "LAPACK"
                     with self.assertRaisesRegex(ValueError, "reference"):
                         check(name, sample, pos, dict(row, reference="unverified"), name)
@@ -169,6 +173,30 @@ class ThreeBuildComparison(unittest.TestCase):
                 for col, value in (("target", "SM"), ("n", "0"), ("k", bad_rank),
                                    ("general", "FALSE" if pos <= 6 else "TRUE")):
                     with self.assertRaisesRegex(ValueError, "density"):
+                        check(name, sample, pos, dict(row, **{col: value}), name)
+
+    def test_integrated_order_schedules_and_sparse_reference(self):
+        check = audit["check_spectrum"]
+        panels = audit["INTEGRATED"]
+        self.assertEqual(len(panels), 36)
+        a = (20, 24, 32, 24, 32, 20, 32, 20, 24, 20, 24, 32)
+        b = (60, 48, 40, 48, 40, 60, 40, 60, 48, 60, 48, 40)
+        for name, (sample, reps, cases) in panels.items():
+            self.assertEqual(cases, audit["SIZE_CASES"] + ("rank_a", "rank_b"))
+            self.assertEqual(audit["PANELS"][name], (sample, reps, cases))
+            j = sample - 145
+            extended = name.startswith("focus")
+            timed = reps * sum(len(audit["schedule"](name, case, extended)) for case in cases)
+            self.assertEqual(timed, 546 if extended else 144)
+            for pos, n, k, target in (
+                    (11, 9997 + 541*j, a[j], ("LA", "SA", "LM")[j % 3]),
+                    (12, 19681 + 1399*j, b[j], ("LM", "LA", "SA")[j % 3])):
+                row = dict(n=str(n), k=str(k), target=target, general="FALSE",
+                           reference="oversampled consensus")
+                check(name, sample, pos, row, name)
+                for col, value in (("k", str(k + 1)), ("n", "0"), ("target", "SM"),
+                                   ("general", "TRUE"), ("reference", "single solver")):
+                    with self.assertRaisesRegex(ValueError, "higher-rank"):
                         check(name, sample, pos, dict(row, **{col: value}), name)
 
     def test_dense_count_studies_keep_sizes_references_and_rotations(self):

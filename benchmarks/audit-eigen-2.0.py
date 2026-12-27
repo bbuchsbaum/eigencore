@@ -71,6 +71,8 @@ SHORT_DENSE = comparison_panels(range(99, 105), COUNT_CASES)
 COUNT_RANGE = comparison_panels(range(105, 117), COUNT_CASES)
 SEARCH_RANGE = comparison_panels(range(117, 133), COUNT_CASES)
 LONG_SEARCH = comparison_panels(range(133, 145), SIZE_CASES)
+INTEGRATED_CASES = SIZE_CASES + ("rank_a", "rank_b")
+INTEGRATED = comparison_panels(range(145, 157), INTEGRATED_CASES)
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
@@ -79,7 +81,7 @@ PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
           **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
           **MAGNITUDE, **DENSITY, **POWER_REPEAT, **VALIDATION_REPEAT, **DENSITY_REPEAT,
           **DENSE_BLOCKS, **GUARDED, **GUARDED_DENSITY, **SHORT_DENSE, **COUNT_RANGE,
-          **SEARCH_RANGE, **LONG_SEARCH}
+          **SEARCH_RANGE, **LONG_SEARCH, **INTEGRATED}
 
 
 @lru_cache(maxsize=None)
@@ -161,8 +163,27 @@ def check_spectrum(panel, sample, pos, row, label):
         require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
                 (str(n), "1", target, "FALSE", reference), f"Wrong dense count problem for {label}")
         return
-    elif panel in DENSITY or panel in DENSITY_REPEAT or panel in GUARDED_DENSITY or panel in LONG_SEARCH:
-        if panel in LONG_SEARCH:
+    elif any(panel in study for study in (DENSITY, DENSITY_REPEAT, GUARDED_DENSITY, LONG_SEARCH, INTEGRATED)):
+        if panel in INTEGRATED:
+            j = sample - 145
+            if pos in (11, 12):
+                slot = (j + j // 3) % 3
+                if pos == 11:
+                    n, k, target = 9997 + 541*j, (20, 24, 32)[slot], ("LA", "SA", "LM")[j % 3]
+                else:
+                    n, k, target = 19681 + 1399*j, (60, 48, 40)[slot], ("LM", "LA", "SA")[j % 3]
+                require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
+                        (str(n), str(k), target, "FALSE", "oversampled consensus"),
+                        f"Wrong higher-rank sparse problem for {label}")
+                return
+            k = (4, 5, 7, 8, 11, 10, 10, 11, 8, 7, 5, 4)[j]
+            sp = (512, 641, 731, 883, 1007, 1024, 1025, 1211, 1411, 1561, 1847, 2003)[j]
+            de = (559, 713, 793, 991, 1079, 1311, 1448, 1449, 1537, 1801, 2029, 2048)[j]
+            n = (557, 701, 768, 913, 1193, 1543, 2017, 2197, 2491, 3089, 3453, 4001)[j]
+            sizes = (5849 + 827*j, 9389 + 1523*j) + (sp,) * 2 + (de,) * 2 + (n,) * 4
+            reference = "analytic" if pos in (1, 2, 10) else "LAPACK"
+            require(row["reference"] == reference, f"Wrong integrated study reference for {label}")
+        elif panel in LONG_SEARCH:
             j = sample - 133
             k = (4, 6, 7, 9, 11, 10, 10, 11, 9, 7, 6, 4)[j]
             n = (2048, 2141, 2359, 2483, 2637, 2849, 3025, 3173, 3331, 3451, 3581, 3959)[j]
@@ -322,6 +343,8 @@ def main():
                        help="Check dense searches across the panel size limit on draws 117 through 132")
     group.add_argument("--long-search", action="store_const", dest="study", const=LONG_SEARCH,
                        help="Check sparse column lengths and long dense searches on draws 133 through 144")
+    group.add_argument("--integrated", action="store_const", dest="study", const=INTEGRATED,
+                       help="Check the three original gaps and higher sparse ranks on draws 145 through 156")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,
