@@ -675,6 +675,60 @@ completeness_repair_tol_factor <- function() {
   if (length(f) != 1L || !is.finite(f) || f <= 0 || f > 1) 1e-2 else f
 }
 
+# A repeated scalar window normally forces a whole k-wide complement
+# solve even when the short probe finds nothing. Check for strong decay
+# first, using all the starts of that solve and four from a fresh stream.
+# This is probe evidence only. A small gap, a missing direction or a
+# large root at the opposite end should leave the full repair in place.
+repeated_sparse_probe <- function(op, Q, kind, edge, margin) {
+  n <- nrow(Q)
+  k <- ncol(Q)
+  width <- k + 4L
+  bound <- (if (kind == "smallest") -edge else edge) - 8 * margin
+  if (k < 8L || k > 64L || n < max(1024L, 16L * width) ||
+      n * as.double(width) > 2^22 || !identical(op$metadata$storage, "dgCMatrix") ||
+      !is.finite(bound) || bound < 1e-100 || bound > 1e100) return(NULL)
+
+  X <- reorthogonalize_against(
+    cbind(completeness_probe_start(n, k, 977L), completeness_probe_start(n, 4L, 1776L)),
+    Q, passes = 2L
+  )
+  # Guard against dependence after deflation. Do not normalize away
+  # the absolute size of a component in an omitted eigendirection.
+  spec <- eigen(crossprod(X), symmetric = TRUE, only.values = TRUE)$values
+  if (!all(is.finite(spec)) || min(spec) < n / 4 || max(spec) > 4 * n) return(NULL)
+
+  # On Q-perp, C = P A P. Evaluate T_j(C / (rho b)) / T_j(1 / rho)
+  # with rho^2 = 3/4 and b = bound. At either edge |lambda| >= b the
+  # multiplier has modulus at least one. Two small blocks four steps
+  # apart are required. Early exits for growth or stagnation only reject.
+  prev <- NULL
+  a <- 1
+  peak <- size <- sqrt(sum(spec))
+  ok <- FALSE
+  for (j in seq_len(56L)) {
+    Y <- apply_operator(op, X, alpha = a / bound, beta = 1 - a, Y = prev)
+    prev <- X
+    X <- reorthogonalize_against(Y, Q, passes = 1L)
+    a <- if (j == 1L) 8 / 5 else 1 / (1 - (3 / 16) * a)
+    if (j %% 4L != 0L) next
+    last <- size
+    size <- residual_norm(X)
+    if (!is.finite(size) || size > 8 * sqrt(length(X))) break
+    if (max(last, size) <= sqrt(.Machine$double.eps)) {
+      ok <- TRUE
+      break
+    }
+    # T_j oscillates inside the interval, so compare two-check maxima.
+    if (j %% 8L == 0L) {
+      if (max(last, size) >= peak) break
+      peak <- max(last, size)
+    }
+  }
+  list(passed = ok, bound = bound, width = width, steps = j,
+       previous_norm = last, final_norm = size, columns = j * width)
+}
+
 # One repair round for a part with an intruder (or a count failure): solve
 # the deflated complement of G, then Rayleigh-Ritz on the standard operator
 # over span(Y, X_c), selected by the problem's own target.
@@ -861,6 +915,19 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
         any(completeness_beyond(probe$theta, edge, margin, pop$kind))
       forced <- !intruder && round == 0L &&
         (repeated || (!is.na(force_part) && p == force_part))
+      if (forced && repeated && is.na(force_part) && certified &&
+          is.null(std$fixed) && length(parts) == 1L && identical(pop$space, "direct") &&
+          controls$max_rounds > 0L && length(initial_loss) == 1L &&
+          is.finite(initial_loss) && initial_loss >= 0 &&
+          k * initial_loss <= min(tol / 100, 1e-10)) {
+        check <- repeated_sparse_probe(pop$G, basis, pop$kind, edge, margin)
+        if (!is.null(check)) {
+          record$repeated_probe <- check
+          record$operator_columns <- record$operator_columns + check$columns
+          record$operator_block_calls <- record$operator_block_calls + check$steps
+          if (check$passed) forced <- FALSE
+        }
+      }
       if ((intruder || forced) && is.null(hit)) {
         if (intruder) {
           record$intruder_found <- TRUE

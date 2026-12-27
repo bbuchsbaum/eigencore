@@ -293,3 +293,73 @@ test_that("a sparse breakdown or an outlying spectrum leaves a clean projection"
     expect_lt(max(abs(crossprod(fit$vectors) - diag(12L))), 1e-9)
   }
 })
+
+test_that("strong decay checks every forced start and leaves the RNG alone", {
+  old <- options(eigencore.threads = 1L, eigencore.target_completeness = "probe")
+  on.exit(options(old))
+  n <- 1151L
+  k <- 10L
+  top <- c(4, 4, seq(2.5, 1.5, length.out = k - 2L))
+  d <- c(top, seq(-.8, .8, length.out = n - k))
+  A <- methods::as(Matrix::Diagonal(x = d), "generalMatrix")
+  set.seed(2174)
+  state <- .Random.seed
+  fit <- eig_partial(A, k, largest(), seed = 194, allow_dense_fallback = "never")
+  expect_identical(.Random.seed, state)
+  expect_true(fit$certificate$passed)
+  expect_equal(fit$values, top, tolerance = 1e-8)
+  expect_lt(max(abs(d * fit$vectors - sweep(fit$vectors, 2L, top, "*"))), 1e-7)
+
+  # Use the exact set as well. A scalar initial solve can reach the
+  # correct set via different repair paths on different BLAS libraries.
+  Q <- diag(1, n, k)
+  op <- as_operator(A)
+  std <- list(op = op, Y = Q, fixed = NULL, space = "standard")
+  check <- function(rounds, loss = 0) {
+    ctl <- eigencore:::hermitian_completeness_controls()
+    ctl$max_rounds <- rounds
+    eigencore:::hermitian_completeness_probe_check(
+      std, top, largest(), 1e-8, controls = ctl, initial_residuals = rep(0, k),
+      initial_loss = loss, repeated = TRUE
+    )
+  }
+  got <- check(1L)
+  guard <- got$record$repeated_probe
+  expect_true(guard$passed)
+  expect_identical(got$status, "probed")
+  expect_false(got$repaired)
+  expect_equal(guard$width, k + 4L)
+  expect_lte(max(guard$previous_norm, guard$final_norm), sqrt(.Machine$double.eps))
+  expect_equal(guard$columns, guard$width * guard$steps)
+  expect_gt(got$record$operator_columns, guard$columns)
+  expect_gt(got$record$operator_block_calls, guard$steps)
+  expect_identical(.Random.seed, state)
+  disabled <- check(0L)
+  expect_identical(disabled$status, "failed")
+  expect_null(disabled$record$repeated_probe)
+  expect_null(check(1L, 1e-8)$record$repeated_probe)
+})
+
+test_that("the wide check rejects an unseen direction and close cutoffs", {
+  n <- 1031L
+  k <- 8L
+  Q <- diag(1, n, k)
+  rows <- k + seq_len(k + 1L)
+  G <- eigencore:::completeness_probe_start(n, k, 977L)
+  v <- qr.Q(qr(G[rows, ]), complete = TRUE)[, k + 1L]
+  expect_lt(max(abs(crossprod(v, G[rows, ]))), 1e-12)
+  u <- Matrix::sparseMatrix(i = rows, j = rep(1L, length(rows)),
+                            x = v, dims = c(n, 1L))
+  probe <- function(value, edge = 1) {
+    A <- Matrix::Diagonal(x = c(rep(1, k), rep(.25, n - k))) +
+      (value - .25) * Matrix::tcrossprod(u)
+    op <- as_operator(methods::as(A, "generalMatrix"))
+    eigencore:::repeated_sparse_probe(op, Q, "largest", edge, 1e-12)
+  }
+  expect_true(probe(.5)$passed)
+  for (x in c(1 - 1e-8, 1, 1 + 1e-8, 2, -2)) {
+    expect_false(probe(x)$passed)
+  }
+  expect_null(probe(2, edge = 0))
+  expect_null(probe(2, edge = -1))
+})

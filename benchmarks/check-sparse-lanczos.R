@@ -82,7 +82,9 @@ one <- function(i) {
   p <- sample.int(n)
   A <- methods::as(A[p, p] * scale, "generalMatrix")
   state <- .Random.seed
+  start <- proc.time()
   fit <- eig_partial(A, k, target, seed = 31154L + i, allow_dense_fallback = "never")
+  elapsed <- proc.time() - start
   stopifnot(identical(state, .Random.seed), isTRUE(fit$plan$controls$adaptive_sparse),
             length(fit$values) == k, identical(dim(fit$vectors), c(n, k)))
   vals <- fit$values / scale
@@ -92,12 +94,16 @@ one <- function(i) {
   backward <- max(sqrt(colSums(r^2)) / ((max(abs(truth)) + abs(vals)) * sqrt(colSums(Y^2))))
   orth <- max(abs(crossprod(Y) - diag(k)))
   rec <- fit$certificate$completeness
+  check <- rec$repeated_probe
   data.frame(i, type = z$type, style = z$style, n, k, scale, span = z$span,
              entries = length(A@x), set_error = delta, backward, orth,
              certified = isTRUE(fit$certificate$passed),
              status = fit$certificate$target_completeness,
              reused = isTRUE(rec$initial_basis_reused),
-             columns = fit$operator_columns, bytes = fit$operator_bytes_allocated)
+             columns = fit$operator_columns, bytes = fit$operator_bytes_allocated,
+             repeated_pass = isTRUE(check$passed),
+             repeated_steps = if (is.null(check)) 0L else check$steps,
+             elapsed = elapsed[[3L]], cpu = sum(elapsed[1:2]))
 }
 
 for (i in seq_len(nrow(design))) {

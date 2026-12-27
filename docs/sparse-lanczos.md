@@ -89,6 +89,59 @@ the complement. Every repair uses a fresh QR. A probe can detect a
 missing direction but cannot prove that no direction was missed.
 An available inertia count still takes precedence in automatic mode.
 
+## Repeated eigenvalues
+
+A scalar Lanczos start can miss independent directions for an exactly
+repeated root. The ordinary short probe can also miss them when nearby
+roots compete for its few starting directions. For a repeated window the
+solver can therefore request a second solve in the complement, with as
+many starting vectors as requested eigenpairs. That solve can spend most
+of its time resolving tightly spaced roots below the cutoff.
+
+On the direct, automatic sparse route the solver first tests whether
+**all** those starting vectors decay, together with four from another
+random stream. This extra check requires a certified set and a clean
+short probe. It uses a fresh QR. A failed inertia count, a direction
+already detected by the short probe or a disabled repair budget bypasses
+the check. It is available for 8 through 64 requested roots, at least
+1,024 rows and at least 16 rows per start. Each block is limited to
+$2^{22}$ doubles.
+
+Let $Q$ span the returned vectors, $P=I-QQ^T$ and $C=PAP$. Choose $b$
+to be the smallest returned modulus for a magnitude target, the lowest
+returned value for a largest-algebraic target, or the negative of the
+highest returned value for a smallest-algebraic target. Subtract eight
+times the residual margin. Only $10^{-100}\le b\le10^{100}$ is eligible.
+
+The initial block $X_0$ contains the projected Gaussian starts without
+normalization. Its Gram eigenvalues must be between $n/4$ and $4n$.
+For $\rho^2=3/4$, the polynomial at step $j$ is
+
+$$
+X_j = \frac{T_j(C/(\rho b))}{T_j(1/\rho)} X_0,
+$$
+
+where $T_j$ is the Chebyshev polynomial of the first kind. Start with
+$X_1=CX_0/b$. Each subsequent step uses
+$X_j=a_j C X_{j-1}/b+(1-a_j)X_{j-2}$ with $a_2=8/5$ and
+$a_j=(1-3a_{j-1}/16)^{-1}$ for $j>2$.
+
+For any eigenvalue of $C$ with modulus at least $b$, the multiplier has
+modulus at least one. Thus in exact arithmetic that direction retains at
+least its original overlap with the starting block. Components at most
+$\rho b$ in magnitude shrink by a factor bounded above by $2\,3^{-j/2}$.
+The check requires Frobenius norms at most the square root of machine
+epsilon at two successive checks, four steps apart. Either end can
+prevent acceptance, even for a one-sided request.
+
+A failure to shrink within 56 steps, growth or stagnation returns to the
+full repair. The work record includes every attempted block. The two
+norms and step count appear in `certificate$completeness$repeated_probe`.
+A pass keeps the original certified vectors and the status `probed`.
+Finite precision and the possibility of tiny overlap make this evidence
+from a probe. Only an independent eigenvalue count can give the
+`inertia_verified` verdict.
+
 ## Reproduction
 
 - [The packed-row check](../benchmarks/check-packed-rows.cpp) compares the
@@ -104,3 +157,37 @@ An available inertia count still takes precedence in automatic mode.
   Pass `--rotations` after the output path to test orders 2,047 through
   32,771 using several rounds of paired plane rotations. The original
   diagonal gives the reference spectrum even after the coordinates mix.
+- [The repeated-root check](../benchmarks/check-sparse-repeats.R) supplies
+  exact eigenvectors. It hides up to 26 preferred directions from all
+  the original starts and checks ties, close gaps and separated controls
+  across three targets and scales from $2^{-250}$ to $2^{250}$.
+
+## Measured cost of checking repeated roots
+
+[Six constructed problems](../benchmarks/eigen-2.0.0-repeats.csv)
+compare the solver in `545451c` with the same code plus the
+[wide check](../R/completeness_hermitian.R). Each solve requested one
+of the three extreme targets, used one thread and forced probe mode.
+The original returned sets already contained every requested root.
+Each of the 18 baseline solves performed a repair. Each modified solve
+passed the extra check. Both versions passed all the independent
+set, residual and orthogonality checks.
+
+| Configuration | Geometric mean speedup | Order 32,771 and rank 60 before | After |
+|---|---:|---:|---:|
+| macOS Accelerate | 22.57× | 65.13 s | 1.51 s |
+| macOS OpenBLAS | 29.66× | 118.10 s | 1.85 s |
+| Linux arm64 OpenBLAS | 27.44× | 136.00 s | 2.10 s |
+
+These are single paired timings on one Apple silicon computer. They
+measure the cost of an unnecessary repair. They do not estimate the
+speedup for a missing eigenvalue or for the general sparse workload.
+
+To reproduce the inputs, run the same [spectrum script](../benchmarks/check-sparse-lanczos.R)
+with `--rotations` against each installed library. The CSV indexes the
+rows by `rotation_case`. For the timed comparison each process ran
+case 1 once to warm up. Cases 37, 45 and 50 ran first on the baseline,
+then on the modified solver. Cases 41, 48 and 52 ran in the reverse
+build order. Only the solve was timed. The input column records the
+package digest of the stored matrix slots x, i and p, the rank and
+the solve seed, in that order.
