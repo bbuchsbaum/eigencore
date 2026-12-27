@@ -102,11 +102,19 @@ together so one buffer supplies both sides of each eight by eight product.
 A short group gets private zero padding. Only the lower triangle is read
 or modified.
 
+On macOS and Linux arm64 with NEON, four consecutive columns of the
+panel solve share each previous column of the packed factor. The kernel
+finishes them in triangular order. Each entry still has the same
+subtractions in sequence, then one multiplication by a reciprocal.
+The [standalone check](../benchmarks/check-packed-cholesky.cpp)
+reconstructs known right-hand sides at five strides. Both copies of
+the answer and the surrounding padding must match exactly.
+
 On Linux arm64, four groups of four vector registers accumulate the
 four quadrants of the product. Each fused multiply-add visits the next
 column in panel order. The kernel finishes all 32 terms before subtracting
-once from the triangle. The [standalone test](../benchmarks/check-packed-cholesky.cpp)
-checks each lane against a scalar fused dot product and checks the padding.
+once from the triangle. The test also compares each lane with a scalar
+fused dot product and checks the padding.
 
 Inverse iteration uses the single-precision matrix-vector product from
 the same BLAS library. When R's reference BLAS lacks that routine,

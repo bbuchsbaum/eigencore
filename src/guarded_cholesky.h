@@ -4,6 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include "krylov_products.h"
+#if defined(EIGENCORE_LINUX_NEON) || (defined(__APPLE__) && defined(__aarch64__) && \
+     defined(__ARM_NEON) && __has_include(<arm_neon.h>))
+#include <arm_neon.h>
+#define EIGENCORE_NEON_SOLVE
+#endif
 
 // Local single-precision factor for arm64. Only rounded_cholesky
 // can select this kernel. It checks the factor's backward error against
@@ -68,6 +73,59 @@ inline void update(const float* A, const float* B, float* dst, int ld) {
 #endif
 }
 
+#ifdef EIGENCORE_NEON_SOLVE
+// Four consecutive columns share the same earlier entries. Keep
+// the two halves of each column together while solving the panel.
+struct PanelColumn {
+  float32x4_t top, bottom;
+
+  explicit PanelColumn(const float* src)
+      : top(vld1q_f32(src)), bottom(vld1q_f32(src + 4)) {}
+
+  void subtract(const PanelColumn& x, float a) {
+    top -= x.top * a;
+    bottom -= x.bottom * a;
+  }
+
+  void finish(float scale, float* col, float* dest) {
+    top *= scale;
+    bottom *= scale;
+    vst1q_f32(col, top);
+    vst1q_f32(col + 4, bottom);
+    vst1q_f32(dest, top);
+    vst1q_f32(dest + 4, bottom);
+  }
+};
+
+// Finish in triangular order. Each output still uses the original
+// sequence of subtractions before multiplication by the reciprocal.
+inline void solve(const float d[][width], float* panel, int ld, float* packed) {
+  static_assert(width % 4 == 0 && tile == 8, "Check the triangular block size");
+  for (int k = 0; k < width; k += 4) {
+    PanelColumn x0(panel + k * ld);
+    PanelColumn x1(panel + (k + 1) * ld);
+    PanelColumn x2(panel + (k + 2) * ld);
+    PanelColumn x3(panel + (k + 3) * ld);
+    for (int q = 0; q < k; ++q) {
+      const PanelColumn prev(packed + q * tile);
+      x0.subtract(prev, d[k][q]);
+      x1.subtract(prev, d[k + 1][q]);
+      x2.subtract(prev, d[k + 2][q]);
+      x3.subtract(prev, d[k + 3][q]);
+    }
+    x0.finish(d[k][k], panel + k * ld, packed + k * tile);
+    x1.subtract(x0, d[k + 1][k]);
+    x1.finish(d[k + 1][k + 1], panel + (k + 1) * ld, packed + (k + 1) * tile);
+    x2.subtract(x0, d[k + 2][k]);
+    x2.subtract(x1, d[k + 2][k + 1]);
+    x2.finish(d[k + 2][k + 2], panel + (k + 2) * ld, packed + (k + 2) * tile);
+    x3.subtract(x0, d[k + 3][k]);
+    x3.subtract(x1, d[k + 3][k + 1]);
+    x3.subtract(x2, d[k + 3][k + 2]);
+    x3.finish(d[k + 3][k + 3], panel + (k + 3) * ld, packed + (k + 3) * tile);
+  }
+}
+#else
 // Solve eight rows together. The packed copy is used for dependencies
 // within the solve and for both sides of every subsequent tile product.
 inline void solve(const float d[][width], float* panel, int ld, float* packed) {
@@ -80,6 +138,8 @@ inline void solve(const float d[][width], float* panel, int ld, float* packed) {
     for (int r = 0; r < tile; ++r) col[r] = packed[k * tile + r] = x[r] * d[k][k];
   }
 }
+#endif
+#undef EIGENCORE_NEON_SOLVE
 
 // H holds the lower triangle only. Keep a row-major copy of the small
 // diagonal factor, with reciprocal pivots for the rectangular solves.
