@@ -83,7 +83,8 @@ class ThreeBuildComparison(unittest.TestCase):
                       "main57", "focus58", "prior59", "main66", "prior67", "focus72",
                       "focus73", "main74", "prior75", "focus82", "main83", "focus88",
                       "main89", "prior90", "focus91", "main98", "focus99", "prior104",
-                      "main105", "prior110", "focus116", "main117", "prior129", "focus132"):
+                      "main105", "prior110", "focus116", "main117", "prior129", "focus132",
+                      "main133", "prior137", "focus144"):
             check(panel, {"cpu_clock": "getrusage"}, "dense")
             with self.assertRaisesRegex(ValueError, "clock"):
                 check(panel, {"cpu_clock": "proc.time"}, "dense")
@@ -121,10 +122,11 @@ class ThreeBuildComparison(unittest.TestCase):
         for name, start in (("SIZES", 33), ("DENSITY", 59), ("DENSITY_REPEAT", 75),
                             ("GUARDED_DENSITY", 91)):
             self.check_sizes(audit[name], start)
+        self.check_sizes(audit["LONG_SEARCH"], 133, 12)
 
-    def check_sizes(self, panels, start):
-        self.assertEqual(len(panels), 24)
-        for sample in range(start, start + 8):
+    def check_sizes(self, panels, start, draws=8):
+        self.assertEqual(len(panels), 3 * draws)
+        for sample in range(start, start + draws):
             for prefix in ("main", "prior", "focus"):
                 name = f"{prefix}{sample}"
                 draw, reps, cases = panels[name]
@@ -144,7 +146,10 @@ class ThreeBuildComparison(unittest.TestCase):
                 (82, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR"),
                 (91, (5807, 9811, 557, 543, 798), 4, "SR", "LR"),
                 (95, (10371, 17615, 1369, 1263, 1746), 11, "SR", "LR"),
-                (98, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR")):
+                (98, (13794, 23468, 1978, 1803, 2457), 4, "LR", "SR"),
+                (133, (5549, 9901, 597, 545, 2048), 4, "SR", "LR"),
+                (137, (8833, 15593, 1033, 1053, 2637), 11, "SR", "LR"),
+                (144, (14580, 25554, 1796, 1942, 3959), 4, "LR", "SR")):
             name = f"focus{sample}"
             a, b, sp, de, sym = sizes
             ns = (a, b, sp, sp, de, de, sym, sym, sym, sym)
@@ -152,6 +157,10 @@ class ThreeBuildComparison(unittest.TestCase):
             targets = ("LM", "LM", "LM", sparse_side, "LM", dense_side, "LA", "LM", "SA", "LA")
             for pos, (n, k, target) in enumerate(zip(ns, ranks, targets), 1):
                 row = dict(n=str(n), k=str(k), target=target, general="TRUE" if pos <= 6 else "FALSE")
+                if name in audit["LONG_SEARCH"]:
+                    row["reference"] = "analytic" if pos in (1, 2, 10) else "LAPACK"
+                    with self.assertRaisesRegex(ValueError, "reference"):
+                        check(name, sample, pos, dict(row, reference="unverified"), name)
                 check(name, sample, pos, row, name)
                 allowed_extra = 3 <= pos <= 6
                 if allowed_extra:

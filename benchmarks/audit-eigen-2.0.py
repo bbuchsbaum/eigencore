@@ -70,6 +70,7 @@ COUNT_CASES = ("cov_mid", "indefinite", "lower", "decay")
 SHORT_DENSE = comparison_panels(range(99, 105), COUNT_CASES)
 COUNT_RANGE = comparison_panels(range(105, 117), COUNT_CASES)
 SEARCH_RANGE = comparison_panels(range(117, 133), COUNT_CASES)
+LONG_SEARCH = comparison_panels(range(133, 145), SIZE_CASES)
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
@@ -78,7 +79,7 @@ PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
           **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
           **MAGNITUDE, **DENSITY, **POWER_REPEAT, **VALIDATION_REPEAT, **DENSITY_REPEAT,
           **DENSE_BLOCKS, **GUARDED, **GUARDED_DENSITY, **SHORT_DENSE, **COUNT_RANGE,
-          **SEARCH_RANGE}
+          **SEARCH_RANGE, **LONG_SEARCH}
 
 
 @lru_cache(maxsize=None)
@@ -160,11 +161,19 @@ def check_spectrum(panel, sample, pos, row, label):
         require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
                 (str(n), "1", target, "FALSE", reference), f"Wrong dense count problem for {label}")
         return
-    elif panel in DENSITY or panel in DENSITY_REPEAT or panel in GUARDED_DENSITY:
-        j = sample - (91 if panel in GUARDED_DENSITY else 75 if panel in DENSITY_REPEAT else 59)
-        k = (4, 7, 10, 11, 11, 10, 7, 4)[j]
-        sizes = (5807 + 1141*j, 9811 + 1951*j, 557 + 203*j, 557 + 203*j,
-                 543 + 180*j, 543 + 180*j) + (798 + 237*j,) * 4
+    elif panel in DENSITY or panel in DENSITY_REPEAT or panel in GUARDED_DENSITY or panel in LONG_SEARCH:
+        if panel in LONG_SEARCH:
+            j = sample - 133
+            k = (4, 6, 7, 9, 11, 10, 10, 11, 9, 7, 6, 4)[j]
+            n = (2048, 2141, 2359, 2483, 2637, 2849, 3025, 3173, 3331, 3451, 3581, 3959)[j]
+            sizes = (5549 + 821*j, 9901 + 1423*j) + (597 + 109*j,) * 2 + (545 + 127*j,) * 2 + (n,) * 4
+            reference = "analytic" if pos in (1, 2, 10) else "LAPACK"
+            require(row["reference"] == reference, f"Wrong long search reference for {label}")
+        else:
+            j = sample - (91 if panel in GUARDED_DENSITY else 75 if panel in DENSITY_REPEAT else 59)
+            k = (4, 7, 10, 11, 11, 10, 7, 4)[j]
+            sizes = (5807 + 1141*j, 9811 + 1951*j, 557 + 203*j, 557 + 203*j,
+                     543 + 180*j, 543 + 180*j) + (798 + 237*j,) * 4
         targets = ("LM", "LM", "LM", "LR" if j % 2 else "SR", "LM",
                    "SR" if j % 2 else "LR", "LA", "LM", "SA", "LA")
         # A general search may keep one extra root for a conjugate pair.
@@ -311,6 +320,8 @@ def main():
                        help="Check the full dense count range on draws 105 through 116")
     group.add_argument("--search-range", action="store_const", dest="study", const=SEARCH_RANGE,
                        help="Check dense searches across the panel size limit on draws 117 through 132")
+    group.add_argument("--long-search", action="store_const", dest="study", const=LONG_SEARCH,
+                       help="Check sparse column lengths and long dense searches on draws 133 through 144")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
                        help="Check the separate size and rank study on draws 33 through 40")
     group.add_argument("--followup", action="store_const", dest="study", const=FOLLOWUP,

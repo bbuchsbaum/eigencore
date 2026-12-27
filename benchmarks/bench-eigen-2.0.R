@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:132))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:144))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -221,6 +221,30 @@ if (profile == "focus") {
     }
     cases <- cases[c("cov_mid", "indefinite", "lower", "decay")]
     for (id in names(cases)) cases[[id]]$n <- n
+  }
+  # Fresh sparse column lengths and long one-vector searches. Keep both
+  # dense general targets on each side of the 16 MiB copy limit and an
+  # isolated root as a control. Case order determines the seeds for
+  # both inputs and solves.
+  if (sample_id %in% 133:144) {
+    j <- sample_id - 133L
+    cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
+                     "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
+    cases$directed4$n <- 5549L + 821L * j
+    cases$directed6$n <- 9901L + 1423L * j
+    degree <- c(4L, 9L, 6L, 11L, 5L, 8L, 7L, 12L, 10L, 4L, 6L, 3L)
+    cases$sparse_mod$degree <- degree[j + 1L]
+    cases$sparse_real$degree <- degree[12L - j]
+    ranks <- c(4L, 6L, 7L, 9L, 11L, 10L)
+    for (id in c("sparse_mod", "sparse_real", "dense_mod", "dense_real")) {
+      cases[[id]]$n <- if (startsWith(id, "sparse")) 597L + 109L * j else 545L + 127L * j
+      cases[[id]]$k <- c(ranks, rev(ranks))[j + 1L]
+    }
+    cases$sparse_real$which <- if (j %% 2L) "LR" else "SR"
+    cases$dense_real$which <- if (j %% 2L) "SR" else "LR"
+    n <- c(2048L, 2141L, 2359L, 2483L, 2637L, 2849L, 3025L, 3173L,
+           3331L, 3451L, 3581L, 3959L)[j + 1L]
+    for (id in c("cov_mid", "indefinite", "lower", "decay")) cases[[id]]$n <- n
   }
   # Six real dense triangular families. Every family has one rank-one
   # and one rank-six problem for each of the three nonsymmetric targets.
