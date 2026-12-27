@@ -356,6 +356,63 @@ test_that("a sparse sub-resolution cutoff needs a separated and checked outer wi
   expect_null(manual$record$power_starts)
 })
 
+test_that("a dense magnitude window verifies the neighbours beyond an isolated gap", {
+  # Extend the rotation blocks by zero roots, past the automatic limit
+  # for spanning a crowded complement in full.
+  dense_check <- function(a) {
+    B <- as.matrix(a$op$metadata$matrix)
+    A <- matrix(0, 1056L, 1056L)
+    A[seq_len(nrow(B)), seq_len(ncol(B))] <- B
+    X <- rbind(a$X, matrix(0, nrow(A) - nrow(B), ncol(a$X)))
+    eigencore:::nonsym_completeness_check(
+      as_operator(A), a$values, X, largest_magnitude(), 1e-8,
+      certify_fn = function(...) stop("unexpected repair"), screen_width = 56L)
+  }
+  a <- window_pairs()
+  seed <- .Random.seed
+  checked <- dense_check(a)
+  expect_identical(.Random.seed, seed)
+  expect_identical(checked$status, "probed")
+  expect_identical(checked$values, a$values)
+  r <- checked$record
+  w <- r$boundary_window
+  expect_true(w$resolved && w$outside_checked && r$boundary_resolved)
+  expect_false(r$exhausted)
+  expect_identical(r$boundary_passes, 3L)
+  expect_equal(w$inner_gap, 6e-5 / 1.04, tolerance = 1e-8)
+  expect_equal(w$outer_gap, .006 / 1.04, tolerance = 1e-8)
+  expect_lt(w$invariance_defect, 1e-7)
+  expect_lt(r$operator_block_calls, r$operator_columns)
+  for (bad in list(window_pairs(gap = 3e-8), window_pairs(outer = .992))) {
+    x <- dense_check(bad)
+    expect_identical(x$status, "inconclusive")
+    expect_false(isTRUE(x$record$boundary_window$resolved))
+  }
+  old <- options(eigencore.nonsym_probe_resolution = 1e-4)
+  on.exit(options(old))
+  manual <- dense_check(a)
+  expect_identical(manual$status, "inconclusive")
+  expect_null(manual$record$boundary_window)
+  expect_null(manual$record$power_starts)
+})
+
+test_that("agreement across the resolution threshold cannot waive the window check", {
+  raw <- eigencore:::nonsym_deflated_probe
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      p <- raw(op, Q, kind, tol, controls, stream)
+      # The second gap just clears the threshold. The change is small
+      # enough for agreement but inconsistent with the projected roots.
+      if (stream == 1009L) p$theta[1:2] <- p$theta[1:2] * (1 - 7e-5)
+      p
+    }, .package = "eigencore")
+  x <- probe_window(window_pairs())
+  expect_identical(x$status, "inconclusive")
+  expect_lt(x$record$crowding_gap, 1e-4)
+  expect_false(isTRUE(x$record$boundary_window$resolved))
+  expect_false(x$record$boundary_resolved)
+})
+
 test_that("the enlarged complement must reproduce each outside root and charge every block", {
   raw <- eigencore:::nonsym_deflated_probe
   calls <- list()

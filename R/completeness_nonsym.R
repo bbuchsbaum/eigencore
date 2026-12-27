@@ -939,7 +939,14 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
           # conjugate pair or an unresolved warning rules it out. A
           # repaired set has already passed its new original residual
           # check and must first get a clean ordinary screen of its own.
-          eligible <- !is.null(confirm_steps) ||
+          # A dense complement too large for the ordinary full check
+          # can use the same outer window. Require a clean initial power
+          # start whose growth agrees with the roots it found.
+          dense_window <- dense_magnitude && automatic_magnitude && !can_exhaust &&
+            !repaired && level == 1L && prev$screened &&
+            isTRUE(prev$probe$power_start$used) &&
+            nonsym_power_consistent(prev$probe$power_start, prev$verdict, edge)
+          eligible <- dense_window || !is.null(confirm_steps) ||
             (repaired && level == 1L && prev$screened && sparse_magnitude &&
                automatic_magnitude && !is.null(start_steps))
           expand <- eligible && gap < controls$resolution && ncol(Q) == k &&
@@ -998,7 +1005,10 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
             if (is.finite(below) && below < 2 * controls$resolution) unresolved <- TRUE
           }
           if (is.finite(spacing) && spacing < 2 * controls$resolution) unresolved <- TRUE
-          if (edge_gap(v) < controls$resolution) {
+          # Agreement allows for Ritz error. If the two gaps straddle
+          # the resolution threshold the wider estimate cannot waive
+          # the independent check of the enlarged window.
+          if (record$crowding_gap < controls$resolution) {
             if (expand && !unresolved && is.finite(spacing) && level == 1L) {
               project <- function(X) {
                 record$operator_columns <<- record$operator_columns + ncol(X)

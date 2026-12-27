@@ -3,7 +3,8 @@
 # correct set and an incomplete set, then repeat with repairs enabled.
 suppressPackageStartupMessages({library(Matrix); library(eigencore)})
 args <- commandArgs(TRUE)
-stopifnot(length(args) == 1L, !file.exists(args[1L]),
+dense <- identical(args[-1L], "dense")
+stopifnot(length(args) == 1L || dense, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 source("benchmarks/check-sparse-sets.R", local = TRUE)
 out <- args[1L]
@@ -18,6 +19,13 @@ design <- function(condition, seed) {
   cases
 }
 cases <- rbind(design(c(1, 3), 7238111L), design(c(30, 300, 3000), 9345277L))
+
+if (dense) {
+  # Mix all coordinates. Large cases exercise the window and the smaller
+  # control cases exercise the complete complement after a repair.
+  cases <- subset(cases, n > 1024L | (n == 578L & cond == 1))
+  cases$seed <- cases$seed + 13930000L
+}
 
 spectrum <- function(style, m, h) {
   # Rank h cuts an isolated near pair. A tie or crowd at the end of
@@ -36,9 +44,13 @@ spectrum <- function(style, m, h) {
   if (style == "sector") angle <- runif(m, .05, 1.4)
   c(top, next_roots, tail) * exp(1i * angle)
 }
-run_set_checks(cases, spectrum, "window", "screen", out)
+run_set_checks(cases, spectrum, "window", if (dense) "dense" else "screen", out)
 x <- read.csv(out)
 print(with(subset(x, task == "valid"), table(style, resolved)))
 stopifnot(any(x$resolved & x$task == "valid" & x$style == "isolated"),
-          any(x$resolved & x$task == "repair" & x$style == "isolated"),
           !any(x$resolved & x$style %in% c("crowded", "tied", "sensitive", "sector")))
+if (dense) {
+  stopifnot(!any(x$resolved & (x$n <= 1024L | x$task != "valid")))
+} else {
+  stopifnot(any(x$resolved & x$task == "repair" & x$style == "isolated"))
+}

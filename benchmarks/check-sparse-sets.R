@@ -24,7 +24,7 @@ exercise_sparse_set <- function(d, spectrum, study, route, powered) {
   L <- D %*% U
   A <- L %*% blocks(z) %*% t(U) %*% Diagonal(x = 1 / diag(D))
   if (route == "dense") A <- as.matrix(A)
-  if (study == "reflect") {
+  if (study == "reflect" || (study == "window" && route == "dense")) {
     # H = I - 2uu'. Form H A H and H L without assembling H.
     u <- rnorm(n)
     u <- u / sqrt(sum(u^2))

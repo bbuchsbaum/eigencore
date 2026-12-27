@@ -157,11 +157,18 @@ the returned set is smaller than the probe resolution (normally
 $10^{-4}$ relative to the spectral scale). A third search can sometimes
 verify a larger group whose **outer** gap is well resolved. This keeps
 the resolution setting unchanged. The [window check](../R/completeness_window.R)
-only runs on an automatic sparse magnitude problem with a tolerance of
-$10^{-8}$ or tighter. It requires a closed returned set, including both
-members of each conjugate pair, with no outstanding warning. A repaired
-set must pass a new residual check and obtain a clean ordinary screen
-before this check can start.
+applies to automatic magnitude problems at tolerances of $10^{-8}$
+or tighter. It requires a closed returned set, including both members
+of each conjugate pair, with no outstanding warning. If the first
+and confirming gap estimates straddle the resolution threshold, use the
+smaller gap. Agreement alone cannot clear this cutoff.
+
+For a dense matrix of order 1,025 to 2,048 and at most 12 requested
+roots, the first power start must agree in growth with the observed
+roots. The dense check requires an unrepaired set and a complement
+above the ordinary limit for a full check. For sparse matrices a
+repaired set can also qualify after a new residual check and a clean
+ordinary screen. Explicit probe settings disable the automatic window.
 
 1. If the first screen suggests such a gap, run the first independent
    confirmation at the solve tolerance. Require agreement with the screen,
@@ -208,6 +215,7 @@ Rscript --vanilla benchmarks/check-arnoldi-basis.R basis.csv
 Rscript --vanilla benchmarks/check-arnoldi-deflation.R deflation.csv
 Rscript --vanilla benchmarks/check-power-trials.R power.csv
 Rscript --vanilla benchmarks/check-sparse-window.R window.csv
+Rscript --vanilla benchmarks/check-sparse-window.R dense-window.csv dense
 Rscript --vanilla benchmarks/check-sparse-singletons.R singletons.csv
 ```
 
@@ -239,7 +247,10 @@ from 578 to 1,834 rows. Diagonal similarities have condition numbers
 bounded by 1, 3, 30, 300 or 3,000. Each case supplies a correct set, an
 omission and a repair attempt. The check records which cases use the
 enlarged window, including ties at its outer boundary, one-sided spectra
-and inner gaps too small for the block to rank reliably.
+and inner gaps too small for the block to rank reliably. The dense
+variant applies an additional orthogonal reflection to mix all rows
+and columns. It covers 250 larger cases with new seeds and 25 smaller
+controls where the solver can span the full complement.
 
 The [real-root check](../benchmarks/check-sparse-singletons.R) uses
 324 spectra with both real and conjugate roots. Swapping two real roots
