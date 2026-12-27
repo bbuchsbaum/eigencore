@@ -27,7 +27,7 @@ sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
 # Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:156))))
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:168))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -250,8 +250,10 @@ if (profile == "focus") {
   # problems per draw. Cross the 16 MiB dense copy boundary and both
   # sides of the sparse packing limit. Only the four general random
   # problems can grow by one root to complete a conjugate pair.
-  if (sample_id %in% 145:156) {
-    j <- sample_id - 145L
+  if (sample_id %in% 145:168) {
+    # Draws 157–168 repeat the design on independent matrices. Only
+    # the schedule wraps. Matrix and solver seeds always use sample_id.
+    j <- (sample_id - 145L) %% 12L
     i <- j + 1L
     cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
                      "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
@@ -871,7 +873,7 @@ read_case <- function(id, directory = load_inputs) {
     stopifnot(is.matrix(z$A), is.double(z$A), isTRUE(z$general), z$k == spec$k,
               identical(z$upper, spec$upper), identical(z$reference, "known diagonal blocks"))
   }
-  if (sample_id %in% 145:156 && identical(spec$family, "sparse_wide")) {
+  if (sample_id %in% 145:168 && identical(spec$family, "sparse_wide")) {
     stopifnot(identical(z$d, spec$d), identical(z$k, spec$k), identical(z$general, FALSE),
               identical(z$reference, "oversampled consensus"),
               inherits(z$A, "dgCMatrix"), Matrix::isSymmetric(z$A, tol = 0))

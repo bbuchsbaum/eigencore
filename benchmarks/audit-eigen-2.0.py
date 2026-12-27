@@ -73,6 +73,7 @@ SEARCH_RANGE = comparison_panels(range(117, 133), COUNT_CASES)
 LONG_SEARCH = comparison_panels(range(133, 145), SIZE_CASES)
 INTEGRATED_CASES = SIZE_CASES + ("rank_a", "rank_b")
 INTEGRATED = comparison_panels(range(145, 157), INTEGRATED_CASES)
+REPLICATION = comparison_panels(range(157, 169), INTEGRATED_CASES)
 FOLLOWUP = comparison_panels((25, 26))
 VALIDATION = comparison_panels((23, 24))
 LEADING = comparison_panels((21, 22))
@@ -81,7 +82,7 @@ PANELS = {**ORIGINAL, **REPLAY, **LEADING, **VALIDATION, **FOLLOWUP, **EXTREMES,
           **EDGE, **REAL, **SIZES, **DENSE_SETUP, **DECAY, **INTERIOR, **CONCENTRATED,
           **MAGNITUDE, **DENSITY, **POWER_REPEAT, **VALIDATION_REPEAT, **DENSITY_REPEAT,
           **DENSE_BLOCKS, **GUARDED, **GUARDED_DENSITY, **SHORT_DENSE, **COUNT_RANGE,
-          **SEARCH_RANGE, **LONG_SEARCH, **INTEGRATED}
+          **SEARCH_RANGE, **LONG_SEARCH, **INTEGRATED, **REPLICATION}
 
 
 @lru_cache(maxsize=None)
@@ -163,9 +164,10 @@ def check_spectrum(panel, sample, pos, row, label):
         require((row["n"], row["k"], row["target"], row["general"], row["reference"]) ==
                 (str(n), "1", target, "FALSE", reference), f"Wrong dense count problem for {label}")
         return
-    elif any(panel in study for study in (DENSITY, DENSITY_REPEAT, GUARDED_DENSITY, LONG_SEARCH, INTEGRATED)):
-        if panel in INTEGRATED:
-            j = sample - 145
+    elif any(panel in study for study in (DENSITY, DENSITY_REPEAT, GUARDED_DENSITY, LONG_SEARCH,
+                                           INTEGRATED, REPLICATION)):
+        if panel in INTEGRATED or panel in REPLICATION:
+            j = sample - (145 if panel in INTEGRATED else 157)
             if pos in (11, 12):
                 slot = (j + j // 3) % 3
                 if pos == 11:
@@ -343,6 +345,8 @@ def main():
                        help="Check dense searches across the panel size limit on draws 117 through 132")
     group.add_argument("--long-search", action="store_const", dest="study", const=LONG_SEARCH,
                        help="Check sparse column lengths and long dense searches on draws 133 through 144")
+    group.add_argument("--replication", action="store_const", dest="study", const=REPLICATION,
+                       help="Check the four groups on independent draws 157 through 168")
     group.add_argument("--integrated", action="store_const", dest="study", const=INTEGRATED,
                        help="Check the three original gaps and higher sparse ranks on draws 145 through 156")
     group.add_argument("--sizes", action="store_const", dest="study", const=SIZES,
