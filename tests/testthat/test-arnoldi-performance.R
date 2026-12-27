@@ -373,8 +373,9 @@ test_that("Arnoldi products cover short strips, zero tails and unpadded fallback
   skip_on_cran()
   set.seed(10311)
   # Cross the 64-float and 256-row boundaries, then exceed the
-  # aligned-copy limit in each precision.
-  for (n in c(512:527, 575:577, 767:769, 1249L, 1729L)) {
+  # aligned-copy limit in each precision. Orders 1448 and 1449
+  # straddle the 16 MiB cap for an unpadded double copy.
+  for (n in c(512:527, 575:577, 767:769, 1249L, 1448:1449, 1729L)) {
     # A nonsymmetric rank-one update with extra weight on the final row.
     # Evaluate its action independently of the packed matrix.
     d <- seq(-1, 1, length.out = n)
@@ -397,8 +398,8 @@ test_that("Arnoldi products cover short strips, zero tails and unpadded fallback
           # The dot product covers 768 doubles, the stride skips 32 more.
           expect_true(cycle$native_workspace_bytes %in% (8 * c(n * n, 800 * n + 768 + 31)))
         }
-        if (n == 1249L) expect_equal(cycle$native_workspace_bytes, 8 * n * n)
-        if (n == 1729L) expect_equal(cycle$native_workspace_bytes, 0)
+        if (n %in% c(1249L, 1448L)) expect_equal(cycle$native_workspace_bytes, 8 * n * n)
+        if (n >= 1449L) expect_equal(cycle$native_workspace_bytes, 0)
       }
       V <- cycle$V
       X <- V[, seq_len(cycle$iterations), drop = FALSE]

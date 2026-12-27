@@ -8,6 +8,33 @@ returned modulus is 1 after rescaling. A missing conjugate pair has
 modulus 1.0003. An earlier complement search converged to a different
 sector with maximum modulus 0.997533 and approved the incomplete set.
 
+## Reusing the matrix during Arnoldi
+
+Both the primary search and the independent check can reuse a [packed
+matrix](../src/arnoldi_rows.h) for successive products. On arm64 with
+OpenBLAS, a supported search stores groups of sixteen rows in column
+order within each group. Two sets of sums accumulate the even and odd
+columns. An unmatched last column is added separately. Rows beyond
+the last full group use their actual length, without padding.
+
+On Linux this layout requires the [single-threaded OpenBLAS
+bindings](../src/krylov_products.h) used by the packed symmetric search.
+The Neon instructions operate on pairs of doubles in the primary
+search and on groups of four floats in the optional rounded check.
+The double copy is limited to 16 MiB. For example, a matrix of order
+1,448 fits and one of order 1,449 does not. From order 1,449 through
+2,048 the same OpenBLAS configurations instead use two original
+columns per pass over the output vector, in column order and without
+a copy. The rounded copy fits through order 2,048. After a rounded
+search the independent verifier uses the original double matrix for
+the projection and residuals.
+
+The [standalone check](../benchmarks/check-arnoldi-rows.cpp) compares
+each row against the unpacked matrix and tests the BLAS fallback with
+four threads. The [factorization tests](../tests/testthat/test-arnoldi-performance.R)
+also check that the basis solves the projected problem on both sides
+of the memory limit.
+
 ## The independent start
 
 Let the columns of `D` form a real orthonormal basis for the returned

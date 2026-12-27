@@ -17,6 +17,7 @@
 #include "krylov_products.h"
 #include "krylov_sparse.h"
 #include "arnoldi_schur.h"
+#include "arnoldi_rows.h"
 
 static Rcomplex complex_conj(Rcomplex z) {
   Rcomplex out;
@@ -1457,51 +1458,7 @@ static int arnoldi_subspace_limit(SEXP maxit_) {
   return INTEGER(maxit_)[1];
 }
 
-// On Apple silicon with OpenBLAS, stream a strip of adjacent output
-// rows. Each input supplies a single vector weight for the whole strip.
-// The matrix is packed once, within the original transpose budget.
 namespace arnoldi_rows {
-constexpr int width = 16;
-template <class T>
-inline void pack(int n, const double* __restrict__ A, double inv,
-                 T* __restrict__ out, int ld, bool strips) {
-  if (strips) {
-    for (int j = 0; j < n; j += width) {
-      const int b = std::min(width, n - j);
-      for (int i = 0; i < n; ++i) {
-        const double* part = A + i * n + j;
-        for (int r = 0; r < b; ++r) out[r] = static_cast<T>(part[r] * inv);
-        out += b;
-      }
-    }
-    return;
-  }
-  // Read adjacent pairs and write eight consecutive entries per row.
-  // Bound the number of open output rows, including the last short tile.
-  for (int i = 0; i < n; i += 256) {
-    const int end = std::min(i + 256, n);
-    int j = 0;
-    for (; j <= n - 8; j += 8) {
-      int r = i;
-      for (; r <= end - 2; r += 2) {
-        double tmp[2][8];
-        for (int b = 0; b < 8; ++b) {
-          for (int c = 0; c < 2; ++c) tmp[c][b] = A[(j + b) * n + r + c] * inv;
-        }
-        for (int c = 0; c < 2; ++c) {
-          for (int b = 0; b < 8; ++b) out[(r + c) * ld + j + b] = static_cast<T>(tmp[c][b]);
-        }
-      }
-      if (r < end) {
-        for (int b = 0; b < 8; ++b) out[r * ld + j + b] = static_cast<T>(A[(j + b) * n + r] * inv);
-      }
-    }
-    for (; j < n; ++j) {
-      for (int r = i; r < end; ++r) out[r * ld + j] = static_cast<T>(A[j * n + r] * inv);
-    }
-  }
-}
-
 // The screen always converts both vectors. A double product needs a
 // separate input only if the dot products themselves have zero tails.
 template <class T>
@@ -1543,45 +1500,20 @@ struct Rows {
   }
 };
 
-template <class T>
-inline void apply(int n, const T* __restrict__ p, const T* __restrict__ x,
-                  T* __restrict__ y) {
-  int j = 0;
-  for (; j <= n - width; j += width) {
-    T even[width] = {}, odd[width] = {};
-    int i = 0;
-    for (; i <= n - 2; i += 2) {
-      for (int r = 0; r < width; ++r) {
-        even[r] += p[r] * x[i];
-        odd[r] += p[width + r] * x[i + 1];
-      }
-      p += 2 * width;
-    }
-    for (int r = 0; r < width; ++r) y[j + r] = even[r] + odd[r];
-    if (i < n) {
-      for (int r = 0; r < width; ++r) y[j + r] += p[r] * x[i];
-      p += width;
-    }
-  }
-  // The short final strip has no padding.
-  if (j < n) {
-    std::fill(y + j, y + n, T(0));
-    for (int i = 0; i < n; ++i) {
-      for (int r = j; r < n; ++r) y[r] += *p++ * x[i];
-    }
-  }
-}
 }  // namespace arnoldi_rows
 
 // Long searches amortize a row-contiguous layout. Bound the scratch copy
 // to 16 MiB per Krylov-Schur call.
 // The probe and the primary search have separate bases and scratch space.
 struct ArnoldiDense {
+  static constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
   int n;
   const double* values;
   int ld = n;
   int before_copy = 40;
   bool transposed = false;
+  bool paired = n <= 2048 && static_cast<int64_t>(n) * n > max_entries &&
+                arnoldi_rows::supported();
   const double* strips = nullptr;
   int inner = n;
   double* padded = nullptr;
@@ -1595,10 +1527,13 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
   const int n = A->n;
   if (cols != 1 || ldx < n || ldy < n) return -1;
   const int64_t entries = static_cast<int64_t>(n) * n;
-  constexpr int64_t max_entries = (16 * 1024 * 1024) / sizeof(double);
-  if (!A->strips && !A->transposed && n >= 384 && entries <= max_entries &&
+  if (A->paired && op == EIGENCORE_TRANSPOSE_NONE && alpha == 1.0 && beta == 0.0) {
+    arnoldi_rows::column_pairs(n, A->values, x, y);
+    return 0;
+  }
+  if (!A->strips && !A->transposed && n >= 384 && entries <= ArnoldiDense::max_entries &&
       A->before_copy-- == 0) {
-    const bool strips = krylov::products() == krylov::Products::arm_openblas;
+    const bool strips = arnoldi_rows::supported();
     const arnoldi_rows::Rows<double> rows(n, A->values, 1., strips);
     if (!rows.data) return -1;
     if (strips) {
@@ -1929,7 +1864,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       if (!gemv || n < 512 || n > 2048 || asInteger(max_subspace_) >= n - dcols ||
           !real_norm::finite_scale(REAL(A_), XLENGTH(A_), peak) ||
           peak < 1e-90 || peak > 1e90) return R_NilValue;
-      const bool strips = krylov::products() == krylov::Products::arm_openblas;
+      const bool strips = arnoldi_rows::supported();
       const double scale = std::scalbn(1., std::ilogb(peak));
       const arnoldi_rows::Rows<float> rows(n, REAL(A_), 1. / scale, strips);
       if (!rows.data) return R_NilValue;
