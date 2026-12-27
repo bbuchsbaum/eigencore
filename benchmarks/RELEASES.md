@@ -1,5 +1,61 @@
 # eigencore benchmark results
 
+## 2.0.0 on 120 new problems and the original 24, 27 December 2026
+
+**Eigencore won 20 of the original 24 comparisons on Accelerate, up
+from four in the draft.** On the 120 new problems it won 92 on
+Accelerate, 87 on macOS OpenBLAS and 52 on Linux arm64 OpenBLAS.
+One problem on each system had an inconclusive certificate. It stays
+in the tables with no speed ratio.
+
+### Original problems on Accelerate
+
+| [Group](eigen-2.0.0-large-replays.csv) | [Draft wins](eigen-2.0.0.csv) | Wins vs fastest accurate choice | Wins vs best RSpectra | vs draft | vs upstream |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 | 4/4 | 1.72× | 108.38× |
+| General nonsymmetric | 1/8 | 6/8 | 6/8 | 2.38× | 3.32× |
+| Leading dense eigenvector | 1/12 | 10/12 | 12/12 | 2.14× | 5.92× |
+| **All three** | **4/24** | **20/24** | **22/24** | **2.14×** | **7.92×** |
+
+All 20 elapsed wins had margins of at least 5% and survived removing
+any one round. The CPU clock gave 19 wins. RSpectra won both sparse
+magnitude searches. PRIMME won both decaying spectra. Separately,
+eigencore won all 12 higher-rank sparse comparisons by a geometric
+mean of 1.35×.
+
+### New problems on three systems
+
+Each entry gives wins among eligible cases and the geometric mean
+of the competitor's median elapsed time divided by eigencore's.
+Above 1× favors eigencore. The first four rows use the fastest
+accurate setting per input. Settings with any inaccurate trial
+are ineligible. The same rule applies to eigencore, which also
+requires a passing certificate.
+
+| [New inputs](eigen-2.0.0-large.csv) | macOS Accelerate | macOS OpenBLAS | Linux arm64 OpenBLAS |
+|---|---:|---:|---:|
+| Triangular nonsymmetric | 21/24 · 1.51× | 21/24 · 1.49× | 18/24 · 1.28× |
+| General nonsymmetric | 34/47 · 1.20× | 36/47 · 1.22× | 23/47 · 0.97× |
+| Leading dense eigenvector | 37/48 · 1.56× | 30/48 · 0.99× | 11/48 · 0.83× |
+| **All three** | **92/119 · 1.40×** | **87/119 · 1.17×** | **52/119 · 0.96×** |
+| All vs best RSpectra | 103/119 · 1.44× | 87/119 · 1.20× | 53/119 · 0.99× |
+| All vs previous build | 78/119 · 1.04× | 99/119 · 1.06× | 118/119 · 1.39× |
+
+On draw 140 all 11 requested dense nonsymmetric roots agreed with
+LAPACK. The next root was only 2.44e−5 away in relative magnitude.
+Two probes agreed but could not resolve that gap at the required
+margin. All 57 attempts across the three systems withheld certification.
+The other 6,783 timed eigencore calls on new inputs passed.
+
+The largest improvement over the previous build came on Linux, which
+still trailed on leading dense vectors and sparse magnitude searches.
+On Accelerate eigencore beat every eligible RSpectra setting in all 48
+leading comparisons. PRIMME won 11 of the 12 decaying spectra there.
+The [summary](eigen-2.0.0-large-summary.csv) gives elapsed and CPU
+results for every family and setting. The [study record](../docs/plans/2.0.0-integration.md#larger-problems-on-three-arm64-configurations)
+covers the builds, fresh draws, separate replays, numerical checks
+and limits of the macOS complex library. All timed inputs were real.
+
 ## 2.0.0 replay of the three priority groups, 26 December 2026
 
 **Eigencore beat the fastest accurate alternative on 18 of the original
