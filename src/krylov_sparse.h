@@ -158,15 +158,18 @@ inline int apply_rows(void* impl, EigencoreTranspose op,
       workspace && ldx >= n && ldy >= n &&
       alpha == 1.0 && beta == 0.0 && n >= 512 && bytes <= (16 << 20) &&
       nnz <= static_cast<int64_t>(Rows::max_entries) * n && eigencore_thread_count() == 1) {
-    if (!rows->order && ++rows->calls == 16) {
-      // Allocate once on R's transient stack. Unwind the solver's C++
-      // buffers if any of the three R allocations fails.
-      eigencore_unwind_protect([&]() {
-        rows->group(n, workspace);
-        return R_NilValue;
-      });
-    }
-    if (rows->order) {
+    // A discarded Arnoldi start can leave allocated rows behind.
+    // Wait for the same product as on a cold search before using them.
+    if (rows->calls < 16) ++rows->calls;
+    if (rows->calls == 16) {
+      if (!rows->order) {
+        // Allocate once on R's transient stack. Unwind the solver's C++
+        // buffers if any of the three R allocations fails.
+        eigencore_unwind_protect([&]() {
+          rows->group(n, workspace);
+          return R_NilValue;
+        });
+      }
       rows->product(X, Y);
       return 0;
     }

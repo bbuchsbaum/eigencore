@@ -114,12 +114,39 @@ test_that("a real-part start uses the projected Taylor series and leaves Arnoldi
       retry <- probe(code, c(edge, 256))
       expect_false(retry$start_used)
       expect_equal(retry$matvecs, plain$matvecs + retry$start_columns)
+      expect_identical(retry$start_columns, 16L)
+      expect_identical(retry$native_workspace_bytes, plain$native_workspace_bytes)
       expect_equal(retry$V, plain$V, tolerance = 1e-12)
     }
     for (bad in list(c(1, 20), c(1, 272), c(1e-110, 16), c(1e110, 16))) {
       expect_error(probe(code, bad), "power start")
     }
   }
+})
+
+test_that("a rejected power start preserves the ordinary sparse packing schedule", {
+  set.seed(3471)
+  n <- 523L
+  A <- Matrix::rsparsematrix(n, n, 6 / n) / sqrt(6)
+  At <- Matrix::t(A)
+  D <- qr.Q(qr(matrix(rnorm(n * 5L), n)))
+  start <- rnorm(n)
+  probe <- function(m, spec = NULL) {
+    kernel <- list("csc", At@i, At@p, At@x, At@Dim, TRUE, FALSE)
+    if (!is.null(spec)) kernel[[8L]] <- spec
+    .Call(eigencore:::eigencore_arnoldi_ks_deflated, kernel, start, 6L, m,
+          2L, 1e-8, 1L, D)
+  }
+  # Four rejected products must not push an ordinary twelve-step
+  # expansion over the sixteen-product packing threshold.
+  plain <- probe(12L)
+  retry <- probe(12L, c(1e-5, 16))
+  expect_false(retry$start_used)
+  expect_identical(retry$start_columns, 4L)
+  expect_identical(plain$matvecs, 12L)
+  expect_identical(retry$matvecs, 16L)
+  expect_identical(retry$native_workspace_bytes, plain$native_workspace_bytes)
+  expect_equal(retry$V, plain$V, tolerance = 1e-12)
 })
 
 test_that("a powered confirmation cannot lose a suspect on an ordinary retry", {

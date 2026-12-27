@@ -78,6 +78,15 @@ can still be small, and a nonnormal compression can amplify rounding
 errors. A breakdown or scaling failure leaves the original start intact.
 Every attempted product counts toward the work, including rejected starts.
 
+In a complement search the switch to packed sparse rows occurs on
+the sixteenth eligible product. If the start is discarded, the ordinary
+search restarts that count. It reuses any allocated rows once it reaches
+the threshold. A rejected start can therefore cost extra products and
+storage, but cannot advance the switch. This matters on systems where
+the scalar and vector instructions round a multiply-add differently.
+The [retry checks](../tests/testthat/test-arnoldi-filter.R) exercise
+rejections both before and at the threshold.
+
 The subsequent Krylov–Schur search uses $C$ and its original spectral
 ordering. It has a separate random stream from the primary solver and its
 polynomial trial. Restoring the caller's random state is part of the check.

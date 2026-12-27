@@ -850,6 +850,12 @@ static SEXP native_krylov_schur_impl(void* impl,
     start_used = arnoldi_panel::filtered_start(
       impl, apply, n, dcols, D, V, Wbuf, dcoeff, &workspace, start_columns,
       start_edge, start_steps, target.code, start_growth);
+    if (!start_used && apply == krylov::apply_arnoldi_csc) {
+      // A rejected start must not move the first packed product of
+      // the ordinary search. Retain any allocated rows and charge
+      // every attempted product, even after a scaling failure.
+      static_cast<krylov::ArnoldiRows*>(impl)->calls = 0;
+    }
     state.matvecs += start_columns;
     state.apply_seconds += native_timer_elapsed(tm);
   }
