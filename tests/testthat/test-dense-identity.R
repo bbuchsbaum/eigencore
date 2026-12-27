@@ -1,5 +1,5 @@
 scan_dense_identity <- function(payload, src) {
-  .Call("eigencore_dense_identity", payload, src, PACKAGE = "eigencore")
+  .Call(eigencore:::eigencore_dense_identity, payload, src)
 }
 
 test_that("dense statistics preserve the full identity stream and column reductions", {
@@ -13,7 +13,7 @@ test_that("dense statistics preserve the full identity stream and column reducti
     dimnames(A) <- list(NULL, as.character(seq_len(n)))
     attr(A, "offset") <- -0
     norms <- eigencore:::col_norms(A)
-    one <- .Call("eigencore_dense_one_norm", A, PACKAGE = "eigencore")
+    one <- .Call(eigencore:::eigencore_dense_one_norm, A)
     # Start the matrix at each position in a four-word digest round.
     for (prefix in 0:3) {
       payload <- list(numeric(prefix), A, "after", -1)
@@ -104,7 +104,7 @@ test_that("cached column statistics do not follow a changed operator", {
     frob <- if (replaced) norm(M, "F") else eigencore:::residual_norm(norms)
     expect_identical(eigencore:::two_norm_upper_bound(x), frob)
     expect_identical(eigencore:::inertia_context(x)$normA,
-                     .Call("eigencore_dense_one_norm", M, PACKAGE = "eigencore"))
+                     .Call(eigencore:::eigencore_dense_one_norm, M))
   }
   check(op, A)
   other <- op
@@ -148,7 +148,7 @@ test_that("immediate dense inputs keep the ordinary plan identity and source che
     expect_identical(eigencore:::dense_lanczos_spread(op, A),
                      eigencore:::dense_lanczos_spread(ref, A))
     expect_identical(eigencore:::inertia_context(op)$normA,
-                     .Call("eigencore_dense_one_norm", A, PACKAGE = "eigencore"))
+                     .Call(eigencore:::eigencore_dense_one_norm, A))
     changed <- op
     changed$metadata$source[n, n] <- 0
     expect_false(identical(operator_identity(changed), operator_identity(op)))

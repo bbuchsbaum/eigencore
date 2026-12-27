@@ -115,8 +115,8 @@ test_that("source and sink conjugate blocks have the correct sparse supports", {
 })
 
 test_that("invalid CSC pointers cannot reach triangular substitution", {
-  probe <- function(i, p) .Call("eigencore_csc_triangular", i, p, c(1, 2),
-                               1L, 0L, 2L, PACKAGE = "eigencore")
+  probe <- function(i, p) .Call(eigencore:::eigencore_csc_triangular, i, p, c(1, 2),
+                               1L, 0L, 2L)
   expect_error(probe(0:1, c(0L, 3L, 2L)), "pointers")
   expect_error(probe(0:1, c(0L, -1L, 2L)), "pointers")
   expect_error(probe(c(1L, 0L), c(0L, 2L, 2L)), "index")
@@ -172,8 +172,8 @@ test_that("complex sparse certificates measure the submitted vector on either si
   U[8:17, ] <- V[1:10, c(1L, 2L, 2L)]
   expect_equal(eigencore:::ritz_overlap(U, U, TRUE), Conj(t(U)) %*% U)
   expect_equal(eigencore:::ritz_overlap(U, U), t(U) %*% U)
-  expect_error(.Call("eigencore_csc_ritz_norms", 1:2, 0:2, c(1, 2),
-                     c(2L, 2L), vals, V[1:2, ], FALSE, PACKAGE = "eigencore"),
+  expect_error(.Call(eigencore:::eigencore_csc_ritz_norms, 1:2, 0:2, c(1, 2),
+                     c(2L, 2L), vals, V[1:2, ], FALSE),
                "row indices")
 })
 
@@ -217,8 +217,8 @@ test_that("sparse certificates retain isolated entries and last-row conjugacy di
 
 test_that("sparse symmetry checks every column before rejecting a missing transpose", {
   symmetric <- function(i, x = rep(1, length(i))) {
-    .Call("eigencore_csc_is_symmetric", i, c(0L, 1L, 1L, 3L), x, c(3L, 3L),
-          0, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_csc_is_symmetric, i, c(0L, 1L, 1L, 3L), x, c(3L, 3L),
+          0)
   }
   # A[2,1] has no transpose partner. An empty column separates the two runs.
   expect_false(symmetric(c(1L, 0L, 1L)))
@@ -422,7 +422,7 @@ test_that("sparse symmetry distinguishes row inversions from column boundaries",
   # columns must count as one transition even if the pointers repeat.
   sym <- function(i, p, x, tol = 0) {
     n <- length(p) - 1L
-    .Call("eigencore_csc_is_symmetric", i, p, x, c(n, n), tol, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_csc_is_symmetric, i, p, x, c(n, n), tol)
   }
   for (nz in c(255L, 256L, 257L, 263L, 264L)) {
     i <- c(seq_len(nz - 2L), 0L, 1L)

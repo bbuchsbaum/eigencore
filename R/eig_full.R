@@ -364,8 +364,7 @@ eig_full_is_hermitian <- function(A, tol = sqrt(.Machine$double.eps)) {
     scale <- max(1, Mod(A))
     return(max(Mod(A - Conj(t(A)))) <= tol * scale)
   }
-  isTRUE(.Call("eigencore_dense_is_symmetric", as.matrix(A), as.numeric(tol),
-               PACKAGE = "eigencore"))
+  isTRUE(.Call(eigencore_dense_is_symmetric, as.matrix(A), as.numeric(tol)))
 }
 
 #' @keywords internal

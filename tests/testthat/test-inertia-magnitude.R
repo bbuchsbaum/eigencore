@@ -28,8 +28,7 @@ test_that("a rounded factor must fit its recorded diagonal allowance", {
 
 test_that("deflated Cholesky reports the trace and smallest squared pivot", {
   factor_stats <- function(A, X, sign, shift, gamma) {
-    .Call("eigencore_dense_deflated_cholesky", A, X, sign, shift, gamma,
-          PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_dense_deflated_cholesky, A, X, sign, shift, gamma)
   }
   set.seed(489L)
   # Include a power of two and an odd leading dimension in the range

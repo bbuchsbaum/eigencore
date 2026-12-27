@@ -81,7 +81,7 @@ test_that("a missing component basis retains the frozen Lanczos fallback", {
 
 test_that("component discovery rejects invalid input and separated scales", {
   scan <- function(i, p, x, s = 1L) .Call(
-    "eigencore_csc_edge_components", i, p, x, s, PACKAGE = "eigencore"
+    eigencore:::eigencore_csc_edge_components, i, p, x, s
   )
   expect_error(scan(2L, c(0L, 1L), 1), "component row")
   expect_error(scan(0L, c(0L, 2L, 1L), 1), "component pointers")
@@ -228,8 +228,7 @@ test_that("an inaccurate walk basis is rejected and its work is retained", {
 
 test_that("reversible CSC inspection validates storage before pairing entries", {
   probe <- function(i, p) {
-    .Call("eigencore_csc_reversible", i, p, rep(1, length(i)), TRUE,
-          PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_csc_reversible, i, p, rep(1, length(i)), TRUE)
   }
   expect_error(probe(0:1, c(0L, 3L, 2L)), "pointers")
   expect_error(probe(c(0L, 2L), 0:2), "row")

@@ -53,7 +53,7 @@ test_that("complex dense operator uses native zgemm block apply", {
 })
 
 test_that("native dense apply rejects dimensions beyond LP64 BLAS integer range", {
-  status <- .Call("eigencore_dense_apply_int_guard_check", PACKAGE = "eigencore")
+  status <- .Call(eigencore:::eigencore_dense_apply_int_guard_check)
 
   expect_equal(status[["oversized_rows"]], -2L)
   expect_equal(status[["oversized_block_cols"]], -2L)

@@ -466,34 +466,31 @@ native_arnoldi_cycle <- function(op, start, m) {
   kernel <- native_arnoldi_kernel(op)
   if (identical(kernel$kind, "dense")) {
     return(.Call(
-      "eigencore_arnoldi_dense_cycle",
+      eigencore_arnoldi_dense_cycle,
       kernel$matrix,
       as.numeric(start),
-      as.integer(m),
-      PACKAGE = "eigencore"
+      as.integer(m)
     ))
   }
   if (identical(kernel$kind, "csc")) {
     source <- kernel$matrix
     return(.Call(
-      "eigencore_arnoldi_csc_cycle",
+      eigencore_arnoldi_csc_cycle,
       source@i,
       source@p,
       source@x,
       source@Dim,
       as.numeric(start),
-      as.integer(m),
-      PACKAGE = "eigencore"
+      as.integer(m)
     ))
   }
   if (native_matrix_free_arnoldi_available(op)) {
     return(.Call(
-      "eigencore_arnoldi_r_operator_cycle",
+      eigencore_arnoldi_r_operator_cycle,
       as.integer(op$dim),
       op$apply,
       as.numeric(start),
-      as.integer(m),
-      PACKAGE = "eigencore"
+      as.integer(m)
     ))
   }
   stop("native Arnoldi requires a dense double, dgCMatrix, or real matrix-free operator.", call. = FALSE)
@@ -519,7 +516,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
   target_values <- if (length(target_values)) as.complex(target_values) else NULL
   if (identical(kernel$kind, "dense")) {
     return(.Call(
-      "eigencore_arnoldi_ks_dense",
+      eigencore_arnoldi_ks_dense,
       kernel$matrix,
       as.numeric(start),
       as.integer(k),
@@ -527,8 +524,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       code,
       target_values,
       tol,
-      maxit,
-      PACKAGE = "eigencore"
+      maxit
     ))
   }
   if (identical(kernel$kind, "csc")) {
@@ -537,7 +533,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       stop("native Krylov-Schur Arnoldi requires a dgCMatrix transpose.", call. = FALSE)
     }
     return(.Call(
-      "eigencore_arnoldi_ks_csc",
+      eigencore_arnoldi_ks_csc,
       source@i,
       source@p,
       source@x,
@@ -549,13 +545,12 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       code,
       target_values,
       tol,
-      maxit,
-      PACKAGE = "eigencore"
+      maxit
     ))
   }
   if (native_matrix_free_arnoldi_available(op)) {
     return(.Call(
-      "eigencore_arnoldi_ks_r_operator",
+      eigencore_arnoldi_ks_r_operator,
       as.integer(op$dim),
       op$apply,
       as.numeric(start),
@@ -564,8 +559,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       code,
       target_values,
       tol,
-      maxit,
-      PACKAGE = "eigencore"
+      maxit
     ))
   }
   stop("native Arnoldi requires a dense double, dgCMatrix, or real matrix-free operator.", call. = FALSE)
@@ -574,44 +568,40 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
 #' @keywords internal
 native_arnoldi_projected_ritz <- function(cycle) {
   .Call(
-    "eigencore_arnoldi_ritz",
+    eigencore_arnoldi_ritz,
     cycle$V,
     cycle$H,
-    as.integer(cycle$iterations),
-    PACKAGE = "eigencore"
+    as.integer(cycle$iterations)
   )
 }
 
 #' @keywords internal
 native_arnoldi_ritz_coefficients <- function(cycle) {
   .Call(
-    "eigencore_arnoldi_ritz_coefficients",
+    eigencore_arnoldi_ritz_coefficients,
     cycle$H,
-    as.integer(cycle$iterations),
-    PACKAGE = "eigencore"
+    as.integer(cycle$iterations)
   )
 }
 
 #' @keywords internal
 native_arnoldi_ritz_vectors <- function(cycle, coefficients) {
   .Call(
-    "eigencore_arnoldi_ritz_vectors",
+    eigencore_arnoldi_ritz_vectors,
     cycle$V,
     as.integer(cycle$iterations),
-    as.matrix(coefficients) + 0i,
-    PACKAGE = "eigencore"
+    as.matrix(coefficients) + 0i
   )
 }
 
 #' @keywords internal
 native_arnoldi_refined_ritz_vectors <- function(cycle, values) {
   .Call(
-    "eigencore_arnoldi_refined_ritz",
+    eigencore_arnoldi_refined_ritz,
     cycle$V,
     cycle$H,
     as.integer(cycle$iterations),
-    as.complex(values),
-    PACKAGE = "eigencore"
+    as.complex(values)
   )
 }
 

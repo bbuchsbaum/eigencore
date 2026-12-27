@@ -8,11 +8,11 @@ worst <- 0
 check <- function(A, components) {
   n <- nrow(A)
   k <- min(4L, n)
-  dense <- .Call("eigencore_dense_triangular", A, k, 0L, 2L, PACKAGE = "eigencore")
+  dense <- .Call(eigencore:::eigencore_dense_triangular, A, k, 0L, 2L)
   rows <- which(A != 0, arr.ind = TRUE)
   ptr <- as.integer(c(0, cumsum(tabulate(rows[, 2L], n))))
-  sparse <- .Call("eigencore_csc_triangular", rows[, 1L] - 1L, ptr, A[rows],
-                  k, 0L, 2L, PACKAGE = "eigencore")
+  sparse <- .Call(eigencore:::eigencore_csc_triangular, rows[, 1L] - 1L, ptr, A[rows],
+                  k, 0L, 2L)
   if (is.null(components)) {
     stopifnot(is.null(dense), is.null(sparse))
     rejected <<- rejected + 1L

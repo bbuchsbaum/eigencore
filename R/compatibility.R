@@ -344,11 +344,11 @@ compat_symmetric_input <- function(A, lower) {
     if (is.double(A) && !is.object(A)) {
       # The selected triangle already establishes both finiteness and
       # exact symmetry. Preserve ordinary dispatch for classed matrices.
-      x <- .Call("eigencore_dense_from_triangle", A, isTRUE(lower), PACKAGE = "eigencore")
+      x <- .Call(eigencore_dense_from_triangle, A, isTRUE(lower))
       return(dense_double_operator(x, TRUE, TRUE))
     }
     if (is.double(A) &&
-        isTRUE(.Call("eigencore_dense_is_symmetric", A, 0, PACKAGE = "eigencore"))) {
+        isTRUE(.Call(eigencore_dense_is_symmetric, A, 0))) {
       return(A)
     }
     mirror <- Conj(t(A))

@@ -10,13 +10,12 @@ native_block_golub_kahan_ritz <- function(V, AV, rank, target = largest(),
   AV <- as.matrix(AV)
   active_cols <- as.integer(active_cols %||% ncol(V))
   .Call(
-    "eigencore_block_golub_kahan_ritz",
+    eigencore_block_golub_kahan_ritz,
     V,
     AV,
     as.integer(rank),
     as.integer(native_svd_target_kind(target)),
-    active_cols,
-    PACKAGE = "eigencore"
+    active_cols
   )
 }
 
@@ -57,45 +56,41 @@ native_block_golub_kahan_basis <- function(op, max_subspace, block = NULL,
     A <- op$metadata$matrix
     if (is.null(start_av)) {
       .Call(
-        "eigencore_block_golub_kahan_csc_basis",
+        eigencore_block_golub_kahan_csc_basis,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
         methods::slot(A, "Dim"),
         as.integer(max_subspace),
-        start,
-        PACKAGE = "eigencore"
+        start
       )
     } else {
       .Call(
-        "eigencore_block_golub_kahan_csc_basis_cached",
+        eigencore_block_golub_kahan_csc_basis_cached,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
         methods::slot(A, "Dim"),
         as.integer(max_subspace),
         start,
-        start_av,
-        PACKAGE = "eigencore"
+        start_av
       )
     }
   } else if (is.matrix(source) && is.double(source)) {
     if (is.null(start_av)) {
       .Call(
-        "eigencore_block_golub_kahan_dense_basis",
+        eigencore_block_golub_kahan_dense_basis,
         source,
         as.integer(max_subspace),
-        start,
-        PACKAGE = "eigencore"
+        start
       )
     } else {
       .Call(
-        "eigencore_block_golub_kahan_dense_basis_cached",
+        eigencore_block_golub_kahan_dense_basis_cached,
         source,
         as.integer(max_subspace),
         start,
-        start_av,
-        PACKAGE = "eigencore"
+        start_av
       )
     }
   } else {
@@ -143,7 +138,7 @@ native_block_golub_kahan_fit <- function(op, max_subspace, rank,
     A <- op$metadata$matrix
     if (is.null(start_av)) {
       .Call(
-        "eigencore_block_golub_kahan_csc_fit",
+        eigencore_block_golub_kahan_csc_fit,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -151,12 +146,11 @@ native_block_golub_kahan_fit <- function(op, max_subspace, rank,
         as.integer(max_subspace),
         start,
         as.integer(rank),
-        target_kind,
-        PACKAGE = "eigencore"
+        target_kind
       )
     } else {
       .Call(
-        "eigencore_block_golub_kahan_csc_fit_cached",
+        eigencore_block_golub_kahan_csc_fit_cached,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -165,31 +159,28 @@ native_block_golub_kahan_fit <- function(op, max_subspace, rank,
         start,
         as.integer(rank),
         target_kind,
-        start_av,
-        PACKAGE = "eigencore"
+        start_av
       )
     }
   } else if (is.matrix(source) && is.double(source)) {
     if (is.null(start_av)) {
       .Call(
-        "eigencore_block_golub_kahan_dense_fit",
+        eigencore_block_golub_kahan_dense_fit,
         source,
         as.integer(max_subspace),
         start,
         as.integer(rank),
-        target_kind,
-        PACKAGE = "eigencore"
+        target_kind
       )
     } else {
       .Call(
-        "eigencore_block_golub_kahan_dense_fit_cached",
+        eigencore_block_golub_kahan_dense_fit_cached,
         source,
         as.integer(max_subspace),
         start,
         as.integer(rank),
         target_kind,
-        start_av,
-        PACKAGE = "eigencore"
+        start_av
       )
     }
   } else {
@@ -361,7 +352,7 @@ native_block_golub_kahan_retained_cycle_svd <- function(op, rank,
     if (identical(storage, "dgCMatrix")) {
       A <- op$metadata$matrix
       .Call(
-        "eigencore_block_golub_kahan_csc_retained_cycle",
+        eigencore_block_golub_kahan_csc_retained_cycle,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -375,12 +366,11 @@ native_block_golub_kahan_retained_cycle_svd <- function(op, rank,
         as.numeric(norm_info$value),
         as.numeric(tol),
         as.logical(use_retained_av_cache),
-        as.logical(retained_deflation),
-        PACKAGE = "eigencore"
+        as.logical(retained_deflation)
       )
     } else if (is.matrix(source) && is.double(source)) {
       .Call(
-        "eigencore_block_golub_kahan_dense_retained_cycle",
+        eigencore_block_golub_kahan_dense_retained_cycle,
         source,
         as.integer(abi$max_subspace_sequence[[1L]]),
         start,
@@ -391,8 +381,7 @@ native_block_golub_kahan_retained_cycle_svd <- function(op, rank,
         as.numeric(norm_info$value),
         as.numeric(tol),
         as.logical(use_retained_av_cache),
-        as.logical(retained_deflation),
-        PACKAGE = "eigencore"
+        as.logical(retained_deflation)
       )
     } else {
       stop("Native retained block Golub-Kahan cycle currently supports dense double matrices and dgCMatrix operators only.",

@@ -17,10 +17,10 @@ test_that("the dense inertia scale is the maximum absolute column sum", {
     }
   }
   large <- matrix(.Machine$double.xmax, 513L, 2L)
-  expect_null(.Call("eigencore_dense_one_norm", large, PACKAGE = "eigencore"))
+  expect_null(.Call(eigencore:::eigencore_dense_one_norm, large))
   expect_identical(eigencore:::inertia_norm1(list(kind = "dense", matrix = large)),
                    norm(large, "O"))
-  expect_error(.Call("eigencore_dense_one_norm", 1:5, PACKAGE = "eigencore"),
+  expect_error(.Call(eigencore:::eigencore_dense_one_norm, 1:5),
                "double matrix")
 })
 

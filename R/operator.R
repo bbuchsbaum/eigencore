@@ -473,7 +473,7 @@ print.eigencore_operator <- function(x, ...) {
 #' when the native build rejects the spec.
 new_native_composite_kernel <- function(spec) {
   ptr <- tryCatch(
-    .Call("eigencore_composite_operator_build", spec, PACKAGE = "eigencore"),
+    .Call(eigencore_composite_operator_build, spec),
     error = function(e) NULL
   )
   if (is.null(ptr)) {
@@ -499,14 +499,13 @@ native_composite_block_apply <- function(kernel, X, alpha = 1, beta = 0,
   alpha <- as.numeric(alpha)
   beta <- as.numeric(beta)
   adjoint <- isTRUE(adjoint)
-  out <- .Call("eigencore_composite_block_apply", kernel$ptr, X, alpha, beta,
-               Y, adjoint, PACKAGE = "eigencore")
+  out <- .Call(eigencore_composite_block_apply, kernel$ptr, X, alpha, beta,
+               Y, adjoint)
   if (is.null(out)) {
     # Pointer cleared by serialisation: rebuild it from the spec.
-    kernel$ptr <- .Call("eigencore_composite_operator_build", kernel$spec,
-                        PACKAGE = "eigencore")
-    out <- .Call("eigencore_composite_block_apply", kernel$ptr, X, alpha,
-                 beta, Y, adjoint, PACKAGE = "eigencore")
+    kernel$ptr <- .Call(eigencore_composite_operator_build, kernel$spec)
+    out <- .Call(eigencore_composite_block_apply, kernel$ptr, X, alpha,
+                 beta, Y, adjoint)
   }
   out
 }
@@ -584,14 +583,13 @@ dense_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, transpose = F
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_dense_block_apply",
+    eigencore_dense_block_apply,
     A,
     X,
     as.numeric(alpha),
     as.numeric(beta),
     Y,
-    isTRUE(transpose),
-    PACKAGE = "eigencore"
+    isTRUE(transpose)
   )
 }
 
@@ -606,14 +604,13 @@ complex_dense_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, adjoi
     Y <- Y + 0i
   }
   .Call(
-    "eigencore_dense_complex_block_apply",
+    eigencore_dense_complex_block_apply,
     A,
     X,
     as.complex(alpha),
     as.complex(beta),
     Y,
-    isTRUE(adjoint),
-    PACKAGE = "eigencore"
+    isTRUE(adjoint)
   )
 }
 
@@ -622,7 +619,7 @@ csc_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, transpose = FAL
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_csc_block_apply",
+    eigencore_csc_block_apply,
     methods::slot(A, "i"),
     methods::slot(A, "p"),
     methods::slot(A, "x"),
@@ -631,19 +628,17 @@ csc_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, transpose = FAL
     as.numeric(alpha),
     as.numeric(beta),
     Y,
-    isTRUE(transpose),
-    PACKAGE = "eigencore"
+    isTRUE(transpose)
   )
 }
 
 #' @keywords internal
 csc_column_moments <- function(A) {
   .Call(
-    "eigencore_csc_column_moments",
+    eigencore_csc_column_moments,
     methods::slot(A, "p"),
     methods::slot(A, "x"),
-    methods::slot(A, "Dim"),
-    PACKAGE = "eigencore"
+    methods::slot(A, "Dim")
   )
 }
 
@@ -719,15 +714,14 @@ diagonal_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL) {
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_diagonal_block_apply",
+    eigencore_diagonal_block_apply,
     methods::slot(A, "x"),
     methods::slot(A, "Dim"),
     identical(methods::slot(A, "diag"), "U"),
     X,
     as.numeric(alpha),
     as.numeric(beta),
-    Y,
-    PACKAGE = "eigencore"
+    Y
   )
 }
 
@@ -761,12 +755,11 @@ diagonal_matrix_as_operator <- function(x) {
 native_apply_noalloc_check <- function(kind, A, X) {
   Y <- matrix(0, nrow(A), ncol(X))
   .Call(
-    "eigencore_native_apply_noalloc_check",
+    eigencore_native_apply_noalloc_check,
     kind,
     A,
     as.matrix(X),
-    Y,
-    PACKAGE = "eigencore"
+    Y
   )
 }
 
@@ -815,7 +808,7 @@ operator_source_matrix <- function(A) {
 #' Finiteness and symmetry of a double matrix in one native pass: returns
 #' c(all_finite, is_symmetric, exactly_symmetric) using the relative tolerance.
 dense_finite_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
-  .Call("eigencore_dense_finite_symmetric", x, as.numeric(tol), PACKAGE = "eigencore")
+  .Call(eigencore_dense_finite_symmetric, x, as.numeric(tol))
 }
 
 #' @keywords internal
@@ -829,8 +822,8 @@ is_square_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
       return(TRUE)
     }
     if (inherits(x, "dgCMatrix")) {
-      return(.Call("eigencore_csc_is_symmetric", x@i, x@p, x@x, x@Dim,
-                   as.double(tol), PACKAGE = "eigencore"))
+      return(.Call(eigencore_csc_is_symmetric, x@i, x@p, x@x, x@Dim,
+                   as.double(tol)))
     }
     # A positive Matrix::isSymmetric tolerance may be applied to a
     # relative error. Multiplying it by the data scale then accepts even
@@ -842,7 +835,7 @@ is_square_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
     return(isTRUE(Matrix::norm(x - Matrix::t(x), type = "M") / scale <= tol))
   }
   if (is.matrix(x) && is.double(x)) {
-    return(isTRUE(.Call("eigencore_dense_is_symmetric", x, as.numeric(tol), PACKAGE = "eigencore")))
+    return(isTRUE(.Call(eigencore_dense_is_symmetric, x, as.numeric(tol))))
   }
   if (is.matrix(x) && is.complex(x)) {
     # isSymmetric.matrix() goes through all.equal(), which switches to an

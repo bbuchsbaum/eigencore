@@ -6,8 +6,8 @@ stopifnot(length(args) == 1L, !file.exists(args[1L]),
           dirname(find.package("eigencore")) == normalizePath(Sys.getenv("R_LIBS")))
 cat(find.package("eigencore"), sessionInfo()$BLAS, "\n")
 set.seed(8319312L)
-scan <- function(x, A) .Call("eigencore_dense_identity", x, A, PACKAGE = "eigencore")
-exact <- function(x, A) .Call("eigencore_dense_exact_identity", x, A, PACKAGE = "eigencore")
+scan <- function(x, A) .Call(eigencore:::eigencore_dense_identity, x, A)
+exact <- function(x, A) .Call(eigencore:::eigencore_dense_exact_identity, x, A)
 hash <- eigencore:::stable_raw_hash
 same <- function(x, y) identical(x, y, num.eq = FALSE, single.NA = FALSE)
 
@@ -23,7 +23,7 @@ run <- function(n) {
   A[cbind(i, n + 1L - i)] <- -0
   if (n %% 2L == 0L) A <- A + t(A)
   norms <- eigencore:::col_norms(A)
-  one <- .Call("eigencore_dense_one_norm", A, PACKAGE = "eigencore")
+  one <- .Call(eigencore:::eigencore_dense_one_norm, A)
   d <- character(4L)
   for (j in 0:3) {
     x <- list(numeric(j), list(A = A), after = c(NA_real_, NaN, -0, Inf, -Inf, pi))

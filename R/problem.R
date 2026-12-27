@@ -831,7 +831,7 @@ auto_smallest_ldl_shift_invert <- function(problem, method) {
     operator_memoised_value(problem$A, "smallest_ldl_cost", {
       M <- methods::as(Matrix::forceSymmetric(methods::as(A, "CsparseMatrix"), uplo = "U"),
                        "CsparseMatrix")
-      a <- .Call("eigencore_cholmod_analyze", M, PACKAGE = "eigencore")
+      a <- .Call(eigencore_cholmod_analyze, M)
       list(lnz = a[["lnz"]], flops = a[["flops"]], nnz = length(methods::slot(M, "x")))
     }),
     error = function(e) NULL

@@ -162,8 +162,8 @@ test_that("restarted complement solves preserve the projected matrix equation", 
   for (m in c(17L, 56L, 96L, 97L)) {
     scale <- switch(as.character(m), "17" = 2^-550, "56" = 2^550, 1)
     cycle <- .Call(
-      "eigencore_arnoldi_ks_deflated", list("dense", A * scale), start,
-      4L, m, 2L, 1e-12, 4L, D, PACKAGE = "eigencore"
+      eigencore:::eigencore_arnoldi_ks_deflated, list("dense", A * scale), start,
+      4L, m, 2L, 1e-12, 4L, D
     )
     V <- cycle$V
     AX <- A %*% V[, seq_len(cycle$iterations), drop = FALSE]

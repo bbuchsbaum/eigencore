@@ -672,20 +672,18 @@ dense_generalized_spd_eigen <- function(A, B, vectors = TRUE) {
 #' @keywords internal
 native_dense_generalized_spd_eigen <- function(A, B) {
   .Call(
-    "eigencore_dense_generalized_spd_eigen",
+    eigencore_dense_generalized_spd_eigen,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 
 #' @keywords internal
 native_dense_generalized_pencil_eigen <- function(A, B) {
   .Call(
-    "eigencore_dense_generalized_pencil_eigen",
+    eigencore_dense_generalized_pencil_eigen,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 
@@ -693,19 +691,17 @@ native_dense_generalized_pencil_eigen <- function(A, B) {
 native_dense_complex_generalized_hpd_eigen <- function(A, B) {
   # Cholesky reduction + zheev yields B-orthonormal vectors even for repeated
   # eigenvalues; zggev vectors are only B-normalized column by column.
-  .Call("eigencore_dense_complex_generalized_hpd_eigen",
+  .Call(eigencore_dense_complex_generalized_hpd_eigen,
         eig_full_as_complex_matrix(as.matrix(A)),
-        eig_full_as_complex_matrix(as.matrix(B)),
-        PACKAGE = "eigencore")
+        eig_full_as_complex_matrix(as.matrix(B)))
 }
 
 #' @keywords internal
 native_dense_complex_generalized_pencil_eigen <- function(A, B) {
   .Call(
-    "eigencore_dense_complex_generalized_pencil_eigen",
+    eigencore_dense_complex_generalized_pencil_eigen,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 
@@ -1173,29 +1169,27 @@ native_dense_symmetric_eigen <- function(A, vectors = TRUE) {
   # dsyevr (MRRR, the driver base eigen() uses), ascending values; dsyev only
   # as an internal-failure fallback (`driver` says which ran). With
   # vectors = FALSE only eigenvalues are computed and `vectors` is NULL.
-  .Call("eigencore_dense_symmetric_eigen", as.matrix(A), isTRUE(vectors),
-        PACKAGE = "eigencore")
+  .Call(eigencore_dense_symmetric_eigen, as.matrix(A), isTRUE(vectors))
 }
 
 #' @keywords internal
 native_dense_symmetric_eigen_dsyev <- function(A) {
-  .Call("eigencore_dense_symmetric_eigen_dsyev", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_symmetric_eigen_dsyev, as.matrix(A))
 }
 
 #' @keywords internal
 native_dense_symmetric_eigen_dsyevd <- function(A) {
-  .Call("eigencore_dense_symmetric_eigen_dsyevd", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_symmetric_eigen_dsyevd, as.matrix(A))
 }
 
 #' @keywords internal
 native_dense_symmetric_eigen_selected <- function(A, k, target, vectors = TRUE) {
   .Call(
-    "eigencore_dense_symmetric_eigen_selected",
+    eigencore_dense_symmetric_eigen_selected,
     as.matrix(A),
     as.integer(k),
     as.integer(lanczos_target_kind(target)),
-    isTRUE(vectors),
-    PACKAGE = "eigencore"
+    isTRUE(vectors)
   )
 }
 
@@ -1204,15 +1198,14 @@ native_dense_complex_hermitian_eigen <- function(A, vectors = TRUE) {
   # zheev returns ascending real values and unitary vectors, so repeated
   # eigenvalues keep an orthonormal eigenbasis (zgeev does not). R's LAPACK
   # header does not declare zheevr, so the MRRR driver is real-only.
-  .Call("eigencore_dense_complex_hermitian_eigen",
+  .Call(eigencore_dense_complex_hermitian_eigen,
         eig_full_as_complex_matrix(as.matrix(A)),
-        isTRUE(vectors),
-        PACKAGE = "eigencore")
+        isTRUE(vectors))
 }
 
 #' @keywords internal
 native_dense_complex_general_eigen <- function(A) {
-  .Call("eigencore_dense_complex_general_eigen", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_complex_general_eigen, as.matrix(A))
 }
 
 #' @keywords internal
@@ -1228,12 +1221,12 @@ should_use_native_dense_svd <- function(problem, method) {
 native_dense_svd <- function(A) {
   # Thin SVD by dgesdd (divide and conquer, as base svd()); dgesvd only when
   # dgesdd fails to converge. `driver` records which LAPACK routine ran.
-  .Call("eigencore_dense_svd", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_svd, as.matrix(A))
 }
 
 #' @keywords internal
 native_dense_complex_svd <- function(A) {
-  .Call("eigencore_dense_complex_svd", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_complex_svd, as.matrix(A))
 }
 
 #' @keywords internal

@@ -477,12 +477,12 @@ nonsym_deflated_probe <- function(op, Q, kind, tol, controls, stream = 0L) {
     }
   }
   search <- function(kernel) .Call(
-    "eigencore_arnoldi_ks_deflated", kernel, as.numeric(start),
+    eigencore_arnoldi_ks_deflated, kernel, as.numeric(start),
     as.integer(wanted), as.integer(m),
     arnoldi_target_code(nonsym_completeness_target(kind)),
     as.numeric(max(tol, 100 * .Machine$double.eps)),
     as.integer(if (exhausted) 1L else c(controls$restarts, controls$growth_limit)),
-    Q, PACKAGE = "eigencore"
+    Q
   )
   cycle <- screen <- NULL
   extra <- blocks <- restarts <- 0L

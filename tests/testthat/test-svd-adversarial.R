@@ -1164,7 +1164,7 @@ test_that("retained IRLBA LBD scout state matches the native ABI orientation", {
 
   active_wide <- Matrix::t(wide)
   out <- .Call(
-    "eigencore_irlba_lbd_csc_retained",
+    eigencore:::eigencore_irlba_lbd_csc_retained,
     active_wide@i, active_wide@p, active_wide@x, as.integer(active_wide@Dim),
     state$initial_start,
     state$retained_right_subspace,
@@ -1173,8 +1173,7 @@ test_that("retained IRLBA LBD scout state matches the native ABI orientation", {
     state$beta,
     state$restart_random_tail,
     abi$work, abi$retained, 1L, abi$rank,
-    abi$target_kind, 1e-8, 1L, NA_integer_,
-    PACKAGE = "eigencore"
+    abi$target_kind, 1e-8, 1L, NA_integer_
   )
   expect_equal(length(out$d), 5L)
   expect_true(is.data.frame(out$attempt_history))
@@ -1182,14 +1181,9 @@ test_that("retained IRLBA LBD scout state matches the native ABI orientation", {
 })
 
 test_that("retained IRLBA LBD native ABI entry points are registered", {
-  dense_info <- getNativeSymbolInfo(
-    "eigencore_irlba_lbd_dense_retained",
-    PACKAGE = "eigencore"
-  )
-  csc_info <- getNativeSymbolInfo(
-    "eigencore_irlba_lbd_csc_retained",
-    PACKAGE = "eigencore"
-  )
+  routines <- getDLLRegisteredRoutines(getLoadedDLLs()[["eigencore"]])$.Call
+  dense_info <- routines[["eigencore_irlba_lbd_dense_retained"]]
+  csc_info <- routines[["eigencore_irlba_lbd_csc_retained"]]
 
   # + thick_restarts budget (C42)
   expect_equal(dense_info$numParameters, 15L)
@@ -1203,17 +1197,15 @@ test_that("retained IRLBA LBD native ABI entry points are registered", {
   beta <- numeric(4L)
   tails <- matrix(c(0, 0, 1, 0, 0, 0, 0, 1), 4L, 2L)
   dense_out <- .Call(
-    "eigencore_irlba_lbd_dense_retained",
+    eigencore:::eigencore_irlba_lbd_dense_retained,
     dense, start, right, left, alpha, beta, tails,
-    4L, 2L, 1L, 2L, 1L, 1e-8, 1L, NA_integer_,
-    PACKAGE = "eigencore"
+    4L, 2L, 1L, 2L, 1L, 1e-8, 1L, NA_integer_
   )
   csc_out <- .Call(
-    "eigencore_irlba_lbd_csc_retained",
+    eigencore:::eigencore_irlba_lbd_csc_retained,
     csc@i, csc@p, csc@x, as.integer(csc@Dim),
     start, right, left, alpha, beta, tails,
-    4L, 2L, 1L, 2L, 1L, 1e-8, 1L, NA_integer_,
-    PACKAGE = "eigencore"
+    4L, 2L, 1L, 2L, 1L, 1e-8, 1L, NA_integer_
   )
   expect_equal(dense_out$d, c(6, 4), tolerance = 1e-10)
   expect_equal(csc_out$d, c(6, 4), tolerance = 1e-10)

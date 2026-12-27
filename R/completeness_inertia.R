@@ -554,8 +554,7 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
     sign <- signs[[i]]
     X <- if (both) vectors[, sign * values < 0, drop = FALSE] else vectors
     out <- tryCatch(
-      .Call("eigencore_dense_deflated_cholesky", ctx$A, X, sign, s, gamma,
-            PACKAGE = "eigencore"),
+      .Call(eigencore_dense_deflated_cholesky, ctx$A, X, sign, s, gamma),
       error = function(e) NULL
     )
     if (is.null(out)) {

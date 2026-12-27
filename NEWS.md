@@ -7,6 +7,10 @@ eigenvalue counting, interval targets and complex Hermitian solvers.
 
 ## Breaking changes
 
+* **Registered native calls.** The DLL now requires a registered symbol
+  object for every native call. Code that calls internal routines by name
+  with `.Call("eigencore_...", PACKAGE = "eigencore")` will fail. Use the
+  exported R functions. Their signatures are unchanged by this update.
 * **Strict `certificate$passed`.** `passed` is now `TRUE` only when the
   residuals are certified *and* the target check passed (`certificate$target_completeness` is `"exact"`,
   `"inertia_verified"`, `"probed"` or `"repaired"`). Previously a result

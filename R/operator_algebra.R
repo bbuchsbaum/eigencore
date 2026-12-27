@@ -414,7 +414,7 @@ csc_centered_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL,
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_csc_centered_block_apply",
+    eigencore_csc_centered_block_apply,
     methods::slot(A, "i"),
     methods::slot(A, "p"),
     methods::slot(A, "x"),
@@ -427,8 +427,7 @@ csc_centered_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL,
     as.numeric(alpha),
     as.numeric(beta),
     Y,
-    isTRUE(transpose),
-    PACKAGE = "eigencore"
+    isTRUE(transpose)
   )
 }
 
@@ -439,7 +438,7 @@ csc_centered_scaled_block_apply <- function(
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_csc_centered_scaled_block_apply",
+    eigencore_csc_centered_scaled_block_apply,
     methods::slot(A, "i"),
     methods::slot(A, "p"),
     methods::slot(A, "x"),
@@ -450,8 +449,7 @@ csc_centered_scaled_block_apply <- function(
     as.numeric(alpha),
     as.numeric(beta),
     Y,
-    isTRUE(transpose),
-    PACKAGE = "eigencore"
+    isTRUE(transpose)
   )
 }
 

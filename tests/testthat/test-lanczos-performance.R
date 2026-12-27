@@ -260,9 +260,9 @@ test_that("a scalar sparse sweep agrees with discrete Chebyshev quadrature", {
   d <- nodes(n)
   start <- matrix(1, n, 1L)
   for (kind in c(1L, 2L)) {
-    out <- .Call("eigencore_block_thick_restart_lanczos_csc",
+    out <- .Call(eigencore:::eigencore_block_thick_restart_lanczos_csc,
                  seq_len(n) - 1L, 0:n, d, c(n, n), 12L, 56L, 1L, kind,
-                 1e-8, 0L, 1, start, 0L, TRUE, PACKAGE = "eigencore")
+                 1e-8, 0L, 1, start, 0L, TRUE)
     wanted <- nodes(56L)[1:12] * if (kind == 1L) 1 else -1
     expect_equal(sort(out$values), sort(wanted), tolerance = 1e-11)
     expect_equal(out$iterations, 55L)
@@ -274,9 +274,9 @@ test_that("a sparse breakdown or an outlying spectrum leaves a clean projection"
   n <- 2063L
   start <- matrix(cos(seq_len(n) * 1.72), n)
   solve_one <- function(d, tol) {
-    .Call("eigencore_block_thick_restart_lanczos_csc",
+    .Call(eigencore:::eigencore_block_thick_restart_lanczos_csc,
           seq_len(n) - 1L, 0:n, as.numeric(d), c(n, n), 12L, 56L, 1L, 1L,
-          tol, 0L, as.numeric(max(abs(d))), start, 0L, TRUE, PACKAGE = "eigencore")
+          tol, 0L, as.numeric(max(abs(d))), start, 0L, TRUE)
   }
   # Four distinct roots force a deterministic continuation. The thirteen
   # outliers amplify tiny projections onto earlier directions. On the

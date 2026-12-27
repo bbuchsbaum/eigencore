@@ -311,10 +311,9 @@ generalized_svd_validate_tol <- function(tol) {
 #' @keywords internal
 native_dense_generalized_svd <- function(A, B) {
   .Call(
-    "eigencore_dense_generalized_svd",
+    eigencore_dense_generalized_svd,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 

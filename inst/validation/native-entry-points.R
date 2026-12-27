@@ -60,7 +60,7 @@ cert_ok <- function(fit) {
   invisible(cert)
 }
 ns <- asNamespace("eigencore")
-call_native <- function(name, ...) .Call(name, ..., PACKAGE = "eigencore")
+call_native <- function(name, ...) .Call(ns[[name]], ...)
 
 set.seed(20261009)
 path_laplacian <- function(n) {

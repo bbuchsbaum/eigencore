@@ -72,7 +72,7 @@ test_that("dense substitution rescales reversibly and separates planning from ex
 
 test_that("dense triangular recognition declines unsafe structure and honors explicit budgets", {
   tri <- function(x, k = 1L, target = 0L, sides = 0L)
-    .Call("eigencore_dense_triangular", x, k, target, sides, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_dense_triangular, x, k, target, sides)
   A <- dense_triangular_example()
   plan <- function(B, ...) plan_solver(eigen_problem(B), 1L, ...)
   expect_match(plan(A, maxit = 10L)$method, "Arnoldi")

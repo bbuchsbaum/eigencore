@@ -190,7 +190,7 @@ native_lobpcg_hermitian <- function(op, k, target = smallest(), tol = 1e-8,
   iter <- if (identical(storage, "dgCMatrix")) {
     A <- op$metadata$matrix
     .Call(
-      "eigencore_lobpcg_csc",
+      eigencore_lobpcg_csc,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
@@ -203,12 +203,11 @@ native_lobpcg_hermitian <- function(op, k, target = smallest(), tol = 1e-8,
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (is.matrix(source) && is.double(source)) {
     .Call(
-      "eigencore_lobpcg_dense",
+      eigencore_lobpcg_dense,
       source,
       as.integer(k),
       as.integer(maxit),
@@ -218,8 +217,7 @@ native_lobpcg_hermitian <- function(op, k, target = smallest(), tol = 1e-8,
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else {
     stop("Native LOBPCG requires a built-in dense or dgCMatrix operator.", call. = FALSE)
@@ -291,7 +289,7 @@ native_lobpcg_tridiagonal_hermitian <- function(op, k, target = smallest(),
   A <- op$metadata$matrix
   start <- matrix(stats::rnorm(n * k), nrow = n, ncol = k)
   iter <- .Call(
-    "eigencore_lobpcg_csc_shifted_tridiagonal",
+    eigencore_lobpcg_csc_shifted_tridiagonal,
     methods::slot(A, "i"),
     methods::slot(A, "p"),
     methods::slot(A, "x"),
@@ -301,8 +299,7 @@ native_lobpcg_tridiagonal_hermitian <- function(op, k, target = smallest(),
     as.integer(lanczos_target_kind(target)),
     as.numeric(tol),
     start,
-    as.numeric(shift),
-    PACKAGE = "eigencore"
+    as.numeric(shift)
   )
 
   cert <- certify_eigen_operator_residuals(op, iter$values, iter$vectors,
@@ -384,7 +381,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
   iter <- if (is.matrix(source) && is.double(source) &&
     is.matrix(Bsource) && is.double(Bsource)) {
     .Call(
-      "eigencore_lobpcg_dense_dense_b",
+      eigencore_lobpcg_dense_dense_b,
       source,
       Bsource,
       as.integer(k),
@@ -395,8 +392,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (is.matrix(source) && is.double(source) &&
     identical(Bstorage, "ddiMatrix")) {
@@ -404,7 +400,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
     unit <- identical(methods::slot(B, "diag"), "U")
     diagonal <- if (unit) numeric(0) else methods::slot(B, "x")
     .Call(
-      "eigencore_lobpcg_dense_diagonal_b",
+      eigencore_lobpcg_dense_diagonal_b,
       source,
       as.numeric(diagonal),
       isTRUE(unit),
@@ -416,14 +412,13 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (is.matrix(source) && is.double(source) &&
     identical(Bstorage, "dgCMatrix")) {
     B <- Bop$metadata$matrix
     .Call(
-      "eigencore_lobpcg_dense_csc_b",
+      eigencore_lobpcg_dense_csc_b,
       source,
       methods::slot(B, "i"),
       methods::slot(B, "p"),
@@ -437,8 +432,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (identical(storage, "dgCMatrix") &&
     identical(Bstorage, "ddiMatrix")) {
@@ -447,7 +441,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
     unit <- identical(methods::slot(B, "diag"), "U")
     diagonal <- if (unit) numeric(0) else methods::slot(B, "x")
     .Call(
-      "eigencore_lobpcg_csc_diagonal_b",
+      eigencore_lobpcg_csc_diagonal_b,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
@@ -462,15 +456,14 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (identical(storage, "dgCMatrix") &&
     identical(Bstorage, "dgCMatrix")) {
     A <- op$metadata$matrix
     B <- Bop$metadata$matrix
     .Call(
-      "eigencore_lobpcg_csc_csc_b",
+      eigencore_lobpcg_csc_csc_b,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
@@ -487,8 +480,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (identical(storage, "ddiMatrix") &&
     identical(Bstorage, "ddiMatrix")) {
@@ -499,7 +491,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
     a_diagonal <- if (a_unit) numeric(0) else methods::slot(A, "x")
     b_diagonal <- if (b_unit) numeric(0) else methods::slot(B, "x")
     .Call(
-      "eigencore_lobpcg_diagonal_diagonal_b",
+      eigencore_lobpcg_diagonal_diagonal_b,
       as.numeric(a_diagonal),
       isTRUE(a_unit),
       methods::slot(A, "Dim"),
@@ -513,13 +505,12 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (is.matrix(source) && is.double(source) &&
     is.null(Bsource) && is.function(Bop$apply)) {
     .Call(
-      "eigencore_lobpcg_dense_operator_b",
+      eigencore_lobpcg_dense_operator_b,
       source,
       Bop$apply,
       as.integer(k),
@@ -530,14 +521,13 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (identical(storage, "dgCMatrix") &&
     is.null(Bsource) && is.function(Bop$apply)) {
     A <- op$metadata$matrix
     .Call(
-      "eigencore_lobpcg_csc_operator_b",
+      eigencore_lobpcg_csc_operator_b,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
@@ -551,8 +541,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else if (identical(storage, "ddiMatrix") &&
     is.null(Bsource) && is.function(Bop$apply)) {
@@ -560,7 +549,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
     a_unit <- identical(methods::slot(A, "diag"), "U")
     a_diagonal <- if (a_unit) numeric(0) else methods::slot(A, "x")
     .Call(
-      "eigencore_lobpcg_diagonal_operator_b",
+      eigencore_lobpcg_diagonal_operator_b,
       as.numeric(a_diagonal),
       isTRUE(a_unit),
       methods::slot(A, "Dim"),
@@ -573,8 +562,7 @@ native_generalized_lobpcg_hermitian <- function(op, Bop, k, target = smallest(),
       preconditioner_args$lower,
       preconditioner_args$diag,
       preconditioner_args$upper,
-      constraints_arg,
-      PACKAGE = "eigencore"
+      constraints_arg
     )
   } else {
     stop("Native generalized LOBPCG slice currently supports dense/CSC/diagonal A with dense, diagonal, CSC, or explicitly SPD matrix-free B.", call. = FALSE)

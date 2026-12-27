@@ -34,7 +34,7 @@ test_that("near ties and cancellation preserve sparse statistics with implicit z
 })
 
 test_that("the column square total matches R across chunk and scale limits", {
-  total <- function(x) .Call("eigencore_column_square_total", x, PACKAGE = "eigencore")
+  total <- function(x) .Call(eigencore:::eigencore_column_square_total, x)
   for (n in c(1L, 63L, 64L, 65L, 8191L, 65536L)) {
     for (x in list(rep(0, n), rep_len(c(1, 2^-38, 2^-38 + 2^-53, 0), n),
                    rep_len(c(2^400, 2^363, 0, 2^367), n))) {

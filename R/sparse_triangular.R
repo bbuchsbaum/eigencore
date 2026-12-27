@@ -29,9 +29,9 @@ triangular_blocks <- function(problem, k, sides) {
 sparse_triangular <- function(problem, k, sides) {
   A <- problem$A$metadata$matrix
   if (!inherits(A, "dgCMatrix")) return(NULL)
-  .Call("eigencore_csc_triangular", methods::slot(A, "i"), methods::slot(A, "p"),
+  .Call(eigencore_csc_triangular, methods::slot(A, "i"), methods::slot(A, "p"),
         methods::slot(A, "x"), as.integer(k), arnoldi_target_code(problem$target),
-        as.integer(sides), PACKAGE = "eigencore")
+        as.integer(sides))
 }
 
 # A closed set of 1x1 and 2x2 blocks can dominate a general complement.
@@ -40,8 +40,8 @@ sparse_triangular <- function(problem, k, sides) {
 sparse_closed_blocks <- function(problem, k, sides) {
   A <- problem$A$metadata$matrix
   if (!inherits(A, "dgCMatrix")) return(NULL)
-  .Call("eigencore_csc_closed_blocks", A@i, A@p, A@x, as.integer(k),
-        arnoldi_target_code(problem$target), as.integer(sides), PACKAGE = "eigencore")
+  .Call(eigencore_csc_closed_blocks, A@i, A@p, A@x, as.integer(k),
+        arnoldi_target_code(problem$target), as.integer(sides))
 }
 
 # An immediate solve can substitute while recognizing the blocks. The

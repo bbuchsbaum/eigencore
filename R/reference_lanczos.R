@@ -359,7 +359,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
   } else if (identical(storage, "dgCMatrix")) {
     A <- op$metadata$matrix
     .Call(
-      "eigencore_block_thick_restart_lanczos_csc",
+      eigencore_block_thick_restart_lanczos_csc,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
@@ -373,12 +373,11 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       as.numeric(norm_A),
       start,
       as.integer(check_stride),
-      isTRUE(adaptive_sparse),
-      PACKAGE = "eigencore"
+      isTRUE(adaptive_sparse)
     )
   } else if (is.matrix(source) && is.double(source)) {
     .Call(
-      "eigencore_block_thick_restart_lanczos_dense",
+      eigencore_block_thick_restart_lanczos_dense,
       source,
       as.integer(k),
       as.integer(m_max),
@@ -390,8 +389,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       start,
       as.integer(check_stride),
       dense_exact_symmetric_flag(op),
-      if (k == 1L && block == 1L && check_stride > 0L) dense_lanczos_spread(op, source),
-      PACKAGE = "eigencore"
+      if (k == 1L && block == 1L && check_stride > 0L) dense_lanczos_spread(op, source)
     )
   } else if (native_matrix_free_block_lanczos_available(op)) {
     # Matrix-free Hermitian operator: drive the same native block thick-restart
@@ -399,7 +397,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
     # so a single apply closure suffices; residual certification below runs the
     # standard matrix-free path unchanged.
     .Call(
-      "eigencore_block_thick_restart_lanczos_r_operator",
+      eigencore_block_thick_restart_lanczos_r_operator,
       as.integer(op$dim),
       op$apply,
       as.integer(k),
@@ -410,8 +408,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       as.integer(max_restarts),
       as.numeric(norm_A),
       start,
-      as.integer(check_stride),
-      PACKAGE = "eigencore"
+      as.integer(check_stride)
     )
   } else {
     stop("Native block Hermitian Lanczos currently supports dense double matrices, dgCMatrix, and real matrix-free Hermitian operators only.", call. = FALSE)
@@ -750,10 +747,9 @@ reference_lanczos_ritz <- function(op, Q, alpha, beta, k, target, tol) {
 #' @keywords internal
 native_tridiagonal_eigen <- function(alpha, beta) {
   out <- .Call(
-    "eigencore_tridiagonal_eigen",
+    eigencore_tridiagonal_eigen,
     as.numeric(alpha),
-    as.numeric(beta),
-    PACKAGE = "eigencore"
+    as.numeric(beta)
   )
   if (is.null(names(out)) && length(out) == 2L) {
     names(out) <- c("values", "vectors")
@@ -764,12 +760,11 @@ native_tridiagonal_eigen <- function(alpha, beta) {
 #' @keywords internal
 native_tridiagonal_eigen_selected <- function(alpha, beta, k, target) {
   out <- .Call(
-    "eigencore_tridiagonal_eigen_selected",
+    eigencore_tridiagonal_eigen_selected,
     as.numeric(alpha),
     as.numeric(beta),
     as.integer(k),
-    as.integer(lanczos_target_kind(target)),
-    PACKAGE = "eigencore"
+    as.integer(lanczos_target_kind(target))
   )
   if (is.null(names(out)) && length(out) == 2L) {
     names(out) <- c("values", "vectors")

@@ -40,8 +40,7 @@ test_that("a last-bit perturbation distinguishes real from conjugate block roots
 })
 
 test_that("a block can be much smaller than the rest of the matrix", {
-  tri <- function(A, target) .Call("eigencore_dense_triangular", A, 1L, target, 0L,
-                                  PACKAGE = "eigencore")
+  tri <- function(A, target) .Call(eigencore:::eigencore_dense_triangular, A, 1L, target, 0L)
   A <- diag(rep(1, 160))
   A[1:2, 1:2] <- 2^-850 * rbind(c(4, 2), c(3, 3))
   expect_equal(tri(A, 1L)[[2L]] / 2^-850, 1+0i, tolerance = 1e-14)

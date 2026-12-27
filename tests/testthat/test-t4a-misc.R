@@ -6,8 +6,7 @@ test_that("C48: fused finite/symmetry pass matches the symmetry kernel", {
   # The third flag (exact symmetry, P25) is covered in test-release-polish.R.
   fused <- function(x) eigencore:::dense_finite_symmetric(x)[1:2]
   sym <- function(x) {
-    isTRUE(.Call("eigencore_dense_is_symmetric", x, sqrt(.Machine$double.eps),
-                 PACKAGE = "eigencore"))
+    isTRUE(.Call(eigencore:::eigencore_dense_is_symmetric, x, sqrt(.Machine$double.eps)))
   }
   set.seed(4801)
   for (n in c(1L, 2L, 63L, 64L, 65L, 130L)) {
@@ -171,7 +170,8 @@ test_that("C49: PSD factors record and enforce the identity hash format", {
 })
 
 test_that("C49: the legacy FNV raw hash entry point is gone", {
-  expect_false(is.loaded("eigencore_stable_raw_hash", PACKAGE = "eigencore"))
+  routines <- getDLLRegisteredRoutines(getLoadedDLLs()[["eigencore"]])
+  expect_false("eigencore_stable_raw_hash" %in% names(routines$.Call))
 })
 
 c51_callback_operator <- function(M) {

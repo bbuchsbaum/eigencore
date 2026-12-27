@@ -163,12 +163,11 @@ generalized_lanczos_metric_solve_label <- function(Bop) {
 #' @keywords internal
 generalized_lanczos_native_tridiagonal_solve <- function(parts, R) {
   .Call(
-    "eigencore_tridiagonal_solve",
+    eigencore_tridiagonal_solve,
     as.numeric(parts$lower),
     as.numeric(parts$diag),
     as.numeric(parts$upper),
-    as.matrix(R),
-    PACKAGE = "eigencore"
+    as.matrix(R)
   )
 }
 

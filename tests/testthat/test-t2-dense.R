@@ -194,8 +194,8 @@ test_that("tridiagonal eigen via dstevr matches dense eigen", {
 
 test_that("tridiagonal solve pivots on indefinite systems and rejects singular ones", {
   solve_tri <- function(lower, diag, upper, B) {
-    .Call("eigencore_tridiagonal_solve", as.numeric(lower), as.numeric(diag),
-          as.numeric(upper), as.matrix(B), PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_tridiagonal_solve, as.numeric(lower), as.numeric(diag),
+          as.numeric(upper), as.matrix(B))
   }
   dense_tri <- function(lower, diag, upper) {
     n <- length(diag)

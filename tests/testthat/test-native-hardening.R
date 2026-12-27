@@ -14,15 +14,13 @@ test_that("native scalar Lanczos and Golub-Kahan reject non-finite input", {
   msg <- "non-finite value encountered \\(check input for NA/NaN/Inf\\)"
 
   expect_error(
-    .Call("eigencore_lanczos_dense", A_bad, 10L, rnorm(20), 2L, 0L, 1e-8,
-          PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_lanczos_dense, A_bad, 10L, rnorm(20), 2L, 0L, 1e-8),
     msg
   )
   start_bad <- rnorm(20)
   start_bad[4] <- Inf
   expect_error(
-    .Call("eigencore_lanczos_dense", A, 10L, start_bad, 2L, 0L, 1e-8,
-          PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_lanczos_dense, A, 10L, start_bad, 2L, 0L, 1e-8),
     msg
   )
 
@@ -30,15 +28,15 @@ test_that("native scalar Lanczos and Golub-Kahan reject non-finite input", {
   B_bad <- B
   B_bad[7, 2] <- NA_real_
   expect_error(
-    .Call("eigencore_golub_kahan_dense", B_bad, 8L, rnorm(12), 2L, 0L, 1e-8,
-          FALSE, PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_golub_kahan_dense, B_bad, 8L, rnorm(12), 2L, 0L, 1e-8,
+          FALSE),
     msg
   )
   start_bad <- rnorm(12)
   start_bad[1] <- NaN
   expect_error(
-    .Call("eigencore_golub_kahan_dense", B, 8L, start_bad, 2L, 0L, 1e-8,
-          FALSE, PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_golub_kahan_dense, B, 8L, start_bad, 2L, 0L, 1e-8,
+          FALSE),
     msg
   )
 })
@@ -55,21 +53,20 @@ test_that("native Golub-Kahan alpha breakdown keeps exact Ritz values", {
 
 test_that("dense symmetry check treats non-finite entries as not symmetric", {
   A <- diag(4)
-  expect_true(.Call("eigencore_dense_is_symmetric", A, 1e-10, PACKAGE = "eigencore"))
+  expect_true(.Call(eigencore:::eigencore_dense_is_symmetric, A, 1e-10))
   A_nan <- A
   A_nan[1, 2] <- NaN
   A_nan[2, 1] <- NaN
-  expect_false(.Call("eigencore_dense_is_symmetric", A_nan, 1e-10, PACKAGE = "eigencore"))
+  expect_false(.Call(eigencore:::eigencore_dense_is_symmetric, A_nan, 1e-10))
   A_inf <- A
   A_inf[3, 3] <- Inf
-  expect_false(.Call("eigencore_dense_is_symmetric", A_inf, 1e-10, PACKAGE = "eigencore"))
+  expect_false(.Call(eigencore:::eigencore_dense_is_symmetric, A_inf, 1e-10))
 })
 
 test_that("diagonal B CholQR2 rejects NaN diagonal entries", {
   X <- matrix(rnorm(12), 4, 3)
   expect_error(
-    .Call("eigencore_diagonal_b_cholqr2", X, c(1, NaN, 1, 1), FALSE,
-          PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_diagonal_b_cholqr2, X, c(1, NaN, 1, 1), FALSE),
     "B diagonal must be positive"
   )
 })

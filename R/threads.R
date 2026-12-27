@@ -127,13 +127,13 @@ eigencore_threads <- function(n = NULL) {
 }
 
 native_thread_info <- function() {
-  .Call("eigencore_thread_info", PACKAGE = "eigencore")
+  .Call(eigencore_thread_info)
 }
 
 # Test hook: set the parallel-efficiency governor's team-size cap (0 removes
 # it, NA leaves it) and return native_thread_info().
 native_thread_info_governor <- function(cap = NA_real_) {
-  .Call("eigencore_thread_governor", as.numeric(cap), PACKAGE = "eigencore")
+  .Call(eigencore_thread_governor, as.numeric(cap))
 }
 
 # Load-time default thread count (see ?`eigencore-threads`).
@@ -241,19 +241,18 @@ csc_apply_repeat <- function(A, X, alpha = 1, beta = 0, Y = NULL,
   }
   storage.mode(Y) <- "double"
   .Call(
-    "eigencore_csc_apply_repeat",
+    eigencore_csc_apply_repeat,
     methods::slot(A, "i"), methods::slot(A, "p"), methods::slot(A, "x"),
     methods::slot(A, "Dim"),
     if (is.null(col_means)) NULL else as.numeric(col_means),
     if (is.null(weights)) NULL else as.numeric(weights),
     X, as.numeric(alpha), as.numeric(beta), Y, isTRUE(transpose),
-    as.integer(reps),
-    PACKAGE = "eigencore"
+    as.integer(reps)
   )
 }
 
 .onLoad <- function(libname, pkgname) {
   default <- tryCatch(eigencore_default_threads(), error = function(e) 1L)
-  .Call("eigencore_set_default_threads", as.integer(default), PACKAGE = "eigencore")
+  .Call(eigencore_set_default_threads, as.integer(default))
   invisible()
 }

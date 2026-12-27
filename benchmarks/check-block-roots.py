@@ -22,9 +22,9 @@ cat(find.package("eigencore"), sessionInfo()$BLAS, "\\n")
 inputs <- matrix(readBin(args[1], "double", file.size(args[1]) / 8), 4L)
 answers <- vapply(seq_len(ncol(inputs)), function(i) {
   a <- matrix(inputs[, i], 2L, 2L, byrow = TRUE)
-  dense <- .Call("eigencore_dense_triangular", a, 2L, 0L, 0L, PACKAGE = "eigencore")
-  csc <- .Call("eigencore_csc_triangular", c(0L, 1L, 0L, 1L), c(0L, 2L, 4L),
-               as.double(a), 2L, 0L, 0L, PACKAGE = "eigencore")
+  dense <- .Call(eigencore:::eigencore_dense_triangular, a, 2L, 0L, 0L)
+  csc <- .Call(eigencore:::eigencore_csc_triangular, c(0L, 1L, 0L, 1L), c(0L, 2L, 4L),
+               as.double(a), 2L, 0L, 0L)
   stopifnot(is.list(dense), identical(dense, csc))
   values <- dense[[2L]]
   as.double(rbind(Re(values), Im(values)))

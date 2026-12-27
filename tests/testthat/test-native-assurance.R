@@ -3,7 +3,7 @@
 # the suite did not reach (coverage of lines changed since 83ca827), run under
 # ASan/UBSan and valgrind as part of the full suite.
 
-native_call <- function(name, ...) .Call(name, ..., PACKAGE = "eigencore")
+native_call <- function(name, ...) .Call(asNamespace("eigencore")[[name]], ...)
 
 spd_matrix <- function(n, seed) {
   set.seed(seed)
