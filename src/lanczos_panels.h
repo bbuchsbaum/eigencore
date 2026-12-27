@@ -2,12 +2,18 @@
 #define EIGENCORE_LANCZOS_PANELS_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <new>
 #include <vector>
 #include "krylov_products.h"
+#if defined(EIGENCORE_LINUX_NEON) || (defined(__APPLE__) && defined(__aarch64__) && \
+     defined(__ARM_NEON) && __has_include(<arm_neon.h>))
+#include <arm_neon.h>
+#define EIGENCORE_PANEL_NEON
+#endif
 
 namespace lanczos_edge {
 
@@ -86,7 +92,7 @@ struct Panels {
   void apply(int n, const double* v, double* av) {
     for (int i = 0; i < n; ++i) x[i] = static_cast<float>(v[i]);
     if (fused)
-      apply_fused(n);
+      paired(n, data.get(), x.data(), y.data());
     else
       apply_blas(n);
     for (int i = 0; i < n; ++i) av[i] = scale * static_cast<double>(y[i]);
@@ -115,97 +121,131 @@ struct Panels {
     }
   }
 
-  // A pair of SGEMVs reads an off-diagonal panel twice. A 4-by-4 square
-  // feeds both products from the same loads. Keep the diagonal in full.
+  // Pack two adjacent groups of four columns together. At every height
+  // the two 4-by-4 squares share a fetch of x and an update of y. The
+  // diagonal still has two full squares with one square between them.
   void pack_fused(int n, const double* A, double inv) {
     float* dst = data.get();
-    for (int j = 0; j < n; j += group) {
-      const int b = std::min(group, n - j);
-      // The last group can be short. Pad its rows and columns with zeros.
-      if (b < group) std::fill_n(dst, (j + group) * group, 0.f);
-      for (int i = 0; i < j; i += group) {
-        for (int c = 0; c < b; ++c) {
-          const double* col = A + static_cast<size_t>(j + c) * n + i;
-          for (int k = 0; k < group; ++k)
-            dst[c * group + k] = static_cast<float>(col[k] * inv);
-        }
-        dst += group * group;
-      }
-      for (int c = 0; c < b; ++c) {
-        const double* col = A + static_cast<size_t>(j + c) * n + j;
-        for (int k = 0; k < b; ++k)
+    auto square = [&](int i, int j, int rows, int cols) {
+      for (int c = 0; c < cols; ++c) {
+        const double* col = A + static_cast<size_t>(j + c) * n + i;
+        for (int k = 0; k < rows; ++k)
           dst[c * group + k] = static_cast<float>(col[k] * inv);
       }
       dst += group * group;
+    };
+    for (int j = 0; j < n; j += 2 * group) {
+      const int left = std::min(group, n - j);
+      const int right = std::min(group, n - j - left);
+      if (right < group) {
+        // Only the last pair needs padding. It can be a single group.
+        const int count = j + group + (right ? j + 2 * group : 0);
+        std::fill_n(dst, count * group, 0.f);
+      }
+      for (int i = 0; i < j; i += group) {
+        square(i, j, group, left);
+        if (right) square(i, j + group, group, right);
+      }
+      square(j, j, left, left);
+      if (right) {
+        square(j, j + group, group, right);
+        square(j + group, j + group, right, right);
+      }
     }
   }
 
-  void apply_fused(int n) {
-    const float* src = data.get();
-    for (int j = 0; j < n; j += group) {
-      float sums[group][group] = {}, weights[group];
-      for (int c = 0; c < group; ++c) weights[c] = x[j + c];
-      // Each 4-by-4 square updates both directions while in registers.
-#ifdef EIGENCORE_LINUX_NEON
-      static_assert(group == 4, "One float vector per column of the square");
-      const auto w = vld1q_f32(weights);
-      float32x4_t partial[group] = {};
-      auto update = [&](int i, const float* block) {
-        const auto u = vld1q_f32(x.data() + i);
-        auto dst = vld1q_f32(y.data() + i);
-        const auto a = vld1q_f32(block), b = vld1q_f32(block + 4);
-        const auto c = vld1q_f32(block + 8), d = vld1q_f32(block + 12);
-        partial[0] = vfmaq_f32(partial[0], a, u);
-        partial[1] = vfmaq_f32(partial[1], b, u);
-        partial[2] = vfmaq_f32(partial[2], c, u);
-        partial[3] = vfmaq_f32(partial[3], d, u);
-        dst = vfmaq_laneq_f32(dst, a, w, 0);
-        dst = vfmaq_laneq_f32(dst, b, w, 1);
-        dst = vfmaq_laneq_f32(dst, c, w, 2);
-        dst = vfmaq_laneq_f32(dst, d, w, 3);
-        vst1q_f32(y.data() + i, dst);
-      };
-      // Batch three squares without changing the order of any sum.
-      int i = 0;
-      for (; i <= j - 12; i += 12) {
-        update(i, src);
-        update(i + 4, src + 16);
-        update(i + 8, src + 32);
-        src += 48;
-      }
-      for (; i < j; i += group) {
-        update(i, src);
-        src += group * group;
-      }
-      for (int c = 0; c < group; ++c) vst1q_f32(sums[c], partial[c]);
+  static_assert(group == 4, "One vector per column of a square");
+#ifdef EIGENCORE_PANEL_NEON
+  using Four = float32x4_t;
+  static Four load(const float* p) { return vld1q_f32(p); }
+  static void store(float* p, Four x) { vst1q_f32(p, x); }
 #else
-      for (int i = 0; i < j; i += group) {
-        float u[group], dst[group];
-        for (int k = 0; k < group; ++k) {
-          u[k] = x[i + k];
-          dst[k] = y[i + k];
-        }
-        for (int c = 0; c < group; ++c) {
-          for (int k = 0; k < group; ++k) {
-            const float a = src[c * group + k];
-            sums[c][k] += a * u[k];
-            dst[k] += a * weights[c];
-          }
-        }
-        for (int k = 0; k < group; ++k) y[i + k] = dst[k];
-        src += group * group;
+  using Four = std::array<float, group>;
+  static Four load(const float* p) { return {p[0], p[1], p[2], p[3]}; }
+  static void store(float* p, Four x) { std::copy_n(x.begin(), group, p); }
+#endif
+
+  struct Columns {
+    Four weights;
+    // Named accumulators keep all four dot products in registers.
+    Four a{}, b{}, c{}, d{};
+
+    // Accumulate the four transpose products and update the same four
+    // output rows in column order. No horizontal reduction occurs here.
+    Four update(const float* block, Four u, Four dst) {
+      const auto p = load(block), q = load(block + 4);
+      const auto r = load(block + 8), s = load(block + 12);
+#ifdef EIGENCORE_PANEL_NEON
+      a = vfmaq_f32(a, p, u);
+      b = vfmaq_f32(b, q, u);
+      c = vfmaq_f32(c, r, u);
+      d = vfmaq_f32(d, s, u);
+      dst = vfmaq_laneq_f32(dst, p, weights, 0);
+      dst = vfmaq_laneq_f32(dst, q, weights, 1);
+      dst = vfmaq_laneq_f32(dst, r, weights, 2);
+      dst = vfmaq_laneq_f32(dst, s, weights, 3);
+#else
+      for (int k = 0; k < group; ++k) {
+        a[k] += p[k] * u[k]; dst[k] += p[k] * weights[0];
+        b[k] += q[k] * u[k]; dst[k] += q[k] * weights[1];
+        c[k] += r[k] * u[k]; dst[k] += r[k] * weights[2];
+        d[k] += s[k] * u[k]; dst[k] += s[k] * weights[3];
       }
 #endif
-      for (int c = 0; c < group; ++c) {
+      return dst;
+    }
+
+    void diagonal(const float* block, float* out) const {
+      const Four sums[group] = {a, b, c, d};
+      for (int j = 0; j < group; ++j) {
         float dot = 0;
-        for (float value : sums[c]) dot += value;
-        for (int k = 0; k < group; ++k) dot += weights[k] * src[c * group + k];
-        y[j + c] = dot;
+        for (int k = 0; k < group; ++k) dot += sums[j][k];
+        // Match the existing diagonal reduction on each provider.
+        // The Linux vector multiply rounds before the horizontal sum.
+#if defined(EIGENCORE_LINUX_NEON)
+        const auto products = vmulq_f32(weights, load(block + j * group));
+        for (int k = 0; k < group; ++k) dot += products[k];
+#elif defined(EIGENCORE_PANEL_NEON)
+        for (int k = 0; k < group; ++k)
+          dot = std::fma(weights[k], block[j * group + k], dot);
+#else
+        for (int k = 0; k < group; ++k) dot += weights[k] * block[j * group + k];
+#endif
+        out[j] = dot;
       }
-      src += group * group;
+    }
+  };
+
+  static void paired(int n, const float* __restrict__ src,
+                     const float* __restrict__ x, float* __restrict__ y) {
+    constexpr int tile = group * group;
+    int j = 0;
+    for (; j + group < n; j += 2 * group) {
+      Columns left{load(x + j)}, right{load(x + j + group)};
+      for (int i = 0; i < j; i += group) {
+        const auto u = load(x + i);
+        const auto mid = left.update(src, u, load(y + i));
+        store(y + i, right.update(src + tile, u, mid));
+        src += 2 * tile;
+      }
+      // Complete the left diagonal before applying the cross term.
+      left.diagonal(src, y + j);
+      store(y + j, right.update(src + tile, left.weights, load(y + j)));
+      right.diagonal(src + 2 * tile, y + j + group);
+      src += 3 * tile;
+    }
+    if (j < n) {
+      Columns last{load(x + j)};
+      for (int i = 0; i < j; i += group) {
+        store(y + i, last.update(src, load(x + i), load(y + i)));
+        src += tile;
+      }
+      last.diagonal(src, y + j);
     }
   }
 };
+
+#undef EIGENCORE_PANEL_NEON
 
 // On x-perp, test whether a fresh Gaussian start could still be hiding
 // a root near either end. For a tridiagonal T with positive off-diagonals,

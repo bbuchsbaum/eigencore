@@ -1,4 +1,4 @@
-// Linux arm64 with OpenBLAS. Exercise the production dispatch and layout.
+// Linux or macOS arm64 with OpenBLAS. Exercise the production dispatch and layout.
 // c++ -std=c++17 -O2 -I"$(R RHOME)/include" benchmarks/check-lanczos-panels.cpp -lopenblas -ldl -o panels
 // OPENBLAS_NUM_THREADS=1 ./panels
 #include <algorithm>
@@ -27,8 +27,16 @@ float reference(int n, int row, const double* A, double scale, const double* x) 
     sums[j % 4] = std::fma(entry(j), static_cast<float>(x[j]), sums[j % 4]);
   float dot = 0;
   for (float s : sums) dot += s;
-  for (; j < std::min(start + 4, n); ++j)
-    dot += entry(j) * static_cast<float>(x[j]);
+  // The four diagonal products follow the original reduction on the
+  // selected provider, independently of compiler contraction flags.
+  for (; j < std::min(start + 4, n); ++j) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    dot = std::fma(entry(j), static_cast<float>(x[j]), dot);
+#else
+    const volatile float term = entry(j) * static_cast<float>(x[j]);
+    dot += term;
+#endif
+  }
   for (; j < n; ++j)
     dot = std::fma(entry(j), static_cast<float>(x[j]), dot);
   return dot;
@@ -64,7 +72,9 @@ void check(int n, int exponent) {
 }  // namespace
 
 int main() {
-  require(krylov::linux_arm_serial(), "use Linux arm64 with single-threaded OpenBLAS");
+  const bool linux_serial = krylov::linux_arm_serial();
+  require(linux_serial || krylov::products() == krylov::Products::arm_openblas ||
+          krylov::arm_reference(), "use a supported arm64 provider with one thread");
   // A small overlap at one end is provisional. The other end needs
   // another step, which exposes a nonpositive pivot at the first end.
   lanczos_edge::ShiftProbe upper{1.}, lower{1.};
@@ -73,8 +83,9 @@ int main() {
   require(!upper.advance(1., .2), "a later pivot must override the early overlap");
   int count = 0;
   for (int n : {512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523,
-                767, 768, 769, 1023, 1024, 1025, 1411, 1939, 2048, 2431, 3072, 3271, 3452,
-                3453, 3959, 4096}) {
+                767, 768, 769, 770, 771, 772, 773, 774, 775, 1023, 1024, 1025,
+                1411, 1939, 2048, 2431, 3072, 3271, 3452, 3453, 3959, 4096}) {
+    if (!linux_serial && n < 768) continue;
     check(n, (count % 3 - 1) * 250);
     ++count;
   }

@@ -113,10 +113,14 @@ Other Linux configurations keep the ordinary BLAS products and the
 
 On these packed OpenBLAS paths and on Apple silicon with R's reference
 BLAS, each 4-by-4 square above the diagonal contributes to both halves
-of the product from one set of loads. The diagonal squares are stored
-in full and the last square is padded with zeros. On Linux, Neon
-instructions accumulate the four columns in parallel. Three successive
-squares share the same four partial sums in their original order.
+of the product from one set of loads. The [packed layout](../src/lanczos_panels.h)
+interleaves adjacent groups of four columns. Two squares at the same
+height share the input rows and update the output rows in column order.
+Each column keeps four partial sums. The diagonal squares are stored in
+full and only the last group can need padding. This uses the same space
+as a single group at a time. The [standalone check](../benchmarks/check-lanczos-panels.cpp)
+compares the entire product with a scalar calculation, including the
+provider's rounding of each diagonal square.
 
 ## Counting other roots before factoring
 
