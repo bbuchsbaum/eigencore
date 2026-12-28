@@ -1,5 +1,52 @@
 # eigencore benchmark results
 
+## 2.0.0 dense nonsymmetric checks, 28 December 2026
+
+**The new build saves time on stalled searches. RSpectra still
+leads on most of the new dense magnitude problems.** In a
+[comparison on 24 new matrices](eigen-2.0.0-dense-restart.csv),
+`f9cee9d` and `6b1bd4f` both certified 23. On the remaining
+matrix both returned the ten requested roots, but neither could
+verify their order at the cutoff.
+
+| macOS arm64 | Wins vs fastest accurate RSpectra | Wins vs `6b1bd4f` | Change in summed time vs `6b1bd4f` |
+|---|---:|---:|---:|
+| Accelerate | 6/23 | 12/23 | −10.4% |
+| OpenBLAS | 9/23 | 14/23 | −9.7% |
+
+Each sum includes one median solve per eligible matrix. One
+2,024-row problem accounted for most of the savings. The median number
+of matrix-vector products fell from 4,218 to 2,054. On 21 of 23
+matrices the median work was unchanged. This study covers only
+nonsymmetric dense matrices ranked by magnitude. The [full
+record](../docs/plans/2.0.0-integration.md#final-cycle-of-the-dense-magnitude-check)
+includes the separate replays and the accuracy checks.
+
+### Original problems on Accelerate
+
+On the [original matrices](eigen-2.0.0-restart-original.csv),
+`f9cee9d` beat the fastest eligible alternative on 18 of 24
+problems, up from four for the draft. It beat the fastest accurate
+RSpectra setting on 20. The last two columns are geometric means
+of paired time ratios against the draft (`55d02a0`) and upstream
+(`8847ab2`).
+
+| Problem | Draft wins | Wins vs fastest accurate | Wins vs best RSpectra | vs draft | vs upstream |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 | 4/4 | 1.64× | 111.26× |
+| General nonsymmetric | 1/8 | 5/8 | 5/8 | 2.27× | 3.29× |
+| Leading dense eigenvector | 1/12 | 9/12 | 11/12 | 2.22× | 5.79× |
+| All three | 4/24 | 18/24 | 20/24 | 2.13× | 7.85× |
+| Higher-rank sparse | — | 12/12 | 12/12 | 1.31× | 2.64× |
+
+Seventeen of the 18 wins held up after dropping any single round.
+The earlier `caed197` replay won 20 of 24. The two changes in
+winner were on draw 14, for a dense magnitude solve and a small
+covariance matrix. Direct comparisons on those inputs put the
+two builds within 3% of each other. RSpectra won both sparse
+magnitude problems and PRIMME won both decaying spectra. The
+144-matrix replication below covers `caed197` only.
+
 ## 2.0.0 after the Arnoldi retry fix, 28 December 2026
 
 **Eigencore won 20 of the original 24 problems on Accelerate, up
