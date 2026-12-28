@@ -811,9 +811,15 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         if (n <= 1024L) 192L else 256L
       } else if (first && (guard || taylor)) start_steps else confirm_steps
       if (tight) limit <- 32L
+      # Give the automatic dense search one wider final cycle. A crowded
+      # main spectrum may already have selected double precision here.
+      # A warning still triggers the independent search below.
+      screen_limit <- if (guard && dense_magnitude && automatic_magnitude &&
+                          n > 1024L && !repaired && loose_tol >= 1e-4 &&
+                          subspace == 56L) 96L
       probe <- run_probe(if (tight) tol else loose_tol, min(controls$restarts, limit),
                          wanted = wanted, subspace = subspace, stream = stream,
-                         screen = first, power = power)
+                         screen = first, power = power, growth_limit = screen_limit)
       verdict <- assess(probe)
       reason <- NULL
       # P23: when a suspect of the screen already converged at the solve
@@ -878,6 +884,8 @@ nonsym_completeness_check <- function(op, values, vectors, target, tol,
         }
         screened <- FALSE
       }
+      # Escalate a crowded boundary from the actual width reached.
+      if (!is.null(screen_limit)) subspace <- probe$subspace
       list(probe = probe, verdict = verdict, screened = screened,
            screen_merge = screen_merge, wanted = wanted, subspace = subspace,
            stream = stream, reason = reason)

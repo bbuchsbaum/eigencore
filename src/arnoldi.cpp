@@ -638,6 +638,9 @@ static int arnoldi_count_converged(int check, const int* order, const double* wr
 // Double the subspace after twelve unsuccessful restarts at a given size.
 // The plan caps growth, including when the caller fixes the subspace.
 static const int kKrylovSchurGrowAfter = 12;
+// A guarded dense complement has only eight cycles. Reuse its retained
+// Schur form for one wider expansion before the independent tight retry.
+static const int kDenseProbeGrowAfter = 7;
 
 struct ArnoldiKrylovSchurResult {
   int size;
@@ -708,7 +711,8 @@ static SEXP native_krylov_schur_impl(void* impl,
                                      const SparseArnoldiFilter* trial = nullptr,
                                      bool allow_panels = false,
                                      double start_edge = 0., int start_steps = 0,
-                                     int* packing_counter = nullptr) {
+                                     int* packing_counter = nullptr,
+                                     int grow_after = kKrylovSchurGrowAfter) {
   if (n64 < 1 || max_subspace < 1 || k < 1) {
     error("native Krylov-Schur Arnoldi requires positive dimensions");
   }
@@ -1116,14 +1120,14 @@ static SEXP native_krylov_schur_impl(void* impl,
     ++state.restarts;
     ++restarts_at_size;
     // 6. Adaptive growth: when the wanted values have not converged after
-    //    kKrylovSchurGrowAfter restarts at this size (a clustered wanted
+    //    grow_after restarts at this size (a clustered wanted
     //    edge, where the fixed ARPACK-size subspace stalls), double the
     //    subspace up to m_limit. The kept decomposition A V_p = V_{p+1} S_p
     //    carries over unchanged; only the workspace is enlarged.
     // Do not replace the final Schur values and residual estimates with
     // uninitialized work arrays when no expansion remains.
     if (iter + 1 < max_iterations && m < m_limit &&
-        restarts_at_size >= kKrylovSchurGrowAfter) {
+        restarts_at_size >= grow_after) {
       const int m_new = std::min(m_limit, 2 * m);
       const int lds_new = m_new + 1;
       double* V_new = allocate_basis(m_new);
@@ -1872,6 +1876,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       error("A must be a square double matrix matching the start vector");
     }
     const bool panel = LENGTH(op_) >= 3 && asLogical(VECTOR_ELT(op_, 2)) == TRUE;
+    const int limit = arnoldi_subspace_limit(maxit_);
     read_start(3, target.code == ARNOLDI_TARGET_LARGEST_MAGNITUDE);
     if (screen) {
       // Reject unsupported providers, scales and full complements before
@@ -1889,7 +1894,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       return native_krylov_schur_impl(
         &impl, arnoldi_screen_apply, n, REAL(start_), asInteger(k_),
         asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-        REAL(D_), dcols, 0, nullptr, panel, edge, steps);
+        REAL(D_), dcols, limit, nullptr, panel, edge, steps, nullptr, kDenseProbeGrowAfter);
     }
     ArnoldiDense impl = {n, REAL(A_)};
     if (n >= 512 && n <= 2048 && asInteger(max_subspace_) >= 32 &&
@@ -1898,7 +1903,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     return native_krylov_schur_impl(
       &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
       asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-      REAL(D_), dcols, 0, nullptr, panel, edge, steps, &impl.before_copy);
+      REAL(D_), dcols, limit, nullptr, panel, edge, steps, &impl.before_copy, kDenseProbeGrowAfter);
   }
   if (std::strcmp(kind, "csc") == 0 && LENGTH(op_) >= 6) {
     SEXP i_ = VECTOR_ELT(op_, 1);

@@ -567,7 +567,8 @@ test_that("disagreement with a dense screen needs more than a clean partial retr
   calls <- list()
   testthat::local_mocked_bindings(
     nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
-      calls[[length(calls) + 1L]] <<- list(stream = stream, steps = controls$start_steps)
+      calls[[length(calls) + 1L]] <<- list(stream = stream, steps = controls$start_steps,
+                                            growth = controls$growth_limit)
       # The double search no longer sees the warning from the rounded copy.
       list(theta = c(.5, -.5), residuals = c(0, 0), converged = TRUE, exhausted = FALSE,
            screen = if (!is.null(controls$screen_edge)) list(suspect = TRUE),
@@ -581,6 +582,8 @@ test_that("disagreement with a dense screen needs more than a clean partial retr
   expect_match(x$record$reason, "lost an earlier suspected intruder")
   expect_length(calls, 2L)
   expect_false(identical(calls[[1L]]$stream, calls[[2L]]$stream))
+  expect_identical(calls[[1L]]$growth, 96L)
+  expect_null(calls[[2L]]$growth)
   expect_identical(calls[[2L]]$steps, 2048L)
   old <- options(eigencore.nonsym_probe_subspace = 72L)
   on.exit(options(old), add = TRUE)
@@ -588,6 +591,41 @@ test_that("disagreement with a dense screen needs more than a clean partial retr
   expect_identical(check()$record$subspace, 72L)
   expect_length(calls, 1L)
   expect_null(calls[[1L]]$steps)
+  expect_null(calls[[1L]]$growth)
+})
+
+test_that("a crowded dense cutoff expands from the width reached on the first pass", {
+  calls <- list()
+  testthat::local_mocked_bindings(
+    nonsym_deflated_probe = function(op, Q, kind, tol, controls, stream) {
+      calls[[length(calls) + 1L]] <<- list(stream = stream, controls = controls)
+      m <- if (is.null(controls$growth_limit)) controls$subspace else controls$growth_limit
+      theta <- c(.996, -.95, .9, -.8, .7, -.6, .5, -.4, .3, -.2, .1, -.05)
+      list(theta = theta, residuals = rep(0, length(theta)), converged = TRUE,
+           exhausted = FALSE, matvecs = m, restarts = 7L, subspace = m)
+    }, .package = "eigencore")
+  check <- function(n, tol = 1e-8, width = 56L) {
+    calls <<- list()
+    A <- diag(c(4:1, rep(.5, n - 4L)))
+    X <- matrix(0, n, 4L)
+    diag(X) <- 1
+    eigencore:::nonsym_completeness_check(
+      as_operator(A), as.double(4:1), X, largest_magnitude(), tol = tol,
+      guard_gap = .001, screen_width = width,
+      certify_fn = function(...) stop("unexpected merge"))
+  }
+  x <- check(1025L)
+  expect_identical(x$status, "probed")
+  expect_length(calls, 2L)
+  expect_null(calls[[1L]]$controls$screen_edge)
+  expect_identical(calls[[1L]]$controls$growth_limit, 96L)
+  expect_identical(calls[[1L]]$controls$restarts, 8L)
+  expect_null(calls[[2L]]$controls$growth_limit)
+  expect_identical(calls[[2L]]$controls$subspace, 144L)
+  expect_false(identical(calls[[1L]]$stream, calls[[2L]]$stream))
+  expect_identical(check(1024L)$record$subspace, 84L)
+  expect_identical(check(1025L, tol = 1e-10)$record$subspace, 84L)
+  expect_identical(check(1025L, width = NULL)$record$subspace, 84L)
 })
 
 test_that("only a stalled automatic dense retry can expand to the whole large complement", {

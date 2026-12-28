@@ -513,6 +513,38 @@ test_that("a stalled sparse complement expands only with another cycle left", {
   expect_lt(max(abs(AV - V %*% grown$H)), 1e-10)
 })
 
+test_that("the final dense probe cycle can widen a stalled compression", {
+  set.seed(81156)
+  # All roots of the shift have unit modulus. Deflate its constant mode
+  # and check the retained decomposition against the exact permutation.
+  n <- 1027L
+  perm <- c(n, seq_len(n - 1L))
+  A <- diag(n)[perm, ]
+  D <- matrix(1 / sqrt(n), n)
+  start <- rnorm(n)
+  for (kind in c("dense", "dense_screen")) {
+    probe <- function(budget) {
+      .Call(eigencore:::eigencore_arnoldi_ks_deflated,
+            list(kind, A, TRUE, c(1, 256)), start, 6L, 56L, 2L, 1e-4, budget, D)
+    }
+    fixed <- probe(8L)
+    if (kind == "dense_screen" && is.null(fixed)) next
+    last <- probe(c(7L, 96L))
+    wide <- probe(c(8L, 96L))
+    expect_identical(last$max_subspace, 56L)
+    expect_identical(fixed$max_subspace, 56L)
+    expect_identical(wide$max_subspace, 96L)
+    expect_identical(wide$subspace_growths, 1L)
+    expect_identical(wide$start_columns, 256L)
+    expect_equal(wide$matvecs - fixed$matvecs, 40L)
+    V <- wide$V
+    AX <- V[perm, seq_len(wide$iterations), drop = FALSE]
+    expect_lt(max(abs(crossprod(V) - diag(ncol(V)))), 1e-10)
+    expect_lt(max(abs(crossprod(D, V))), 1e-11)
+    expect_lt(max(abs(AX - V %*% wide$H)), if (kind == "dense") 1e-10 else 1e-5)
+  }
+})
+
 test_that("the last Arnoldi restart returns estimates from the retained factorization", {
   set.seed(622)
   n <- 211L
