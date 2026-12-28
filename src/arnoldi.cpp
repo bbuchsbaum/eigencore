@@ -707,7 +707,8 @@ static SEXP native_krylov_schur_impl(void* impl,
                                      int subspace_limit = 0,
                                      const SparseArnoldiFilter* trial = nullptr,
                                      bool allow_panels = false,
-                                     double start_edge = 0., int start_steps = 0) {
+                                     double start_edge = 0., int start_steps = 0,
+                                     int* packing_counter = nullptr) {
   if (n64 < 1 || max_subspace < 1 || k < 1) {
     error("native Krylov-Schur Arnoldi requires positive dimensions");
   }
@@ -847,15 +848,13 @@ static SEXP native_krylov_schur_impl(void* impl,
   bool start_used = false;
   if (start_steps) {
     const auto tm = native_timer_now();
+    const int initial_counter = packing_counter ? *packing_counter : 0;
     start_used = arnoldi_panel::filtered_start(
       impl, apply, n, dcols, D, V, Wbuf, dcoeff, &workspace, start_columns,
       start_edge, start_steps, target.code, start_growth);
-    if (!start_used && apply == krylov::apply_arnoldi_csc) {
-      // A rejected start must not move the first packed product of
-      // the ordinary search. Retain any allocated rows and charge
-      // every attempted product, even after a scaling failure.
-      static_cast<krylov::ArnoldiRows*>(impl)->calls = 0;
-    }
+    // Restart the packing schedule, including an immediate copy if
+    // requested. Keep the allocation and charge every attempted product.
+    if (!start_used && packing_counter) *packing_counter = initial_counter;
     state.matvecs += start_columns;
     state.apply_seconds += native_timer_elapsed(tm);
   }
@@ -1523,7 +1522,7 @@ struct ArnoldiDense {
   const double* values;
   int ld = n;
   int before_copy = 40;
-  bool transposed = false;
+  const double* transposed = nullptr;
   bool paired = n <= 2048 && static_cast<int64_t>(n) * n > max_entries &&
                 arnoldi_rows::supported();
   const double* strips = nullptr;
@@ -1543,47 +1542,53 @@ static int arnoldi_dense_apply(void* impl, EigencoreTranspose op,
     arnoldi_rows::column_pairs(n, A->values, x, y);
     return 0;
   }
-  if (!A->strips && !A->transposed && n >= 384 && entries <= ArnoldiDense::max_entries &&
-      A->before_copy-- == 0) {
+  // A rejected start may have left a packed copy behind. Its allocation
+  // is still valid, but its rounding order belongs to later products.
+  const bool delayed = A->before_copy > 0;
+  if (delayed) {
+    --A->before_copy;
+  } else if (!A->strips && !A->transposed && n >= 384 && entries <= ArnoldiDense::max_entries) {
     const bool strips = arnoldi_rows::supported();
     const arnoldi_rows::Rows<double> rows(n, A->values, 1., strips);
     if (!rows.data) return -1;
     if (strips) {
       A->strips = rows.data;
     } else {
-      A->values = rows.data;
+      A->transposed = rows.data;
       A->ld = rows.ld;
       A->inner = rows.inner;
       if (rows.inner > n) A->padded = rows.data + rows.ld * n;
-      A->transposed = true;
     }
     if (workspace) {
       ++workspace->allocation_count;
       workspace->bytes_allocated += rows.count * sizeof(double);
     }
   }
-  if (A->strips && op == EIGENCORE_TRANSPOSE_NONE && alpha == 1.0 && beta == 0.0) {
+  if (!delayed && A->strips && op == EIGENCORE_TRANSPOSE_NONE && alpha == 1.0 && beta == 0.0) {
     arnoldi_rows::apply(n, A->strips, x, y);
     return 0;
   }
-  const char trans = A->transposed != (op == EIGENCORE_TRANSPOSE_ADJOINT) ? 'T' : 'N';
+  const bool packed = !delayed && A->transposed;
+  const double* values = packed ? A->transposed : A->values;
+  const int ld = packed ? A->ld : n;
+  const char trans = packed != (op == EIGENCORE_TRANSPOSE_ADJOINT) ? 'T' : 'N';
   if (alpha == 1.0 && beta == 0.0 && krylov::use_local_vectors(n)) {
     if (trans == 'T') {
-      krylov::project(n, n, A->values, x, y);
+      krylov::project(n, n, values, x, y);
     } else {
       std::fill_n(y, n, 0.0);
-      krylov::add(n, n, 1.0, A->values, x, y);
+      krylov::add(n, n, 1.0, values, x, y);
     }
     return 0;
   }
   const int inc = 1;
   int m = n;
-  if (A->padded && trans == 'T') {
+  if (packed && A->padded && trans == 'T') {
     std::copy_n(x, n, A->padded);
     x = A->padded;
     m = A->inner;
   }
-  F77_CALL(dgemv)(&trans, &m, &n, &alpha, A->values, &A->ld, x, &inc, &beta, y, &inc FCONE);
+  F77_CALL(dgemv)(&trans, &m, &n, &alpha, values, &ld, x, &inc, &beta, y, &inc FCONE);
   return 0;
 }
 
@@ -1893,7 +1898,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
     return native_krylov_schur_impl(
       &impl, arnoldi_dense_apply, n, REAL(start_), asInteger(k_),
       asInteger(max_subspace_), target, asReal(tol_), asInteger(maxit_),
-      REAL(D_), dcols, 0, nullptr, panel, edge, steps);
+      REAL(D_), dcols, 0, nullptr, panel, edge, steps, &impl.before_copy);
   }
   if (std::strcmp(kind, "csc") == 0 && LENGTH(op_) >= 6) {
     SEXP i_ = VECTOR_ELT(op_, 1);
@@ -1917,7 +1922,7 @@ extern "C" SEXP eigencore_arnoldi_ks_deflated(SEXP op_, SEXP start_, SEXP k_,
       &rows, krylov::apply_arnoldi_csc,
       n, REAL(start_), asInteger(k_), asInteger(max_subspace_), target,
       asReal(tol_), asInteger(maxit_), REAL(D_), dcols,
-      arnoldi_subspace_limit(maxit_), nullptr, panel, edge, steps);
+      arnoldi_subspace_limit(maxit_), nullptr, panel, edge, steps, &rows.calls);
   }
   if (std::strcmp(kind, "r") == 0 && LENGTH(op_) >= 3) {
     SEXP dim_ = VECTOR_ELT(op_, 1);

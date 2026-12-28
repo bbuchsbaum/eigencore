@@ -149,6 +149,47 @@ test_that("a rejected power start preserves the ordinary sparse packing schedule
   expect_equal(retry$V, plain$V, tolerance = 1e-12)
 })
 
+test_that("a discarded dense start preserves the original product order", {
+  set.seed(73491L)
+  n <- 521L
+  A <- matrix(rnorm(n * n) / sqrt(n), n)
+  D <- qr.Q(qr(matrix(rnorm(n * 4L), n)))
+  start <- rnorm(n)
+  probe <- function(m, edge = NULL, loose = FALSE) {
+    kernel <- list("dense", A, FALSE)
+    if (!is.null(edge)) kernel[[4L]] <- c(edge, 96)
+    .Call(eigencore:::eigencore_arnoldi_ks_deflated, kernel, start, 6L, m,
+          2L, if (loose) 1e-4 else 1e-8, if (loose) 2L else 1L, D)
+  }
+  compare_retry <- function(retry, plain) {
+    expect_false(retry$start_used)
+    expect_identical(retry$matvecs, plain$matvecs + retry$start_columns)
+    expect_equal(retry$V, plain$V, tolerance = 1e-12)
+    expect_equal(retry$H, plain$H, tolerance = 1e-12)
+  }
+
+  # A tight search keeps its first 40 products in the original layout.
+  # Reject once before copying and once after the copy already exists.
+  short <- probe(40L)
+  early <- probe(40L, 1e8)
+  late <- probe(40L, 1.22)
+  expect_identical(short$native_workspace_bytes, 0L)
+  expect_identical(early$start_columns, 4L)
+  expect_identical(early$native_workspace_bytes, 0L)
+  expect_gt(late$start_columns, 40L)
+  expect_gt(late$native_workspace_bytes, 0L)
+  compare_retry(early, short)
+  compare_retry(late, short)
+
+  # A longer retry reuses the allocation at the ordinary threshold.
+  long <- probe(56L)
+  reused <- probe(56L, 1.22)
+  expect_identical(reused$native_workspace_bytes, long$native_workspace_bytes)
+  compare_retry(reused, long)
+  # A loose probe that packs immediately must still do so on a retry.
+  compare_retry(probe(40L, 1e8, TRUE), probe(40L, loose = TRUE))
+})
+
 test_that("a powered confirmation cannot lose a suspect on an ordinary retry", {
   n <- 512L
   A <- Matrix::sparseMatrix(i = c(1:5, 6L), j = c(1:5, 7L),

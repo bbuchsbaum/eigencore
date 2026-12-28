@@ -29,6 +29,16 @@ a copy. The rounded copy fits through order 2,048. After a rounded
 search the independent verifier uses the original double matrix for
 the projection and residuals.
 
+When a double copy fits, the tight check uses the original layout
+for the first 40 products. A rejected power start resets that count. Even
+if the start has already allocated a packed copy, the ordinary
+retry waits until product 41 to use it. The two layouts can round
+the same dot product differently. A loose check that packs from
+the first product keeps that choice on retry. All attempted
+products count toward the work, and the copy is allocated at most
+once. The [retry tests](../tests/testthat/test-arnoldi-filter.R)
+compare the basis and projected matrix with an ordinary start.
+
 The [standalone check](../benchmarks/check-arnoldi-rows.cpp) compares
 each row against the unpacked matrix and tests the BLAS fallback with
 four threads. The [factorization tests](../tests/testthat/test-arnoldi-performance.R)
