@@ -1,5 +1,67 @@
 # eigencore benchmark results
 
+## 2.0.0 after the Arnoldi retry fix, 28 December 2026
+
+**Eigencore won 20 of the original 24 problems on Accelerate, up
+from four in the draft.** It beat the fastest accurate RSpectra
+setting on 22. On new matrices it won all 24 higher-rank sparse
+problems on both macOS libraries. Leading dense eigenvectors still
+favor other solvers on OpenBLAS.
+
+These timings cover `caed197` with solver `63a8a02`. The previous
+build’s six failing Arnoldi assertions now pass under Valgrind.
+One of the 144 new matrices lacked a certificate. The
+[qualification record](../docs/plans/2.0.0-integration.md#replication-after-the-arnoldi-retry-fix)
+includes the Linux replay, the missing Linux run on new inputs
+and the separate complex Hermitian failure on stock Accelerate.
+
+### Original matrices after the repair
+
+| [Original on Accelerate](eigen-2.0.0-replication-replays.csv) | Draft wins | Wins vs fastest accurate | Wins vs best RSpectra | vs draft | vs upstream |
+|---|---:|---:|---:|---:|---:|
+| Triangular nonsymmetric | 2/4 | 4/4 | 4/4 | 1.75× | 108.14× |
+| General nonsymmetric | 1/8 | 6/8 | 6/8 | 2.39× | 3.31× |
+| Leading dense eigenvector | 1/12 | 10/12 | 12/12 | 2.14× | 5.96× |
+| All three | 4/24 | 20/24 | 22/24 | 2.15× | 7.94× |
+| Higher-rank sparse | — | 12/12 | 12/12 | 1.30× | 2.56× |
+
+Every original problem ran faster than the [draft](eigen-2.0.0.csv)
+at `55d02a0`. All 20 wins against other packages survived dropping
+any one of seven rounds. Nineteen had a margin of at least 5%.
+RSpectra won twice on sparse largest-magnitude requests and PRIMME
+won twice on decaying spectra. The upstream baseline is `8847ab2`.
+
+### Replication on 144 new matrices
+
+Each cell gives wins among eligible problems and the geometric
+mean of the other solver’s median time divided by eigencore’s.
+Values above 1× favor eigencore. Each setting must return the
+requested eigenpairs accurately in every round. Eigencore also
+has to certify each result. The first five rows compare against
+the fastest eligible alternative on each matrix.
+
+| [Fresh problems](eigen-2.0.0-replication.csv) | Accelerate, first run | Accelerate, repeat | macOS OpenBLAS |
+|---|---:|---:|---:|
+| Triangular nonsymmetric | 21/24 · 1.51× | 20/24 · 1.48× | 20/24 · 1.52× |
+| General nonsymmetric | 36/47 · 1.21× | 33/47 · 1.17× | 37/47 · 1.20× |
+| Leading dense eigenvector | 31/48 · 1.20× | 32/48 · 1.17× | 13/48 · 0.73× |
+| All three | 88/119 · 1.26× | 85/119 · 1.22× | 70/119 · 1.03× |
+| Higher-rank sparse | 24/24 · 1.81× | 24/24 · 1.78× | 24/24 · 1.41× |
+| All three vs best RSpectra | 92/119 · 1.29× | 89/119 · 1.25× | 70/119 · 1.05× |
+| All three vs previous | 63/119 · 1.00× | 62/119 · 1.01× | 61/119 · 1.00× |
+| All three vs upstream | 115/118 · 7.25× | 115/118 · 7.05× | 115/118 · 6.60× |
+
+The repeat covers the same inputs after high host load affected
+the first run. Eigencore won the same 84 of 119 eligible cases in
+both runs, plus all 24 higher-rank sparse cases. Its speed was
+close to the previous build `b45cb58` on both macOS libraries.
+
+All three runs excluded one general nonsymmetric matrix for an
+inconclusive check at the cutoff. The upstream comparison also
+excludes one indefinite matrix where upstream chose the wrong
+end of the spectrum. The [summary](eigen-2.0.0-replication-summary.csv)
+gives coverage, elapsed time and CPU time for each comparison.
+
 ## 2.0.0 on four priority groups, 27 December 2026
 
 **Eigencore won 20 of the original 24 problems, up from four in the
