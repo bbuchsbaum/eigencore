@@ -81,8 +81,12 @@ test_that("C13b: native CSC Gram kernels report residuals and orthogonality of t
       A <- t2_graded_matrix(200L, 30L, floor_exp, seed = 1303)
       if (side == "left") A <- t(A)
       S <- methods::as(Matrix::Matrix(A, sparse = TRUE), "CsparseMatrix")
-      entry <- if (side == "right") "eigencore_csc_right_gram_svd" else "eigencore_csc_left_gram_svd"
-      native <- .Call(entry, S@i, S@p, S@x, S@Dim, 30L, 1e-12, PACKAGE = "eigencore")
+      entry <- if (side == "right") {
+        eigencore:::eigencore_csc_right_gram_svd
+      } else {
+        eigencore:::eigencore_csc_left_gram_svd
+      }
+      native <- .Call(entry, S@i, S@p, S@x, S@Dim, 30L, 1e-12)
       truth <- t2_two_sided(A, native$d, native$u, native$v)
       floor <- 64 * .Machine$double.eps * sqrt(sum(A^2))
       t2_expect_residuals_match(native$diagnostics$left, truth$left, floor)
@@ -200,13 +204,11 @@ test_that("P17: explicit Gram SVD kernels match dense SVD on sparse input", {
   S <- Matrix::rsparsematrix(400L, 60L, density = 0.08)
   A <- as.matrix(S)
   ref <- svd(A)
-  right <- .Call("eigencore_csc_right_gram_svd", S@i, S@p, S@x, S@Dim, 8L, 1e-8,
-                 PACKAGE = "eigencore")
+  right <- .Call(eigencore:::eigencore_csc_right_gram_svd, S@i, S@p, S@x, S@Dim, 8L, 1e-8)
   expect_equal(right$d, ref$d[1:8], tolerance = 1e-10)
   expect_true(all(right$diagnostics$converged))
   St <- Matrix::t(S)
-  left <- .Call("eigencore_csc_left_gram_svd", St@i, St@p, St@x, St@Dim, 8L, 1e-8,
-                PACKAGE = "eigencore")
+  left <- .Call(eigencore:::eigencore_csc_left_gram_svd, St@i, St@p, St@x, St@Dim, 8L, 1e-8)
   expect_equal(left$d, ref$d[1:8], tolerance = 1e-10)
   expect_true(all(left$diagnostics$converged))
 })
@@ -221,15 +223,14 @@ test_that("C28: CSC kernels reject malformed column pointers and row indices", {
   X <- matrix(1, 8L, 2L)
   Y <- matrix(0, 20L, 2L)
   call_apply <- function(i, p, x) {
-    .Call("eigencore_csc_block_apply", i, p, x, dim, X, 1.0, 0.0, Y, FALSE,
-          PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_csc_block_apply, i, p, x, dim, X, 1.0, 0.0, Y, FALSE)
   }
   call_gram <- function(i, p, x) {
-    .Call("eigencore_csc_right_gram_svd", i, p, x, dim, 2L, 1e-8, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_csc_right_gram_svd, i, p, x, dim, 2L, 1e-8)
   }
   call_cert <- function(i, p, x) {
-    .Call("eigencore_csc_svd_certificate", i, p, x, dim, c(1, 1),
-          diag(1, 20L, 2L), diag(1, 8L, 2L), 1, 1e-8, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_csc_svd_certificate, i, p, x, dim, c(1, 1),
+          diag(1, 20L, 2L), diag(1, 8L, 2L), 1, 1e-8)
   }
   for (fn in list(call_apply, call_gram, call_cert)) {
     expect_no_error(fn(i, p, x))

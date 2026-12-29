@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <vector>
@@ -859,26 +860,66 @@ SEXP native_operator_svd_certificate_cached_av(void* impl,
                                          d_, u_, v_, tol_);
 }
 
+// Return the first row at or after j with either component nonzero.
+// A grouped comparison skips long runs of zeros. Test each component
+// directly, including signed zeros, subnormal values and NaNs.
+static inline int next_complex_nonzero(const Rcomplex* v, int j, int n) {
+  if (j == n || v[j].r != 0. || v[j].i != 0.) return j;
+  constexpr int block = 8;
+  for (; j <= n - block; j += block) {
+    unsigned nonzero = 0;
+    for (int i = 0; i < block; ++i) {
+      nonzero |= static_cast<unsigned>(v[j + i].r != 0.);
+      nonzero |= static_cast<unsigned>(v[j + i].i != 0.);
+    }
+    if (nonzero) break;
+  }
+  while (j < n && v[j].r == 0. && v[j].i == 0.) ++j;
+  return j;
+}
+
+static bool conjugate_ritz_columns(int n, const Rcomplex* v, const Rcomplex* u) {
+  constexpr int block = 8;
+  int j = 0;
+  for (; j <= n - block; j += block) {
+    unsigned differ = 0;
+    for (int i = 0; i < block; ++i) {
+      differ |= static_cast<unsigned>(v[j + i].r != u[j + i].r);
+      differ |= static_cast<unsigned>(v[j + i].i != -u[j + i].i);
+    }
+    if (differ) return false;
+  }
+  for (; j < n; ++j)
+    if (v[j].r != u[j].r || v[j].i != -u[j].i) return false;
+  return true;
+}
+
 // The right vectors of a triangular problem can have very small support.
 // Skip only exact zeros. Use BLAS for dense columns and exceptional inputs.
 static bool sparse_ritz_overlap(int n, int p, int q, const Rcomplex* X,
                                 const Rcomplex* Y, bool conjugate, Rcomplex* out) {
   if (n < 512 || p > 32 || q > 32) return false;
-  const R_xlen_t len = static_cast<R_xlen_t>(n) * q;
-  R_xlen_t nonzero = 0;
-  for (R_xlen_t i = 0; i < len; ++i) {
-    if ((Y[i].r != 0 || Y[i].i != 0) && ++nonzero > len / 16) return false;
-  }
-  // Do not discard 0 * Inf or 0 * NaN.
-  for (R_xlen_t i = 0; i < static_cast<R_xlen_t>(n) * p; ++i) {
-    if (!std::isfinite(X[i].r) || !std::isfinite(X[i].i)) return false;
-  }
+  // In a Gram product this one scan also screens X for nonfinite entries.
+  // For a cross product check the other factor before skipping 0 * Inf.
+  std::vector<int> rows;
+  rows.reserve(32);
   for (int col = 0; col < q; ++col) {
+    const Rcomplex* y = Y + static_cast<R_xlen_t>(col) * n;
+    rows.clear();
+    for (int row = next_complex_nonzero(y, 0, n); row < n;
+         row = next_complex_nonzero(y, row + 1, n)) {
+      if (rows.size() >= static_cast<size_t>(n / 16) ||
+          !std::isfinite(y[row].r) || !std::isfinite(y[row].i)) return false;
+      rows.push_back(row);
+    }
+    if (col == 0 && (X != Y || p != q)) {
+      for (R_xlen_t i = 0; i < static_cast<R_xlen_t>(n) * p; ++i) {
+        if (!std::isfinite(X[i].r) || !std::isfinite(X[i].i)) return false;
+      }
+    }
     Rcomplex* dest = out + col * p;
     for (int j = 0; j < p; ++j) dest[j] = Rcomplex{};
-    const Rcomplex* y = Y + static_cast<R_xlen_t>(col) * n;
-    for (int row = 0; row < n; ++row) {
-      if (y[row].r == 0 && y[row].i == 0) continue;
+    for (int row : rows) {
       for (int j = 0; j < p; ++j) {
         const Rcomplex x = X[row + static_cast<R_xlen_t>(j) * n];
         const double im = conjugate ? -x.i : x.i;
@@ -954,6 +995,10 @@ extern "C" SEXP eigencore_csc_ritz_norms(SEXP i_, SEXP p_, SEXP x_,
   double* norms = REAL(out_);
   SEXP work_ = PROTECT(allocVector(CPLXSXP, n));
   Rcomplex* r = COMPLEX(work_);
+  std::vector<int> support;
+  // A right residual is supported on supp(v) and the rows reached by
+  // those columns. Use this only when the union is cheap to enumerate.
+  const int limit = trans || n < 512 ? 0 : n / 32;
   for (int col = 0; col < k; ++col) {
     eigencore_check_interrupt();
     const Rcomplex lambda = COMPLEX(values_)[col];
@@ -964,14 +1009,47 @@ extern "C" SEXP eigencore_csc_ritz_norms(SEXP i_, SEXP p_, SEXP x_,
       const Rcomplex previous = COMPLEX(values_)[col - 1];
       if (lambda.r == previous.r && lambda.i == -previous.i) {
         const Rcomplex* u = v - n;
-        int j = 0;
-        while (j < n && v[j].r == u[j].r && v[j].i == -u[j].i) ++j;
-        if (j == n) {
+        if (conjugate_ritz_columns(n, v, u)) {
           for (R_xlen_t j = 0; j < 3; ++j) {
             norms[col + j * k] = norms[col + j * k - 1];
           }
           continue;
         }
+      }
+    }
+    if (limit && std::isfinite(lambda.r) && std::isfinite(lambda.i)) {
+      support.clear();
+      int j = next_complex_nonzero(v, 0, n);
+      for (; j < n; j = next_complex_nonzero(v, j + 1, n)) {
+        if (ptr[j + 1] - ptr[j] >= limit - static_cast<int>(support.size())) break;
+        support.push_back(j);
+        for (int p = ptr[j]; p < ptr[j + 1]; ++p) support.push_back(idx[p]);
+      }
+      if (j == n) {
+        std::sort(support.begin(), support.end());
+        support.erase(std::unique(support.begin(), support.end()), support.end());
+        for (int row : support) r[row] = Rcomplex{};
+        for (int source : support) {
+          if (v[source].r == 0.0 && v[source].i == 0.0) continue;
+          for (int p = ptr[source]; p < ptr[source + 1]; ++p) {
+            r[idx[p]].r += x[p] * v[source].r;
+            r[idx[p]].i += x[p] * v[source].i;
+          }
+        }
+        auto restricted_norm = [&](const Rcomplex* w) {
+          return real_norm::norm(2LL * support.size(), [&](int64_t i) {
+            const Rcomplex z = w[support[i / 2]];
+            return (i & 1) ? z.i : z.r;
+          });
+        };
+        norms[col + static_cast<R_xlen_t>(k)] = restricted_norm(v);
+        norms[col + 2LL * k] = restricted_norm(r);
+        for (int row : support) {
+          r[row].r -= lambda.r * v[row].r - lambda.i * v[row].i;
+          r[row].i -= lambda.r * v[row].i + lambda.i * v[row].r;
+        }
+        norms[col] = restricted_norm(r);
+        continue;
       }
     }
     for (int j = 0; j < n; ++j) r[j].r = r[j].i = 0.0;

@@ -1,7 +1,34 @@
+test_that("a rounded factor must fit its recorded diagonal allowance", {
+  # Exercise the verifier even on providers without the optional kernel.
+  n <- 769L
+  ctx <- list(kind = "dense", generalized = FALSE, complex = FALSE,
+              B = NULL, n = n, normA = 1)
+  x <- matrix(c(1, numeric(n - 1L)), n, 1L)
+  # The reference operator is diag(1, 0, ..., 0). Removing the first
+  # direction leaves no eigenvalue above the cutoff.
+  trial <- list(accepted = TRUE, factored = TRUE, guarded_attempts = 1L,
+                guarded_factors = 1L, factorizations = 1L,
+                sign = -1, shift = -.999, bump = .1,
+                deflator_norm2 = 1, factor_norm2 = n,
+                update_width = 128L, diagonal_guard = 2e-4)
+  verify <- function(bound) {
+    trial$rounded_factor_bound <- bound
+    eigencore:::inertia_deflated_cholesky_check(
+      ctx, "largest", 1, x, -1, 1e-12, 1e-10, -1, trial)
+  }
+  expect_null(verify(NULL))
+  expect_null(verify(c(1e-4, 2e-4)))
+  expect_null(verify("1e-4"))
+  expect_true(verify(1e-4)$verified)
+  expect_true(verify(2e-4)$reused)
+  for (bad in c(-1e-4, 0, 2.001e-4, Inf, NA_real_, NaN)) {
+    expect_null(verify(bad))
+  }
+})
+
 test_that("deflated Cholesky reports the trace and smallest squared pivot", {
   factor_stats <- function(A, X, sign, shift, gamma) {
-    .Call("eigencore_dense_deflated_cholesky", A, X, sign, shift, gamma,
-          PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_dense_deflated_cholesky, A, X, sign, shift, gamma)
   }
   set.seed(489L)
   # Include a power of two and an odd leading dimension in the range
@@ -71,14 +98,15 @@ test_that("dense leading-vector plans check early without overriding caller cont
   A <- diag(n) - 5 * tcrossprod(v)
   problem <- eigen_problem(A, target = largest_magnitude())
   plan <- plan_solver(problem, k = 1L)
-  expect_equal(plan$controls$check_stride, 10L)
-  expect_equal(plan$controls$max_subspace, 96L)
+  expect_equal(plan$controls$check_stride, 4L)
+  expect_equal(plan$controls$max_subspace, 192L)
   fit <- eig_partial(A, 1L, largest_magnitude(), seed = 248L)
   expect_true(fit$certificate$passed)
   expect_identical(fit$certificate$target_completeness, "inertia_verified")
   expect_equal(fit$values, -4, tolerance = 1e-12)
   expect_lt(max(abs(A %*% fit$vectors + 4 * fit$vectors)), 1e-11)
   expect_lt(fit$restart$final_active_subspace, plan$controls$max_subspace)
+  expect_lte(fit$restart$final_active_subspace, 10L)
   fixed <- plan_solver(problem, k = 1L, method = auto(max_subspace = 53L))
   expect_equal(fixed$controls$max_subspace, 53L)
   expect_equal(fixed$controls$check_stride, 0L)
@@ -116,7 +144,7 @@ test_that("a centered norm proves a single dense edge only when separated", {
 })
 
 test_that("the exact dense scan covers short tiles and rejects matching infinities", {
-  for (n in c(256L, 257L, 319L, 321L)) {
+  for (n in c(256L, 257L, 319L, 321L, 512L, 519L, 521L)) {
     X <- diag(n)
     X[1L, n] <- -0
     inspect <- eigencore:::dense_finite_symmetric
@@ -130,6 +158,21 @@ test_that("the exact dense scan covers short tiles and rejects matching infiniti
     X[n, 1L] <- X[1L, n] <- 0
     X[n, n] <- NaN
     expect_false(inspect(X)[[1L]])
+  }
+})
+
+test_that("the exact scan catches an isolated difference in either row of a tile", {
+  inspect <- eigencore:::dense_finite_symmetric
+  A <- diag(521L)
+  for (i in 255:256) for (j in 505:512) {
+    A[i, j] <- -0
+    expect_identical(inspect(A), c(TRUE, TRUE, TRUE))
+    A[i, j] <- if (j %% 2L) .Machine$double.xmin else -.Machine$double.xmin
+    expect_identical(inspect(A), c(TRUE, TRUE, FALSE))
+    expect_identical(inspect(A, tol = 0), c(TRUE, FALSE, FALSE))
+    A[j, i] <- A[i, j] <- Inf
+    expect_identical(inspect(A), rep(FALSE, 3L))
+    A[j, i] <- A[i, j] <- 0
   }
 })
 

@@ -295,8 +295,8 @@ solve_interval_dense <- function(problem, plan) {
     Y <- eig$vectors[, keep, drop = FALSE]
     driver <- "zheev_filter"
   } else {
-    eig <- .Call("eigencore_dense_symmetric_eigen_value_range", C, as.double(lo),
-                 as.double(hi), TRUE, PACKAGE = "eigencore")
+    eig <- .Call(eigencore_dense_symmetric_eigen_value_range, C, as.double(lo),
+                 as.double(hi), TRUE)
     values <- eig$values
     Y <- eig$vectors
     driver <- "dsyevr_range_v"

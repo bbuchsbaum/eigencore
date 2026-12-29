@@ -1863,11 +1863,10 @@ tiny_gram_backend_fit <- function(gram, k, backend) {
     eigencore:::native_dense_symmetric_eigen_selected(gram, k, largest())
   } else if (identical(backend, "lapack_dsyevx_selected")) {
     .Call(
-      "eigencore_dense_symmetric_eigen_dsyevx_selected",
+      eigencore:::eigencore_dense_symmetric_eigen_dsyevx_selected,
       gram,
       as.integer(k),
-      as.integer(1L),
-      PACKAGE = "eigencore"
+      as.integer(1L)
     )
   } else {
     fit <- if (identical(backend, "lapack_dsyevd_full")) {

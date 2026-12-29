@@ -12,6 +12,15 @@ test_that("C45: identity hash is a fixed, platform-independent function of value
   expect_identical(eigencore:::identity_hash_format(), "eigencore-identity-hash-v3")
 })
 
+test_that("full double rounds retain the stored v3 tokens, including NA and signed zero", {
+  x <- c(0, -0, 1, -1, Inf, -Inf, .Machine$double.xmin, .Machine$double.xmax,
+         -2^-128, NA_real_, NaN, -NaN)
+  payload <- list(head = 0:9, x = rep(x, 5), y = rev(x), z = seq_len(45) * .25)
+  # Computed with the previous per-value canonicalization.
+  expect_identical(h(payload), "9bf08244c4fdb7c3cf1aee721aac43ab")
+  expect_identical(h(rep(x[1:9], 6)), "8db3d81f4ac7d105f653e8fcc5aca790")
+})
+
 test_that("C45: identity hash follows identical() semantics on values and structure", {
   expect_identical(h(c(0, 1)), h(c(-0, 1)))
   expect_identical(h(NaN), h(-NaN))
@@ -73,9 +82,16 @@ test_that("C45: identity is identical across separate R sessions", {
   skip_on_cran()
   rscript <- file.path(R.home("bin"), "Rscript")
   skip_if_not(file.exists(rscript))
+  # A child can use different BLAS instructions under instrumentation.
+  # Compare the same matrix entries, down to the last bit.
+  set.seed(3)
+  D <- crossprod(matrix(rnorm(400), 20))
+  input <- tempfile(fileext = ".rds")
+  on.exit(unlink(input), add = TRUE)
+  saveRDS(D, input)
   code <- paste(
     "suppressMessages(library(eigencore));",
-    "set.seed(3); D <- crossprod(matrix(rnorm(400), 20));",
+    "D <- readRDS(commandArgs(trailingOnly = TRUE)[1L]);",
     "S <- Matrix::sparseMatrix(i = c(1, 2, 3), j = c(1, 2, 3), x = c(1, -0, 2.5), dims = c(3, 3));",
     "cat(operator_identity(as_operator(D))$revision,",
     "operator_identity(as_operator(S))$revision,",
@@ -83,7 +99,7 @@ test_that("C45: identity is identical across separate R sessions", {
   )
   run <- function() {
     out <- suppressWarnings(system2(
-      rscript, c("-e", shQuote(code)), stdout = TRUE, stderr = FALSE,
+      rscript, c("-e", shQuote(code), shQuote(input)), stdout = TRUE, stderr = FALSE,
       env = paste0("R_LIBS=", paste(.libPaths(), collapse = .Platform$path.sep))
     ))
     if (!is.null(attr(out, "status"))) return(NULL)
@@ -93,8 +109,6 @@ test_that("C45: identity is identical across separate R sessions", {
   second <- run()
   skip_if(is.null(first) || is.null(second), "child R session unavailable")
   expect_identical(first, second)
-  set.seed(3)
-  D <- crossprod(matrix(rnorm(400), 20))
   S <- Matrix::sparseMatrix(i = c(1, 2, 3), j = c(1, 2, 3), x = c(1, -0, 2.5), dims = c(3, 3))
   here <- paste(
     operator_identity(as_operator(D))$revision,

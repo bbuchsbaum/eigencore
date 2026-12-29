@@ -390,14 +390,16 @@ hermitian_completeness_tie <- function(check, values, part, ctx) {
 # Count every part. Returns list(status, record, failed_part).
 #' @keywords internal
 hermitian_completeness_count <- function(problem, gate, values, residuals,
-                                         orthogonality, parts, vectors = NULL) {
+                                         orthogonality, parts, vectors = NULL,
+                                         edge_trial = NULL) {
   inflate <- 2 * (gate$delta_A %||% 0) + 2 * (gate$delta_B %||% 0) * abs(values)
   residuals <- abs(as.numeric(residuals)) + inflate
   checks <- lapply(parts, function(p) {
     check <- inertia_completeness_check(
       problem$A, values[p$idx], residuals[p$idx], orthogonality, p$target,
       Bop = gate$metric, ctx = gate$ctx,
-      vectors = if (is.null(vectors)) NULL else vectors[, p$idx, drop = FALSE]
+      vectors = if (is.null(vectors)) NULL else vectors[, p$idx, drop = FALSE],
+      edge_trial = edge_trial
     )
     hermitian_completeness_tie(check, values[p$idx], p, gate$ctx)
   })
@@ -673,6 +675,60 @@ completeness_repair_tol_factor <- function() {
   if (length(f) != 1L || !is.finite(f) || f <= 0 || f > 1) 1e-2 else f
 }
 
+# A repeated scalar window normally forces a whole k-wide complement
+# solve even when the short probe finds nothing. Check for strong decay
+# first, using all the starts of that solve and four from a fresh stream.
+# This is probe evidence only. A small gap, a missing direction or a
+# large root at the opposite end should leave the full repair in place.
+repeated_sparse_probe <- function(op, Q, kind, edge, margin) {
+  n <- nrow(Q)
+  k <- ncol(Q)
+  width <- k + 4L
+  bound <- (if (kind == "smallest") -edge else edge) - 8 * margin
+  if (k < 8L || k > 64L || n < max(1024L, 16L * width) ||
+      n * as.double(width) > 2^22 || !identical(op$metadata$storage, "dgCMatrix") ||
+      !is.finite(bound) || bound < 1e-100 || bound > 1e100) return(NULL)
+
+  X <- reorthogonalize_against(
+    cbind(completeness_probe_start(n, k, 977L), completeness_probe_start(n, 4L, 1776L)),
+    Q, passes = 2L
+  )
+  # Guard against dependence after deflation. Do not normalize away
+  # the absolute size of a component in an omitted eigendirection.
+  spec <- eigen(crossprod(X), symmetric = TRUE, only.values = TRUE)$values
+  if (!all(is.finite(spec)) || min(spec) < n / 4 || max(spec) > 4 * n) return(NULL)
+
+  # On Q-perp, C = P A P. Evaluate T_j(C / (rho b)) / T_j(1 / rho)
+  # with rho^2 = 3/4 and b = bound. At either edge |lambda| >= b the
+  # multiplier has modulus at least one. Two small blocks four steps
+  # apart are required. Early exits for growth or stagnation only reject.
+  prev <- NULL
+  a <- 1
+  peak <- size <- sqrt(sum(spec))
+  ok <- FALSE
+  for (j in seq_len(56L)) {
+    Y <- apply_operator(op, X, alpha = a / bound, beta = 1 - a, Y = prev)
+    prev <- X
+    X <- reorthogonalize_against(Y, Q, passes = 1L)
+    a <- if (j == 1L) 8 / 5 else 1 / (1 - (3 / 16) * a)
+    if (j %% 4L != 0L) next
+    last <- size
+    size <- residual_norm(X)
+    if (!is.finite(size) || size > 8 * sqrt(length(X))) break
+    if (max(last, size) <= sqrt(.Machine$double.eps)) {
+      ok <- TRUE
+      break
+    }
+    # T_j oscillates inside the interval, so compare two-check maxima.
+    if (j %% 8L == 0L) {
+      if (max(last, size) >= peak) break
+      peak <- max(last, size)
+    }
+  }
+  list(passed = ok, bound = bound, width = width, steps = j,
+       previous_norm = last, final_norm = size, columns = j * width)
+}
+
 # One repair round for a part with an intruder (or a count failure): solve
 # the deflated complement of G, then Rayleigh-Ritz on the standard operator
 # over span(Y, X_c), selected by the problem's own target.
@@ -766,7 +822,8 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
                                                force_part = NA_integer_,
                                                controls = hermitian_completeness_controls(),
                                                initial_residuals = NULL,
-                                               repeated = FALSE) {
+                                               repeated = FALSE,
+                                               initial_loss = NULL) {
   Y <- std$Y
   k <- length(values)
   record <- list(
@@ -788,24 +845,35 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
   repaired <- FALSE
   round <- 0L
   status <- "probed"
+  certified <- identical(std$space, "standard") && ncol(Y) == k &&
+    length(initial_residuals) == k && all(is.finite(initial_residuals))
+  # In the original coordinates the residual certificate also measures
+  # max|Y'Y - I|. Multiplying by k bounds the spectral norm of that error.
+  # The probe still projects twice at the start and checks the norm loss
+  # after each later projection. Repaired sets always take a fresh QR.
+  reuse <- certified && !repeated && is.null(std$fixed) &&
+    length(initial_loss) == 1L && is.finite(initial_loss) && initial_loss >= 0 &&
+    k * initial_loss <= min(1e-10, tol / 100)
   repeat {
     parts <- hermitian_completeness_parts(target, values)
-    basis <- cbind(std$fixed, Y)
-    basis <- qr.Q(qr(basis))
+    if (round == 0L && reuse) {
+      basis <- Y
+      record$initial_basis_reused <- TRUE
+    } else {
+      basis <- qr.Q(qr(cbind(std$fixed, Y)))
+    }
     hit <- NULL
     for (p in seq_along(parts)) {
       part <- parts[[p]]
       pop <- hermitian_completeness_part_operator(std, part, values[part$idx], solve_T)
       record$probe_operators <- unique(c(record$probe_operators, pop$space))
       vG <- pop$map(values[part$idx])
-      Yp <- Y[, part$idx, drop = FALSE]
-      if (round == 0L && identical(std$space, "standard") &&
-          identical(pop$space, "direct") && length(initial_residuals) == k &&
-          all(is.finite(initial_residuals))) {
+      if (round == 0L && certified && identical(pop$space, "direct")) {
         # Same values, vectors, operator and coordinates as the fresh
         # residual certificate. A repaired or transformed set never reuses it.
         rG <- initial_residuals[part$idx]
       } else {
+        Yp <- Y[, part$idx, drop = FALSE]
         GY <- as.matrix(apply_operator(pop$G, Yp))
         rG <- col_norms(GY - sweep(Yp, 2L, vG, `*`))
         record$operator_columns <- record$operator_columns + ncol(Yp)
@@ -847,6 +915,19 @@ hermitian_completeness_probe_check <- function(std, values, target, tol,
         any(completeness_beyond(probe$theta, edge, margin, pop$kind))
       forced <- !intruder && round == 0L &&
         (repeated || (!is.na(force_part) && p == force_part))
+      if (forced && repeated && is.na(force_part) && certified &&
+          is.null(std$fixed) && length(parts) == 1L && identical(pop$space, "direct") &&
+          controls$max_rounds > 0L && length(initial_loss) == 1L &&
+          is.finite(initial_loss) && initial_loss >= 0 &&
+          k * initial_loss <= min(tol / 100, 1e-10)) {
+        check <- repeated_sparse_probe(pop$G, basis, pop$kind, edge, margin)
+        if (!is.null(check)) {
+          record$repeated_probe <- check
+          record$operator_columns <- record$operator_columns + check$columns
+          record$operator_block_calls <- record$operator_block_calls + check$steps
+          if (check$passed) forced <- FALSE
+        }
+      }
       if ((intruder || forced) && is.null(hit)) {
         if (intruder) {
           record$intruder_found <- TRUE
@@ -977,7 +1058,8 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
 
   if (identical(mode, "auto") && k == 1L && isTRUE(plan$controls$dense_edge) &&
       is.null(constraints) && is.null(problem$metric)) {
-    separated <- inertia_dense_separation(problem$A, target, values, cert)
+    separated <- inertia_dense_separation(problem$A, target, values, cert,
+                                         result$restart$edge_trial)
     if (!is.null(separated)) {
       separated$seconds <- proc.time()[["elapsed"]] - started
       result <- hermitian_completeness_finish(result, problem, plan, "inertia_verified",
@@ -995,7 +1077,8 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
   if (isTRUE(gate$use)) {
     count <- hermitian_completeness_count(problem, gate, values, cert$residuals,
                                           cert$orthogonality, parts,
-                                          vectors = result$vectors)
+                                          vectors = result$vectors,
+                                          edge_trial = result$restart$edge_trial)
     record <- count$record
     record$gate <- gate$reason
     record$predicted_seconds <- gate$predicted_seconds
@@ -1070,7 +1153,8 @@ hermitian_target_completeness <- function(result, plan, problem, k, mode,
                                            norm_scale = cert$scale,
                                            controls = controls,
                                            initial_residuals = if (adaptive) cert$residuals,
-                                           repeated = repeated)
+                                           repeated = repeated,
+                                           initial_loss = if (adaptive) cert$max_orthogonality_loss)
   record <- pc$record
   record$seconds <- proc.time()[["elapsed"]] - started
   record$constrained <- !is.null(constraints)

@@ -28,7 +28,7 @@ mgs2 <- function(X, against = NULL, tol = sqrt(.Machine$double.eps)) {
 
 #' @keywords internal
 native_mgs2 <- function(X, tol = sqrt(.Machine$double.eps)) {
-  .Call("eigencore_mgs2", as.matrix(X), as.numeric(tol), PACKAGE = "eigencore")
+  .Call(eigencore_mgs2, as.matrix(X), as.numeric(tol))
 }
 
 #' Cholesky QR with a corrective second pass.
@@ -53,7 +53,7 @@ cholqr2 <- function(X, tol = sqrt(.Machine$double.eps)) {
 
 #' @keywords internal
 native_cholqr2 <- function(X) {
-  .Call("eigencore_cholqr2", as.matrix(X), PACKAGE = "eigencore")
+  .Call(eigencore_cholqr2, as.matrix(X))
 }
 
 #' Orthogonalize columns in the B-inner product.
@@ -93,17 +93,16 @@ b_orthogonalize <- function(X, B, against = NULL, tol = sqrt(.Machine$double.eps
 
 #' @keywords internal
 native_b_cholqr2 <- function(X, B) {
-  .Call("eigencore_b_cholqr2", as.matrix(X), as.matrix(B), PACKAGE = "eigencore")
+  .Call(eigencore_b_cholqr2, as.matrix(X), as.matrix(B))
 }
 
 #' @keywords internal
 native_diagonal_b_cholqr2 <- function(X, diagonal, unit = FALSE) {
   .Call(
-    "eigencore_diagonal_b_cholqr2",
+    eigencore_diagonal_b_cholqr2,
     as.matrix(X),
     as.numeric(diagonal),
-    isTRUE(unit),
-    PACKAGE = "eigencore"
+    isTRUE(unit)
   )
 }
 
@@ -115,9 +114,9 @@ native_diagonal_b_cholqr2 <- function(X, diagonal, unit = FALSE) {
 orthogonality_loss <- function(Q, B = NULL) {
   Q <- as.matrix(Q)
   if (is.null(B)) {
-    .Call("eigencore_orthogonality_loss", Q, NULL, PACKAGE = "eigencore")
+    .Call(eigencore_orthogonality_loss, Q, NULL)
   } else {
-    .Call("eigencore_orthogonality_loss", Q, as.matrix(B), PACKAGE = "eigencore")
+    .Call(eigencore_orthogonality_loss, Q, as.matrix(B))
   }
 }
 
@@ -183,10 +182,9 @@ rayleigh_ritz <- function(A, Q, B = NULL, target = largest(), symmetric = TRUE) 
 #' @keywords internal
 native_rayleigh_ritz_symmetric <- function(A, Q) {
   .Call(
-    "eigencore_rayleigh_ritz_symmetric",
+    eigencore_rayleigh_ritz_symmetric,
     as.matrix(A),
-    as.matrix(Q),
-    PACKAGE = "eigencore"
+    as.matrix(Q)
   )
 }
 
@@ -203,20 +201,18 @@ cholqr_once <- function(X) {
 reorthogonalize_against <- function(X, Q, passes = 2L, workspace = NULL) {
   if (is.null(workspace)) {
     .Call(
-      "eigencore_reorthogonalize_against",
+      eigencore_reorthogonalize_against,
       as.matrix(X),
       as.matrix(Q),
-      as.integer(passes),
-      PACKAGE = "eigencore"
+      as.integer(passes)
     )
   } else {
     .Call(
-      "eigencore_reorthogonalize_against_workspace",
+      eigencore_reorthogonalize_against_workspace,
       as.matrix(X),
       as.matrix(Q),
       as.integer(passes),
-      workspace,
-      PACKAGE = "eigencore"
+      workspace
     )
   }
 }
@@ -224,17 +220,16 @@ reorthogonalize_against <- function(X, Q, passes = 2L, workspace = NULL) {
 #' @keywords internal
 basis_workspace <- function(rows, basis_cols, block_cols) {
   .Call(
-    "eigencore_basis_workspace_create",
+    eigencore_basis_workspace_create,
     as.numeric(rows),
     as.numeric(basis_cols),
-    as.numeric(block_cols),
-    PACKAGE = "eigencore"
+    as.numeric(block_cols)
   )
 }
 
 #' @keywords internal
 basis_workspace_info <- function(workspace) {
-  .Call("eigencore_basis_workspace_info", workspace, PACKAGE = "eigencore")
+  .Call(eigencore_basis_workspace_info, workspace)
 }
 
 #' @keywords internal

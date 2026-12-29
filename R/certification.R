@@ -427,8 +427,14 @@ general_ritz_norms <- function(op, values, vectors, adjoint = FALSE) {
   if (is.complex(vectors) && identical(op$dtype, "double") &&
       identical(op$metadata$storage, "dgCMatrix") && isTRUE(op$metadata$native) &&
       inherits(A, "dgCMatrix")) {
-    norms <- .Call("eigencore_csc_ritz_norms", A@i, A@p, A@x, A@Dim,
-                   as.complex(values), vectors, adjoint, PACKAGE = "eigencore")
+    # This fused kernel bypasses the usual operator wrapper. Book its
+    # residual block alongside any separate norm estimation products.
+    transposed <- xor(adjoint, identical(op$metadata$fused, "adjoint"))
+    token <- work_operator_enter(op$identity, if (transposed) "adjoint" else "operator",
+                                 vectors)
+    on.exit(work_operator_exit(token), add = TRUE)
+    norms <- .Call(eigencore_csc_ritz_norms, A@i, A@p, A@x, A@Dim,
+                   as.complex(values), vectors, adjoint)
     return(list(residuals = norms[, 1L], vectors = norms[, 2L], applied = norms[, 3L]))
   }
   Av <- apply_operator_split_complex(op, vectors, adjoint)
@@ -440,7 +446,7 @@ general_ritz_norms <- function(op, values, vectors, adjoint = FALSE) {
 ritz_overlap <- function(x, y, conjugate = FALSE) {
   if (is.complex(x) && is.complex(y) && length(x) && length(y) &&
       is.null(dimnames(x)) && is.null(dimnames(y))) {
-    return(.Call("eigencore_ritz_overlap", x, y, conjugate, PACKAGE = "eigencore"))
+    return(.Call(eigencore_ritz_overlap, x, y, conjugate))
   }
   if (conjugate) certificate_gram(x, y) else crossprod(x, y)
 }
@@ -770,7 +776,7 @@ col_norms <- function(x) {
   if (is.complex(x)) {
     x <- Mod(as.matrix(x))
   }
-  .Call("eigencore_col_norms", as.matrix(x), PACKAGE = "eigencore")
+  .Call(eigencore_col_norms, as.matrix(x))
 }
 
 # Use the same scaled accumulation for the norm of a residual block or
@@ -802,64 +808,59 @@ certificate_gram <- function(x, y = NULL) {
 #' @keywords internal
 dense_eigen_residuals <- function(A, values, vectors, B = NULL) {
   .Call(
-    "eigencore_dense_eigen_residuals",
+    eigencore_dense_eigen_residuals,
     as.matrix(A),
     as.numeric(values),
     as.matrix(vectors),
-    if (is.null(B)) NULL else as.matrix(B),
-    PACKAGE = "eigencore"
+    if (is.null(B)) NULL else as.matrix(B)
   )
 }
 
 #' @keywords internal
 native_dense_eigen_certificate <- function(A, values, vectors, B = NULL, tol = 1e-8) {
   .Call(
-    "eigencore_dense_eigen_certificate",
+    eigencore_dense_eigen_certificate,
     as.matrix(A),
     as.numeric(values),
     as.matrix(vectors),
     if (is.null(B)) NULL else as.matrix(B),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 }
 
 #' @keywords internal
 dense_svd_residuals <- function(A, d, u, v) {
   .Call(
-    "eigencore_dense_svd_residuals",
+    eigencore_dense_svd_residuals,
     as.matrix(A),
     as.numeric(d),
     as.matrix(u),
-    as.matrix(v),
-    PACKAGE = "eigencore"
+    as.matrix(v)
   )
 }
 
 #' @keywords internal
 native_dense_svd_certificate <- function(A, d, u, v, tol = 1e-8) {
   .Call(
-    "eigencore_dense_svd_certificate",
+    eigencore_dense_svd_certificate,
     as.matrix(A),
     as.numeric(d),
     as.matrix(u),
     as.matrix(v),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 }
 
 #' @keywords internal
 native_dense_svd_certificate_cached_av <- function(A, d, u, v, Av, tol = 1e-8) {
   .Call(
-    "eigencore_dense_svd_certificate_cached_av",
+    eigencore_dense_svd_certificate_cached_av,
     as.matrix(A),
     as.numeric(d),
     as.matrix(u),
     as.matrix(v),
     as.matrix(Av),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 }
 
@@ -890,7 +891,7 @@ native_builtin_eigen_certificate <- function(Aop, values, vectors, Bop = NULL, t
     A <- Aop$metadata$matrix
     return(list(
       diagnostics = .Call(
-        "eigencore_csc_eigen_certificate",
+        eigencore_csc_eigen_certificate,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -898,8 +899,7 @@ native_builtin_eigen_certificate <- function(Aop, values, vectors, Bop = NULL, t
         as.numeric(values),
         as.matrix(vectors),
         as.numeric(two_norm_structural_bound(Aop)$value),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
     ))
   }
@@ -907,15 +907,14 @@ native_builtin_eigen_certificate <- function(Aop, values, vectors, Bop = NULL, t
     A <- Aop$metadata$matrix
     return(list(
       diagnostics = .Call(
-        "eigencore_diagonal_eigen_certificate",
+        eigencore_diagonal_eigen_certificate,
         methods::slot(A, "x"),
         methods::slot(A, "Dim"),
         identical(methods::slot(A, "diag"), "U"),
         as.numeric(values),
         as.matrix(vectors),
         as.numeric(two_norm_structural_bound(Aop)$value),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
     ))
   }
@@ -925,14 +924,13 @@ native_builtin_eigen_certificate <- function(Aop, values, vectors, Bop = NULL, t
 #' @keywords internal
 native_tridiagonal_eigen_certificate <- function(Aop, parts, values, vectors, tol = 1e-8) {
   diag <- .Call(
-    "eigencore_tridiagonal_eigen_certificate",
+    eigencore_tridiagonal_eigen_certificate,
     as.numeric(parts$diag),
     as.numeric(parts$upper),
     as.numeric(values),
     as.matrix(vectors),
     as.numeric(two_norm_structural_bound(Aop)$value),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
   norm <- eigen_two_norm_backward(
     Aop, values, diag$residuals, col_norms(vectors), tol,
@@ -957,7 +955,7 @@ native_builtin_svd_certificate <- function(Aop, d, u, v, tol = 1e-8) {
     A <- Aop$metadata$matrix
     return(list(
       diagnostics = .Call(
-        "eigencore_csc_svd_certificate",
+        eigencore_csc_svd_certificate,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -966,8 +964,7 @@ native_builtin_svd_certificate <- function(Aop, d, u, v, tol = 1e-8) {
         as.matrix(u),
         as.matrix(v),
         as.numeric(two_norm_structural_bound(Aop)$value),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
     ))
   }
@@ -975,7 +972,7 @@ native_builtin_svd_certificate <- function(Aop, d, u, v, tol = 1e-8) {
     A <- Aop$metadata$matrix
     return(list(
       diagnostics = .Call(
-        "eigencore_diagonal_svd_certificate",
+        eigencore_diagonal_svd_certificate,
         methods::slot(A, "x"),
         methods::slot(A, "Dim"),
         identical(methods::slot(A, "diag"), "U"),
@@ -983,8 +980,7 @@ native_builtin_svd_certificate <- function(Aop, d, u, v, tol = 1e-8) {
         as.matrix(u),
         as.matrix(v),
         as.numeric(two_norm_structural_bound(Aop)$value),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
     ))
   }
@@ -1004,7 +1000,7 @@ native_builtin_svd_certificate_cached_av <- function(Aop, d, u, v, Av, tol = 1e-
     A <- Aop$metadata$matrix
     return(list(
       diagnostics = .Call(
-        "eigencore_csc_svd_certificate_cached_av",
+        eigencore_csc_svd_certificate_cached_av,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -1014,8 +1010,7 @@ native_builtin_svd_certificate_cached_av <- function(Aop, d, u, v, Av, tol = 1e-
         as.matrix(v),
         as.matrix(Av),
         as.numeric(two_norm_structural_bound(Aop)$value),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
     ))
   }
@@ -1023,7 +1018,7 @@ native_builtin_svd_certificate_cached_av <- function(Aop, d, u, v, Av, tol = 1e-
     A <- Aop$metadata$matrix
     return(list(
       diagnostics = .Call(
-        "eigencore_diagonal_svd_certificate_cached_av",
+        eigencore_diagonal_svd_certificate_cached_av,
         methods::slot(A, "x"),
         methods::slot(A, "Dim"),
         identical(methods::slot(A, "diag"), "U"),
@@ -1032,8 +1027,7 @@ native_builtin_svd_certificate_cached_av <- function(Aop, d, u, v, Av, tol = 1e-
         as.matrix(v),
         as.matrix(Av),
         as.numeric(two_norm_structural_bound(Aop)$value),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
     ))
   }

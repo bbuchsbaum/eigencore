@@ -14,8 +14,7 @@ sparse_component_edge <- function(problem, k, scaling = NULL) {
       !problem$target$kind %in% c("largest", "smallest") ||
       k < 2L || k > nrow(A) / 4L) return(NULL)
   sign <- if (problem$target$kind == "largest") 1L else -1L
-  groups <- .Call("eigencore_csc_edge_components", A@i, A@p, A@x, sign,
-                  PACKAGE = "eigencore")
+  groups <- .Call(eigencore_csc_edge_components, A@i, A@p, A@x, sign)
   if (is.null(groups) || max(groups[, 1L]) < k ||
       !is_square_symmetric(A, tol = 0)) return(NULL)
   group <- groups[, 1L]
@@ -82,8 +81,7 @@ reversible_walk_label <- function() "reversible sparse walk (diagonal similarity
 # just above one selects S's largest algebraic eigenvalues.
 #' @keywords internal
 reversible_walk <- function(A, shift) {
-  data <- .Call("eigencore_csc_reversible", A@i, A@p, A@x, !is.null(shift),
-                PACKAGE = "eigencore")
+  data <- .Call(eigencore_csc_reversible, A@i, A@p, A@x, !is.null(shift))
   if (is.null(data)) return(NULL)
   inner <- NULL
   if (!is.null(shift)) {

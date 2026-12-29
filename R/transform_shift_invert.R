@@ -635,9 +635,8 @@ shift_invert_solver_ldl <- function(A, sigma, B = NULL, tol = NULL,
     return(fallback(paste0("CHOLMOD LDL' failed: ", conditionMessage(F))))
   }
   diag_info <- tryCatch(
-    .Call("eigencore_simplicial_ldl_diagnostics", methods::slot(F, "p"),
-          methods::slot(F, "i"), methods::slot(F, "x"), methods::slot(F, "nz"),
-          PACKAGE = "eigencore"),
+    .Call(eigencore_simplicial_ldl_diagnostics, methods::slot(F, "p"),
+          methods::slot(F, "i"), methods::slot(F, "x"), methods::slot(F, "nz")),
     error = function(e) NULL
   )
   if (is.null(diag_info)) {
@@ -789,7 +788,7 @@ ldl_try_spd_factor <- function(As, sigma) {
     return(NULL)
   }
   F <- tryCatch(
-    .Call("eigencore_cholmod_spd_ldl", As, as.double(sigma), PACKAGE = "eigencore"),
+    .Call(eigencore_cholmod_spd_ldl, As, as.double(sigma)),
     error = function(e) NULL
   )
   if (methods::is(F, "CHMsimpl")) F else NULL
@@ -1115,15 +1114,14 @@ native_dense_shift_invert_lanczos <- function(problem, k, sigma, tol, maxit,
   effective_maxit <- maxit %||% min(n, max(20L, 4L * as.integer(k) + 20L))
   start <- stats::rnorm(n)
   native <- .Call(
-    "eigencore_shift_invert_lanczos_dense",
+    eigencore_shift_invert_lanczos_dense,
     source_A,
     as.numeric(sigma),
     as.integer(effective_maxit),
     as.numeric(start),
     as.integer(k),
     as.integer(lanczos_target_kind(largest_magnitude())),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 
   iterations <- as.integer(native$iterations)
@@ -1250,7 +1248,7 @@ native_tridiagonal_shift_invert_lanczos <- function(problem, k, sigma, tol,
   effective_maxit <- maxit %||% min(n, max(20L, 4L * as.integer(k) + 20L))
   start <- stats::rnorm(n)
   native <- .Call(
-    "eigencore_shift_invert_lanczos_tridiagonal",
+    eigencore_shift_invert_lanczos_tridiagonal,
     as.numeric(parts$lower),
     as.numeric(parts$diag),
     as.numeric(parts$upper),
@@ -1258,8 +1256,7 @@ native_tridiagonal_shift_invert_lanczos <- function(problem, k, sigma, tol,
     as.numeric(start),
     as.integer(k),
     as.integer(lanczos_target_kind(largest_magnitude())),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 
   iterations <- as.integer(native$iterations)
@@ -1473,7 +1470,7 @@ native_tridiagonal_generalized_shift_invert_lanczos <- function(problem, k,
   effective_maxit <- maxit %||% min(n, max(20L, 4L * as.integer(k) + 20L))
   start <- stats::rnorm(n)
   native <- .Call(
-    "eigencore_shift_invert_lanczos_tridiagonal_generalized",
+    eigencore_shift_invert_lanczos_tridiagonal_generalized,
     as.numeric(parts$lower),
     as.numeric(shifted_diag),
     as.numeric(parts$upper),
@@ -1482,8 +1479,7 @@ native_tridiagonal_generalized_shift_invert_lanczos <- function(problem, k,
     as.numeric(start),
     as.integer(k),
     as.integer(lanczos_target_kind(largest_magnitude())),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 
   iterations <- as.integer(native$iterations)
@@ -1610,7 +1606,7 @@ native_dense_generalized_shift_invert_lanczos <- function(problem, k, sigma,
   effective_maxit <- maxit %||% min(n, max(20L, 4L * as.integer(k) + 20L))
   start <- stats::rnorm(n)
   native <- .Call(
-    "eigencore_shift_invert_lanczos_dense_generalized",
+    eigencore_shift_invert_lanczos_dense_generalized,
     source_A,
     source_B,
     as.numeric(sigma),
@@ -1618,8 +1614,7 @@ native_dense_generalized_shift_invert_lanczos <- function(problem, k, sigma,
     as.numeric(start),
     as.integer(k),
     as.integer(lanczos_target_kind(largest_magnitude())),
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
 
   iterations <- as.integer(native$iterations)

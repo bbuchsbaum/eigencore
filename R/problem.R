@@ -434,7 +434,10 @@ plan_solver.eigencore_eigen_problem <- function(
       is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
       is.null(method_requested_max_subspace(method, problem)) &&
       is.null(problem$metric) && is.null(problem$transform)) {
-    controls <- auto_scalar_lanczos_controls(problem, k, controls)
+    controls <- auto_scalar_lanczos_controls(
+      problem, k, controls,
+      edge_trial = isTRUE(certify) && identical(target_completeness_mode(method), "auto")
+    )
   }
   if (identical(chosen, native_arnoldi_label()) ||
       identical(chosen, native_refined_arnoldi_label()) ||
@@ -489,21 +492,75 @@ plan_solver.eigencore_eigen_problem <- function(
       fallback <- shift_invert_sparse_label(generalized = TRUE)
     }
   }
+  # Dense matrix products dominate the restart cost at moderate sizes.
+  # Retain more directions on the first search without increasing the
+  # original adaptive cap. Explicit subspaces and budgets are unchanged.
+  if (is_dense_source && identical(chosen, native_refined_arnoldi_label()) &&
+      is_auto_method(method) && is.null(maxit) && is.null(initial_subspace) &&
+      is.null(method$max_subspace) && is.null(problem$transform) &&
+      problem$A$dim[1L] >= 512L &&
+      problem$target$kind %in% c("largest_magnitude", "largest_real", "smallest_real") &&
+      !is.null(controls$max_subspace_limit)) {
+    if (k >= 4L) {
+      controls$max_subspace <- min(controls$max_subspace_limit,
+                                   max(32L, controls$max_subspace))
+    }
+    if (isTRUE(certify) && isTRUE(execution$vectors) &&
+        identical(execution$left_vectors, "none") && k <= 12L &&
+        problem$A$dim[1L] <= 2048L) {
+      if (k < 4L) {
+        # Keep the ordinary first search at low rank. Only a stalled
+        # tight real-part check may expand to the whole complement.
+        if (problem$A$dim[1L] > 1024L && problem$target$kind != "largest_magnitude") {
+          controls$complement_full_retry <- TRUE
+        }
+      } else if (problem$target$kind == "largest_magnitude") {
+        controls$max_subspace <- min(controls$max_subspace_limit,
+                                     max(36L, controls$max_subspace))
+        controls$complement_screen <- 56L
+      } else {
+        controls$complement_screen <- 48L
+      }
+    }
+  }
   if (identical(chosen, native_refined_arnoldi_label()) &&
-      sparse_general_candidate(problem, k, method, execution)) {
-    pairs <- plan_sparse_triangular(problem, k, execution, ...)
+      block_triangular_candidate(problem, k, method, execution)) {
+    blocks <- plan_block_triangular(problem, k, execution, ...)
+    pairs <- blocks$counts
+    controls$block_values <- blocks$values
     if (!is.null(pairs)) {
       fallback <- chosen
-      chosen <- sparse_triangular_label()
-      controls$two_by_two_blocks <- pairs
-      reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
-    } else {
+      chosen <- if (is_native_csc) sparse_triangular_label() else dense_triangular_label()
+      controls$two_by_two_blocks <- pairs[[1L]]
+      if (length(pairs) == 2L) {
+        controls$closed_block_size <- pairs[[2L]]
+        reasons <- c(reasons, "closed diagonal blocks dominate the spectral radius bound on the complement")
+      } else {
+        reasons <- c(reasons, "a common permutation gives diagonal blocks of order one or two")
+      }
+    } else if (!is.null(blocks)) {
+      reasons <- c(reasons, "use Arnoldi for coalescing block roots and check the selected values")
+    } else if (is_native_csc) {
       walk <- reversible_walk_controls(problem, k, tol)
       if (!is.null(walk)) {
         fallback <- chosen
         chosen <- reversible_walk_label()
         controls$walk <- walk
         reasons <- c(reasons, "a connected stochastic matrix satisfies detailed balance")
+      } else {
+        trial <- sparse_arnoldi_filter(problem, k, execution)
+        if (!is.null(trial)) {
+          controls$polynomial_trial <- trial
+          if (problem$A$dim[1L] <= 2048L) {
+            controls$complement_screen <- if (trial$polynomial == "taylor") 40L else 36L
+            if (trial$polynomial == "power") {
+              controls$complement_power <- sparse_magnitude_start_steps(problem$A$dim[1L], k)
+            } else {
+              controls$complement_taylor <- 256L
+            }
+          }
+          reasons <- c(reasons, "try a filtered basis before ordinary Arnoldi, with extraction and a separate complement search on the original matrix")
+        }
       }
     }
   }
@@ -774,7 +831,7 @@ auto_smallest_ldl_shift_invert <- function(problem, method) {
     operator_memoised_value(problem$A, "smallest_ldl_cost", {
       M <- methods::as(Matrix::forceSymmetric(methods::as(A, "CsparseMatrix"), uplo = "U"),
                        "CsparseMatrix")
-      a <- .Call("eigencore_cholmod_analyze", M, PACKAGE = "eigencore")
+      a <- .Call(eigencore_cholmod_analyze, M)
       list(lnz = a[["lnz"]], flops = a[["flops"]], nnz = length(methods::slot(M, "x")))
     }),
     error = function(e) NULL
@@ -1336,18 +1393,24 @@ lanczos_plan_controls <- function(problem, k, method, chosen) {
 }
 
 #' @keywords internal
-auto_scalar_lanczos_controls <- function(problem, k, controls) {
+auto_scalar_lanczos_controls <- function(problem, k, controls, edge_trial = FALSE) {
   op <- problem$A
   n <- op$dim[1L]
   if (n < 512L || !problem$target$kind %in% c("largest", "smallest", "largest_magnitude")) {
     return(controls)
   }
   if (k == 1L && is.matrix(source_or_null(op)) && isTRUE(dense_exact_symmetric_flag(op))) {
-    # A larger unrestarted search separates close leading values. Check
-    # early for a wide gap, retaining the native complement confirmation.
-    controls$max_subspace <- as.integer(min(96, controls$max_subspace + floor(2^20 / n)))
-    controls$check_stride <- 10L
+    # The scalar edge trial needs one basis and a tridiagonal projection.
+    # Keep the additional basis within 8 MiB. The ordinary thick-restart
+    # route also respects this ceiling if the trial fails.
+    trial <- isTRUE(edge_trial) && n <= 32768L
+    # On large problems a late correction can otherwise repeat the
+    # whole search in the ordinary solver. Keep the same byte budget.
+    ceiling <- if (!trial) 96L else if (n < 2048L) 192L else 320L
+    controls$max_subspace <- as.integer(min(ceiling, controls$max_subspace + floor(2^20 / n)))
+    controls$check_stride <- if (trial) 4L else 10L
     controls$dense_edge <- TRUE
+    if (trial) controls$edge_trial <- TRUE
   }
   if (k >= 6L && 3 * k + 20 < n && lanczos_cheap_sparse_apply(op, n) &&
       (isTRUE(op$metadata$symmetric_storage) ||

@@ -527,7 +527,7 @@ test_that("native tridiagonal solve reuses parsed bands and returns only Ritz ve
   )
 
   native <- .Call(
-    "eigencore_shift_invert_lanczos_tridiagonal",
+    eigencore:::eigencore_shift_invert_lanczos_tridiagonal,
     as.numeric(cached$lower),
     as.numeric(cached$diag),
     as.numeric(cached$upper),
@@ -535,8 +535,7 @@ test_that("native tridiagonal solve reuses parsed bands and returns only Ritz ve
     rep(1 / sqrt(n), n),
     2L,
     as.integer(eigencore:::lanczos_target_kind(largest_magnitude())),
-    1e-8,
-    PACKAGE = "eigencore"
+    1e-8
   )
 
   expect_named(

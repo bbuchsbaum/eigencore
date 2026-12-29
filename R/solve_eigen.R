@@ -310,7 +310,9 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
         vectors = vectors,
         start = start_block,
         check_stride = method_check_stride,
-        adaptive_sparse = !warm && isTRUE(controls$adaptive_sparse)
+        adaptive_sparse = !warm && isTRUE(controls$adaptive_sparse),
+        dense_edge = !warm && isTRUE(controls$edge_trial) && isTRUE(certify) &&
+          identical(target_completeness_mode(method), "auto")
       )
     }
   } else {
@@ -441,7 +443,8 @@ solve_eigen_lanczos <- function(a, k, method, tol, maxit, vectors, certify, plan
 #' @keywords internal
 solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan) {
   controls <- plan$controls %||% list()
-  actual <- if (plan$method %in% c(sparse_triangular_label(), reversible_walk_label())) {
+  actual <- if (block_triangular_method(plan$method) ||
+                identical(plan$method, reversible_walk_label())) {
     native_refined_arnoldi_label()
   } else {
     plan$method
@@ -467,35 +470,45 @@ solve_eigen_arnoldi <- function(a, k, method, tol, maxit, vectors, certify, plan
   method_extraction <- controls$arnoldi_extraction %||%
     if (refined_native_path) "refined_ritz" else "projected_ritz"
   left_policy <- plan$execution$left_vectors %||% "auto"
-  iter <- if (native_path) {
-    native_arnoldi_general(
-      a$A,
-      k = k,
-      target = a$target,
-      tol = tol,
-      maxit = method_subspace,
-      max_restarts = method_max_restarts,
-      vectors = TRUE,
-      extraction = method_extraction,
-      krylov_schur_maxit = ks_max_iterations,
-      subspace_limit = controls$max_subspace_limit
-    )
-  } else {
-    reference_arnoldi_general(
-      a$A,
-      k = k,
-      target = a$target,
-      tol = tol,
-      maxit = method_subspace,
-      max_restarts = method_max_restarts,
-      vectors = TRUE,
-      extraction = method_extraction
-    )
+  ordinary <- function(start = NULL) {
+    iter <- if (native_path) {
+      native_arnoldi_general(
+        a$A,
+        k = k,
+        target = a$target,
+        tol = tol,
+        maxit = method_subspace,
+        max_restarts = method_max_restarts,
+        vectors = TRUE,
+        extraction = method_extraction,
+        krylov_schur_maxit = ks_max_iterations,
+        subspace_limit = controls$max_subspace_limit,
+        start = start
+      )
+    } else {
+      reference_arnoldi_general(
+        a$A,
+        k = k,
+        target = a$target,
+        tol = tol,
+        maxit = method_subspace,
+        max_restarts = method_max_restarts,
+        vectors = TRUE,
+        extraction = method_extraction
+      )
+    }
+    # Target completeness (R/completeness_nonsym.R): deflated Krylov-Schur
+    # probe of the complement, repair by a Schur-Rayleigh-Ritz merge.
+    nonsym_completeness_after_arnoldi(a$A, iter, k, a$target, tol, certify, plan)
   }
-  # Target completeness (R/completeness_nonsym.R): deflated Krylov-Schur
-  # probe of the complement, repair by a Schur-Rayleigh-Ritz merge.
-  iter <- nonsym_completeness_after_arnoldi(a$A, iter, k, a$target, tol,
-                                            certify, plan)
+  iter <- if (!is.null(controls$polynomial_trial) && refined_native_path &&
+              isTRUE(certify) && identical(left_policy, "none")) {
+    sparse_arnoldi_search(plan, a$A, k, a$target, tol, ordinary)
+  } else {
+    ordinary()
+  }
+  if (!is.null(controls$block_values))
+    iter <- check_block_targets(iter, controls$block_values, tol)
   if (!isTRUE(vectors)) {
     iter["vectors"] <- list(NULL)
   }

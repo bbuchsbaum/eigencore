@@ -198,13 +198,12 @@ completeness_probe <- function(op, values, V, kind, margin, block, steps,
   storage <- op$metadata$storage %||% NULL
   source <- source_or_null(op)
   if (is.matrix(source) && is.double(source) && !is.complex(source)) {
-    .Call("eigencore_completeness_probe_dense", source, V, params,
-          PACKAGE = "eigencore")
+    .Call(eigencore_completeness_probe_dense, source, V, params)
   } else if (identical(storage, "dgCMatrix")) {
     A <- op$metadata$matrix
-    .Call("eigencore_completeness_probe_csc",
+    .Call(eigencore_completeness_probe_csc,
           methods::slot(A, "i"), methods::slot(A, "p"), methods::slot(A, "x"),
-          methods::slot(A, "Dim"), V, params, PACKAGE = "eigencore")
+          methods::slot(A, "Dim"), V, params)
   } else {
     apply_closure <- function(X, alpha = 1, beta = 0, Y = NULL) {
       out <- as.matrix(apply_operator(op, X))
@@ -212,8 +211,8 @@ completeness_probe <- function(op, values, V, kind, margin, block, steps,
       out <- alpha * out
       if (is.null(Y) || beta == 0) out else out + beta * Y
     }
-    .Call("eigencore_completeness_probe_r_operator", as.integer(op$dim),
-          apply_closure, V, params, PACKAGE = "eigencore")
+    .Call(eigencore_completeness_probe_r_operator, as.integer(op$dim),
+          apply_closure, V, params)
   }
 }
 

@@ -81,4 +81,4 @@ main <- function(args) {
   }
 }
 
-main(commandArgs(TRUE))
+if (sys.nframe() == 0L) main(commandArgs(TRUE))

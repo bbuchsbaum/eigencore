@@ -137,8 +137,7 @@ complex_inertia_at_dense <- function(ctx, s, out, B_only = FALSE) {
   A <- if (B_only) ctx$B else ctx$A
   B <- if (B_only) NULL else ctx$B
   t <- tryCatch(
-    .Call("eigencore_dense_hermitian_inertia", A, as.double(s), B,
-          PACKAGE = "eigencore"),
+    .Call(eigencore_dense_hermitian_inertia, A, as.double(s), B),
     error = function(e) e
   )
   if (inherits(t, "error")) {

@@ -89,7 +89,7 @@ eig_partial <- function(A, k = NULL, target = largest(), B = NULL, method = auto
     on.exit(restore_random_seed(seed_state), add = TRUE)
     set.seed(seed)
   }
-  P <- eigen_problem(A, metric = B, target = target,
+  P <- eigen_problem(eigen_plan_source(A), metric = B, target = target,
                      transform = if (is_transform_method(method)) method else NULL)
   solve(P, k = k, method = method, tol = tol, maxit = maxit, vectors = vectors,
         certify = certify, allow_dense_fallback = allow_dense_fallback,
@@ -201,7 +201,8 @@ solve.eigencore_eigen_problem <- function(a, b, k = NULL, method = auto(), tol =
                                           ...) {
   allow_dense_fallback <- match.arg(allow_dense_fallback)
   left_vectors <- match.arg(left_vectors)
-  prepared <- if (identical(a$A$metadata$storage, "dgCMatrix")) {
+  prepared <- if (identical(a$A$metadata$storage, "dgCMatrix") ||
+                  (identical(a$structure$kind, "general") && is.matrix(a$A$metadata$source))) {
     new.env(hash = FALSE, parent = emptyenv())
   }
   plan <- plan_solver(
@@ -325,7 +326,7 @@ execute_validated_plan <- function(a, restart_state, reuse, retain_state,
   restart_preparation <- prepare_restart_state_for_plan(
     restart_state, a, reuse = reuse
   )
-  # One-shot sparse substitution does work while planning. Include it
+  # One-shot block substitution does work while planning. Include it
   # in the solve time without storing the vectors on a reusable plan.
   prior_seconds <- prepared$seconds %||% 0
   setup_seconds <- work_clock() - total_started
@@ -474,18 +475,18 @@ execute_eigen_plan <- function(plan, restart_preparation = NULL, triangular = NU
   k <- plan$requested
   vectors_requested <- isTRUE(plan$execution$vectors)
   mode <- target_completeness_mode(plan$method_descriptor)
-  need_vectors <- !identical(mode, "none") &&
-    isTRUE(plan$execution$certify) &&
-    identical(target_completeness_route_class(plan, a), "krylov") &&
-    (target_completeness_eligible(a, k) ||
-       (mode %in% c("auto", "inertia") && inertia_completeness_eligible(a, k)))
-  need_vectors <- need_vectors ||
+  need_vectors <- vectors_requested ||
+    (!identical(mode, "none") &&
+       isTRUE(plan$execution$certify) &&
+       identical(target_completeness_route_class(plan, a), "krylov") &&
+       (target_completeness_eligible(a, k) ||
+          (mode %in% c("auto", "inertia") && inertia_completeness_eligible(a, k)))) ||
     hermitian_completeness_wants_vectors(plan, a, k, mode)
   # Only Hermitian solves use a CPU-based budget for an inertia check.
   started <- if (!identical(a$A$structure$kind, "general")) completeness_clock()
   result <- execute_eigen_plan_dispatch(
     plan, restart_preparation = restart_preparation,
-    vectors = vectors_requested || need_vectors, triangular = triangular
+    vectors = need_vectors, triangular = triangular
   )
   solve_seconds <- if (is.null(started)) NA_real_ else completeness_seconds_since(started)
   seed <- result$transform$inertia_seed %||% NULL
@@ -592,8 +593,8 @@ execute_eigen_plan_dispatch <- function(plan, restart_preparation = NULL,
     stop(sparse_general_pencil_unsupported_message(a), call. = FALSE)
   }
   if (plan_dispatches_arnoldi(plan)) {
-    if (identical(plan$method, sparse_triangular_label())) {
-      direct <- solve_sparse_triangular(plan, triangular)
+    if (block_triangular_method(plan$method)) {
+      direct <- solve_block_triangular(plan, triangular)
       if (!is.null(direct)) return(direct)
     }
     if (identical(plan$method, reversible_walk_label())) {
@@ -671,20 +672,18 @@ dense_generalized_spd_eigen <- function(A, B, vectors = TRUE) {
 #' @keywords internal
 native_dense_generalized_spd_eigen <- function(A, B) {
   .Call(
-    "eigencore_dense_generalized_spd_eigen",
+    eigencore_dense_generalized_spd_eigen,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 
 #' @keywords internal
 native_dense_generalized_pencil_eigen <- function(A, B) {
   .Call(
-    "eigencore_dense_generalized_pencil_eigen",
+    eigencore_dense_generalized_pencil_eigen,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 
@@ -692,19 +691,17 @@ native_dense_generalized_pencil_eigen <- function(A, B) {
 native_dense_complex_generalized_hpd_eigen <- function(A, B) {
   # Cholesky reduction + zheev yields B-orthonormal vectors even for repeated
   # eigenvalues; zggev vectors are only B-normalized column by column.
-  .Call("eigencore_dense_complex_generalized_hpd_eigen",
+  .Call(eigencore_dense_complex_generalized_hpd_eigen,
         eig_full_as_complex_matrix(as.matrix(A)),
-        eig_full_as_complex_matrix(as.matrix(B)),
-        PACKAGE = "eigencore")
+        eig_full_as_complex_matrix(as.matrix(B)))
 }
 
 #' @keywords internal
 native_dense_complex_generalized_pencil_eigen <- function(A, B) {
   .Call(
-    "eigencore_dense_complex_generalized_pencil_eigen",
+    eigencore_dense_complex_generalized_pencil_eigen,
     as.matrix(A),
-    as.matrix(B),
-    PACKAGE = "eigencore"
+    as.matrix(B)
   )
 }
 
@@ -799,9 +796,9 @@ plan_dispatches_lanczos <- function(plan) {
 
 #' @keywords internal
 plan_dispatches_arnoldi <- function(plan) {
-  identical(plan$method, sparse_triangular_label()) ||
+  block_triangular_method(plan$method) ||
     identical(plan$method, reversible_walk_label()) ||
-  identical(plan$method, reference_arnoldi_label()) ||
+    identical(plan$method, reference_arnoldi_label()) ||
     identical(plan$method, native_arnoldi_label()) ||
     identical(plan$method, native_refined_arnoldi_label()) ||
     identical(plan$method, native_matrix_free_arnoldi_label())
@@ -1172,29 +1169,27 @@ native_dense_symmetric_eigen <- function(A, vectors = TRUE) {
   # dsyevr (MRRR, the driver base eigen() uses), ascending values; dsyev only
   # as an internal-failure fallback (`driver` says which ran). With
   # vectors = FALSE only eigenvalues are computed and `vectors` is NULL.
-  .Call("eigencore_dense_symmetric_eigen", as.matrix(A), isTRUE(vectors),
-        PACKAGE = "eigencore")
+  .Call(eigencore_dense_symmetric_eigen, as.matrix(A), isTRUE(vectors))
 }
 
 #' @keywords internal
 native_dense_symmetric_eigen_dsyev <- function(A) {
-  .Call("eigencore_dense_symmetric_eigen_dsyev", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_symmetric_eigen_dsyev, as.matrix(A))
 }
 
 #' @keywords internal
 native_dense_symmetric_eigen_dsyevd <- function(A) {
-  .Call("eigencore_dense_symmetric_eigen_dsyevd", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_symmetric_eigen_dsyevd, as.matrix(A))
 }
 
 #' @keywords internal
 native_dense_symmetric_eigen_selected <- function(A, k, target, vectors = TRUE) {
   .Call(
-    "eigencore_dense_symmetric_eigen_selected",
+    eigencore_dense_symmetric_eigen_selected,
     as.matrix(A),
     as.integer(k),
     as.integer(lanczos_target_kind(target)),
-    isTRUE(vectors),
-    PACKAGE = "eigencore"
+    isTRUE(vectors)
   )
 }
 
@@ -1203,15 +1198,14 @@ native_dense_complex_hermitian_eigen <- function(A, vectors = TRUE) {
   # zheev returns ascending real values and unitary vectors, so repeated
   # eigenvalues keep an orthonormal eigenbasis (zgeev does not). R's LAPACK
   # header does not declare zheevr, so the MRRR driver is real-only.
-  .Call("eigencore_dense_complex_hermitian_eigen",
+  .Call(eigencore_dense_complex_hermitian_eigen,
         eig_full_as_complex_matrix(as.matrix(A)),
-        isTRUE(vectors),
-        PACKAGE = "eigencore")
+        isTRUE(vectors))
 }
 
 #' @keywords internal
 native_dense_complex_general_eigen <- function(A) {
-  .Call("eigencore_dense_complex_general_eigen", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_complex_general_eigen, as.matrix(A))
 }
 
 #' @keywords internal
@@ -1227,12 +1221,12 @@ should_use_native_dense_svd <- function(problem, method) {
 native_dense_svd <- function(A) {
   # Thin SVD by dgesdd (divide and conquer, as base svd()); dgesvd only when
   # dgesdd fails to converge. `driver` records which LAPACK routine ran.
-  .Call("eigencore_dense_svd", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_svd, as.matrix(A))
 }
 
 #' @keywords internal
 native_dense_complex_svd <- function(A) {
-  .Call("eigencore_dense_complex_svd", as.matrix(A), PACKAGE = "eigencore")
+  .Call(eigencore_dense_complex_svd, as.matrix(A))
 }
 
 #' @keywords internal

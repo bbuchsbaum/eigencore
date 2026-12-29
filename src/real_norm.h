@@ -7,6 +7,40 @@
 
 namespace real_norm {
 
+// Find the global scale before testing a relative symmetry tolerance.
+// A single differing pair can disprove symmetry, but even then a late
+// NA/Inf (or an entry setting the scale) must not escape inspection.
+inline bool finite_scale(const double* A, int64_t len, double& scale) {
+  double peak[8] = {};
+  int bad = 0;
+  int64_t i = 0;
+  for (; i <= len - 8; i += 8) {
+    for (int j = 0; j < 8; ++j) {
+      const double x = std::abs(A[i + j]);
+      bad |= !std::isfinite(x);
+      peak[j] = x > peak[j] ? x : peak[j];
+    }
+  }
+  for (; i < len; ++i) {
+    const double x = std::abs(A[i]);
+    if (!std::isfinite(x)) return false;
+    if (x > peak[0]) peak[0] = x;
+  }
+  for (double x : peak) if (x > scale) scale = x;
+  return !bad;
+}
+
+// Use the same reduction order for a separate norm and for the column
+// statistics computed while streaming a dense operator's identity.
+inline void add_block(const double* lanes, double& sum, double& correction) {
+  const double block = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
+                       ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
+  const double adjusted = block - correction;
+  const double next = sum + adjusted;
+  correction = (next - sum) - adjusted;
+  sum = next;
+}
+
 // Accumulate short independent sums, then compensate when combining the
 // blocks. The loop over rows can vectorize even with strict FP semantics.
 template<class Term>
@@ -24,12 +58,7 @@ inline double sum_blocks(int64_t n, Term term) {
     for (int r = 0; i < end; ++i, ++r) {
       lanes[r] += term(i);
     }
-    const double block = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
-                         ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
-    const double adjusted = block - correction;
-    const double next = sum + adjusted;
-    correction = (next - sum) - adjusted;
-    sum = next;
+    add_block(lanes, sum, correction);
   }
   return sum;
 }

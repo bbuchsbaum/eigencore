@@ -42,10 +42,11 @@ linear_operator <- function(dim, apply, apply_adjoint = NULL, dtype = "double",
                             structure = general(), name = NULL,
                             metadata = list(), operator_id = NULL,
                             revision = NULL, portable = FALSE) {
-  stopifnot(is.numeric(dim), length(dim) == 2L)
-  stopifnot(is.function(apply))
-  if (!is.null(apply_adjoint)) {
-    stopifnot(is.function(apply_adjoint))
+  if (!is.numeric(dim) || length(dim) != 2L) {
+    stop("dim must contain two numeric dimensions.", call. = FALSE)
+  }
+  if (!is.function(apply) || (!is.null(apply_adjoint) && !is.function(apply_adjoint))) {
+    stop("apply and any supplied apply_adjoint must be functions.", call. = FALSE)
   }
   if (!is.list(metadata)) {
     stop("metadata must be a list.", call. = FALSE)
@@ -123,7 +124,7 @@ next_operator_memo_token <- local({
   counter <- 0
   function() {
     counter <<- counter + 1
-    paste0(eigencore_session_id(), ":", format(counter, scientific = FALSE))
+    sprintf("%s:%.0f", eigencore_session_id(), counter)
   }
 })
 
@@ -163,11 +164,70 @@ as_operator.matrix <- function(x, ...) {
   # One native pass decides finiteness and (relative-tolerance) symmetry;
   # an R-level all(is.finite(x)) plus a separate symmetry scan used to
   # dominate plan-time cost for large dense input.
-  flags <- dense_finite_symmetric(x)
+  checked_dense_operator(x, dense_finite_symmetric(x), screen_finite)
+}
+
+checked_dense_operator <- function(x, flags, screen_finite = TRUE) {
   if (screen_finite && !flags[[1L]]) {
     stop("Matrix input contains NA, NaN, or Inf entries.", call. = FALSE)
   }
-  symmetric <- flags[[2L]]
+  dense_double_operator(x, flags[[2L]], flags[[3L]])
+}
+
+# eig_partial() needs a plan identity immediately. For plain square
+# doubles propose a structure from one pair, then verify it over the
+# entire matrix before using its digest or column statistics.
+eigen_plan_source <- function(x) {
+  if (is.object(x) || isS4(x) || !is.double(x) || !is.matrix(x) ||
+      nrow(x) < 512L || ncol(x) != nrow(x)) {
+    return(x)
+  }
+  a <- x[2L]
+  b <- x[nrow(x) + 1L]
+  symmetric <- isTRUE(a == b)
+  if (!symmetric) {
+    # Skip the tentative digest when even a few entries rule out
+    # proving asymmetry from this pair. This is a scheduling test only.
+    delta <- abs(a - b)
+    bound <- 2 * sqrt(.Machine$double.eps)
+    visible <- max(abs(a), abs(b), abs(x[1L]), abs(x[length(x)]))
+    if (!isTRUE(delta > bound * visible)) {
+      return(checked_dense_operator(x, dense_finite_symmetric(x)))
+    }
+  }
+  proto <- list(dim = dim(x), dtype = "double",
+                structure = if (symmetric) hermitian() else general(),
+                metadata = dense_double_metadata(x))
+  payload <- builtin_operator_identity_payload(proto)
+  if (symmetric) {
+    scan <- .Call(eigencore_dense_exact_identity, payload, x)
+    if (is.logical(scan)) return(checked_dense_operator(x, scan))
+  } else {
+    # The one-norm bounds the largest entry, with ample room for
+    # rounding after doubling. A difference above this threshold proves
+    # asymmetry under the ordinary global relative tolerance. Missing
+    # statistics mean overflow or a nonfinite entry. In either undecided
+    # case use the ordinary validation, including the full scale check.
+    scan <- .Call(eigencore_dense_identity, payload, x)
+    if (is.null(scan[[2L]])) return(checked_dense_operator(x, dense_finite_symmetric(x)))
+    if (!isTRUE(delta > bound * scan[[3L]])) {
+      flags <- dense_finite_symmetric(x)
+      if (!flags[[1L]] || flags[[2L]]) return(checked_dense_operator(x, flags))
+    }
+  }
+  op <- dense_double_operator(x, symmetric, symmetric)
+  cache_dense_statistics(op, scan)
+  op$cache$resolved_identity <- builtin_identity_from_digest(
+    scan[[1L]], op$dim, op$dtype, op$structure$kind
+  )
+  op
+}
+
+dense_double_metadata <- function(x) list(source = x, native = TRUE)
+
+# Keep the prechecked constructor internal. as_operator() must always screen
+# its input, even if a caller passes extra arguments through the generic.
+dense_double_operator <- function(x, symmetric, exact) {
   dim_x <- dim(x)
   op <- linear_operator(
     dim = dim_x,
@@ -180,22 +240,23 @@ as_operator.matrix <- function(x, ...) {
     dtype = "double",
     structure = if (symmetric) hermitian() else general(),
     name = "dense_matrix",
-    metadata = list(source = x, native = TRUE)
+    metadata = dense_double_metadata(x)
   )
-  # P25: the same pass decided exact symmetry; memoised for the dense Lanczos
-  # kernel (dsymv), so it does not rescan the matrix.
-  operator_memoised_value(op, "dense_exact_symmetric", isTRUE(flags[[3L]]))
+  # Exact symmetry controls the dense Lanczos route. Keep this construction
+  # fact with the operator. The session memo can clear between plan and solve.
+  op$cache$dense_exact_symmetric <- isTRUE(exact)
   op
 }
 
 # Exact-symmetry flag of a dense double operator source for the native dense
-# Lanczos kernel: the memoised result of the construction-time structure
-# check, or NA (the kernel then checks itself). The memo is keyed to the
-# operator's construction-time metadata, so a replaced source never inherits
-# a stale flag.
+# Lanczos kernel. A derived operator, an old plan without the flag, or a
+# replaced source must let the kernel check the matrix itself.
 #' @keywords internal
 dense_exact_symmetric_flag <- function(op) {
-  flag <- operator_memoised_value(op, "dense_exact_symmetric", NA)
+  cache <- op$cache
+  if (!operator_identity_cache_matches(op, cache) ||
+      !identical(op$apply, cache$wrapped_apply)) return(NA)
+  flag <- cache$dense_exact_symmetric
   if (is.logical(flag) && length(flag) == 1L) flag else NA
 }
 
@@ -211,14 +272,16 @@ as_operator.default <- function(x, ...) {
       return(as_operator.matrix(converted))
     }
   }
+  if (inherits(x, "dgCMatrix") && !inherits(x, "symmetricMatrix")) {
+    # Every stored entry contributes to the raw column sums of squares.
+    # Check the original entries only if that calculation is non-finite.
+    return(csc_matrix_as_operator(x))
+  }
   stop_if_nonfinite_input(x)
   if (inherits(x, "ddiMatrix")) {
     return(diagonal_matrix_as_operator(x))
   }
   if (inherits(x, "dsCMatrix")) {
-    return(csc_matrix_as_operator(x))
-  }
-  if (inherits(x, "dgCMatrix")) {
     return(csc_matrix_as_operator(x))
   }
   if (inherits(x, "Matrix")) {
@@ -291,7 +354,7 @@ stop_if_complex_matrix_input <- function(x) {
   } else if (inherits(x, "Matrix")) {
     inherits(x, "zMatrix") ||
       inherits(x, "complexMatrix") ||
-      ("x" %in% methods::slotNames(x) && is.complex(methods::slot(x, "x")))
+      (methods::.hasSlot(x, "x") && is.complex(x@x))
   } else {
     FALSE
   }
@@ -410,7 +473,7 @@ print.eigencore_operator <- function(x, ...) {
 #' when the native build rejects the spec.
 new_native_composite_kernel <- function(spec) {
   ptr <- tryCatch(
-    .Call("eigencore_composite_operator_build", spec, PACKAGE = "eigencore"),
+    .Call(eigencore_composite_operator_build, spec),
     error = function(e) NULL
   )
   if (is.null(ptr)) {
@@ -436,14 +499,13 @@ native_composite_block_apply <- function(kernel, X, alpha = 1, beta = 0,
   alpha <- as.numeric(alpha)
   beta <- as.numeric(beta)
   adjoint <- isTRUE(adjoint)
-  out <- .Call("eigencore_composite_block_apply", kernel$ptr, X, alpha, beta,
-               Y, adjoint, PACKAGE = "eigencore")
+  out <- .Call(eigencore_composite_block_apply, kernel$ptr, X, alpha, beta,
+               Y, adjoint)
   if (is.null(out)) {
     # Pointer cleared by serialisation: rebuild it from the spec.
-    kernel$ptr <- .Call("eigencore_composite_operator_build", kernel$spec,
-                        PACKAGE = "eigencore")
-    out <- .Call("eigencore_composite_block_apply", kernel$ptr, X, alpha,
-                 beta, Y, adjoint, PACKAGE = "eigencore")
+    kernel$ptr <- .Call(eigencore_composite_operator_build, kernel$spec)
+    out <- .Call(eigencore_composite_block_apply, kernel$ptr, X, alpha,
+                 beta, Y, adjoint)
   }
   out
 }
@@ -521,14 +583,13 @@ dense_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, transpose = F
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_dense_block_apply",
+    eigencore_dense_block_apply,
     A,
     X,
     as.numeric(alpha),
     as.numeric(beta),
     Y,
-    isTRUE(transpose),
-    PACKAGE = "eigencore"
+    isTRUE(transpose)
   )
 }
 
@@ -543,14 +604,13 @@ complex_dense_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, adjoi
     Y <- Y + 0i
   }
   .Call(
-    "eigencore_dense_complex_block_apply",
+    eigencore_dense_complex_block_apply,
     A,
     X,
     as.complex(alpha),
     as.complex(beta),
     Y,
-    isTRUE(adjoint),
-    PACKAGE = "eigencore"
+    isTRUE(adjoint)
   )
 }
 
@@ -559,7 +619,7 @@ csc_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, transpose = FAL
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_csc_block_apply",
+    eigencore_csc_block_apply,
     methods::slot(A, "i"),
     methods::slot(A, "p"),
     methods::slot(A, "x"),
@@ -568,19 +628,17 @@ csc_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL, transpose = FAL
     as.numeric(alpha),
     as.numeric(beta),
     Y,
-    isTRUE(transpose),
-    PACKAGE = "eigencore"
+    isTRUE(transpose)
   )
 }
 
 #' @keywords internal
 csc_column_moments <- function(A) {
   .Call(
-    "eigencore_csc_column_moments",
+    eigencore_csc_column_moments,
     methods::slot(A, "p"),
     methods::slot(A, "x"),
-    methods::slot(A, "Dim"),
-    PACKAGE = "eigencore"
+    methods::slot(A, "Dim")
   )
 }
 
@@ -606,7 +664,17 @@ csc_matrix_as_operator <- function(x, input_storage = class(x)[[1L]]) {
   frobenius_norm <- if (is.null(moments)) {
     as.numeric(Matrix::norm(x, type = "F"))
   } else {
-    sqrt(sum(moments$sum_squares))
+    # On binary128 builds a sum of these nonnegative doubles can
+    # often be accumulated exactly in chunks. Retain R's sum otherwise.
+    ss <- if (identical(.Machine$longdouble.digits, 113L)) {
+      .Call(eigencore_column_square_total, moments$sum_squares)
+    }
+    sqrt(if (is.null(ss)) sum(moments$sum_squares) else ss)
+  }
+  if (!is.finite(frobenius_norm)) {
+    # A finite entry can also overflow when squared. Distinguish that
+    # case before falling back to scaled accumulation below.
+    stop_if_nonfinite_input(x)
   }
   x <- csc_native_matrix(x)
   if (!is.finite(frobenius_norm) || frobenius_norm < 1e-145) {
@@ -646,15 +714,14 @@ diagonal_block_apply <- function(A, X, alpha = 1, beta = 0, Y = NULL) {
   X <- as.matrix(X)
   Y <- block_apply_y(Y, beta)
   .Call(
-    "eigencore_diagonal_block_apply",
+    eigencore_diagonal_block_apply,
     methods::slot(A, "x"),
     methods::slot(A, "Dim"),
     identical(methods::slot(A, "diag"), "U"),
     X,
     as.numeric(alpha),
     as.numeric(beta),
-    Y,
-    PACKAGE = "eigencore"
+    Y
   )
 }
 
@@ -688,12 +755,11 @@ diagonal_matrix_as_operator <- function(x) {
 native_apply_noalloc_check <- function(kind, A, X) {
   Y <- matrix(0, nrow(A), ncol(X))
   .Call(
-    "eigencore_native_apply_noalloc_check",
+    eigencore_native_apply_noalloc_check,
     kind,
     A,
     as.matrix(X),
-    Y,
-    PACKAGE = "eigencore"
+    Y
   )
 }
 
@@ -740,9 +806,9 @@ operator_source_matrix <- function(A) {
 
 #' @keywords internal
 #' Finiteness and symmetry of a double matrix in one native pass: returns
-#' c(all_finite, is_symmetric) with the semantics of is_square_symmetric().
+#' c(all_finite, is_symmetric, exactly_symmetric) using the relative tolerance.
 dense_finite_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
-  .Call("eigencore_dense_finite_symmetric", x, as.numeric(tol), PACKAGE = "eigencore")
+  .Call(eigencore_dense_finite_symmetric, x, as.numeric(tol))
 }
 
 #' @keywords internal
@@ -756,8 +822,8 @@ is_square_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
       return(TRUE)
     }
     if (inherits(x, "dgCMatrix")) {
-      return(.Call("eigencore_csc_is_symmetric", x@i, x@p, x@x, x@Dim,
-                   as.double(tol), PACKAGE = "eigencore"))
+      return(.Call(eigencore_csc_is_symmetric, x@i, x@p, x@x, x@Dim,
+                   as.double(tol)))
     }
     # A positive Matrix::isSymmetric tolerance may be applied to a
     # relative error. Multiplying it by the data scale then accepts even
@@ -769,7 +835,7 @@ is_square_symmetric <- function(x, tol = sqrt(.Machine$double.eps)) {
     return(isTRUE(Matrix::norm(x - Matrix::t(x), type = "M") / scale <= tol))
   }
   if (is.matrix(x) && is.double(x)) {
-    return(isTRUE(.Call("eigencore_dense_is_symmetric", x, as.numeric(tol), PACKAGE = "eigencore")))
+    return(isTRUE(.Call(eigencore_dense_is_symmetric, x, as.numeric(tol))))
   }
   if (is.matrix(x) && is.complex(x)) {
     # isSymmetric.matrix() goes through all.equal(), which switches to an

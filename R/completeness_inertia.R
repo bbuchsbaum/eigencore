@@ -208,7 +208,7 @@ inertia_metric_lower_bound <- function(Bop) {
 #' @keywords internal
 inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
                                        target, Bop = NULL, ctx = NULL,
-                                       vectors = NULL) {
+                                       vectors = NULL, edge_trial = NULL) {
   started <- proc.time()[["elapsed"]]
   kind <- inertia_completeness_kind(target)
   center <- if (identical(kind, "nearest")) as.numeric(target$value) else 0
@@ -296,7 +296,7 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
   # P25: prove the dense extremal count with one Cholesky factorisation
   # per spectral edge. On any inconclusive edge, run the usual count.
   chol <- inertia_deflated_cholesky_check(ctx, kind, values, vectors, E, rho,
-                                          margin, f)
+                                          margin, f, edge_trial)
   if (!is.null(chol)) {
     record$factorizations <- record$factorizations + chol$factorizations
     if (isTRUE(chol$verified)) {
@@ -306,6 +306,13 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
       record$threshold_upper <- chol$threshold
       record$count_upper <- k
       record$cholesky_delta <- chol$delta
+      if (isTRUE(chol$reused)) record$reused_cholesky <- TRUE
+      if (isTRUE(chol$guarded > 0L)) {
+        record$guarded_factors <- chol$guarded
+        record$diagonal_guard <- edge_trial$diagonal_guard
+        record$rounded_factor_bound <- edge_trial$rounded_factor_bound
+        record$update_delta <- chol$update_delta
+      }
       return(finish("inertia_verified"))
     }
     record$cholesky_fallback <- chol$reason
@@ -362,7 +369,7 @@ inertia_completeness_check <- function(Aop, values, residuals, orthogonality,
 # the entire spectrum. Thus the corresponding inertia count is exactly 1.
 # For magnitude, the reverse triangle inequality covers the opposite sign.
 #' @keywords internal
-inertia_dense_separation <- function(op, target, theta, cert) {
+inertia_dense_separation <- function(op, target, theta, cert, edge_trial = NULL) {
   A <- source_or_null(op)
   if (!is.matrix(A) || !is.double(A) || !isTRUE(dense_exact_symmetric_flag(op)) ||
       length(cert$residuals) != 1L || !is.finite(cert$residuals) ||
@@ -373,8 +380,8 @@ inertia_dense_separation <- function(op, target, theta, cert) {
   radius <- spread[[2L]]
   # The certified vector has norm above 1/2. Include rounding of the
   # matrix-vector product and choose a threshold strictly outside rho.
-  rho <- 2 * abs(cert$residuals) +
-    64 * nrow(A) * .Machine$double.eps * two_norm_upper_bound(op)
+  rounding <- 64 * nrow(A) * .Machine$double.eps * two_norm_upper_bound(op)
+  rho <- 2 * abs(cert$residuals) + rounding
   margin <- max(rho, 64 * .Machine$double.eps * abs(theta))
   kind <- inertia_completeness_kind(target)
   edge <- inertia_preference(theta, kind)
@@ -382,14 +389,58 @@ inertia_dense_separation <- function(op, target, theta, cert) {
   first <- abs(theta - center) - rho
   other <- switch(kind, largest = -threshold - center, smallest = center - threshold,
                   largest_magnitude = -threshold - abs(center), NA_real_)
-  if (!all(is.finite(c(first, other, threshold))) || min(first, other) <= 0 ||
-      residual_norm(c(first, other)) <= 1.01 * radius) return(NULL)
-  list(method = "inertia_count", kind = kind, k = 1L, edge = edge, rho = rho,
-       margin = margin, threshold_upper = threshold, count_upper = 1L,
-       threshold_lower = NA_real_, count_lower = NA_real_, factorizations = 0L,
-       inertia_method = "dense_frobenius_bound", proof = "frobenius_separation",
-       center = center, centered_norm_bound = radius, repaired = FALSE,
-       reason = "the centered Frobenius norm excludes a second eigenvalue")
+  if (!all(is.finite(c(first, other, threshold))) || min(first, other) <= 0) return(NULL)
+  interior <- NULL
+  if (residual_norm(c(first, other)) <= 1.01 * radius) {
+    # The auxiliary residuals must enclose distinct roots, all outside
+    # the requested tail. No ordering or orthogonality assumption about
+    # these additional vectors is necessary.
+    values <- edge_trial$interior_values
+    res <- edge_trial$interior_residuals
+    if (!isTRUE(edge_trial$accepted) || isTRUE(edge_trial$factored) ||
+        !length(values) || length(values) != length(res) ||
+        any(!is.finite(values)) || any(!is.finite(res)) || any(res < 0)) return(NULL)
+    err <- 2 * res + rounding
+    lower <- abs(values - center) - err
+    ord <- order(values)
+    lo <- (values - err)[ord]
+    hi <- (values + err)[ord]
+    if (any(!is.finite(lower)) || any(lower <= 0) ||
+        any(inertia_preference(values, kind) - err <= threshold) ||
+        any(hi[-length(hi)] >= lo[-1L]) ||
+        residual_norm(c(first, other, lower)) <= 1.01 * radius) return(NULL)
+    interior <- list(values = values, rho = err, distance = lower)
+  }
+  out <- list(
+    method = "inertia_count", kind = kind, k = 1L, edge = edge, rho = rho,
+    margin = margin, threshold_upper = threshold, count_upper = 1L,
+    threshold_lower = NA_real_, count_lower = NA_real_, factorizations = 0L,
+    inertia_method = "dense_frobenius_bound", proof = "frobenius_separation",
+    center = center, centered_norm_bound = radius, repaired = FALSE,
+    reason = "the centered Frobenius norm excludes a second eigenvalue"
+  )
+  if (!is.null(interior)) {
+    out$interior <- interior
+    out$reason <- "the centered Frobenius norm and disjoint interior intervals exclude a second extreme"
+  }
+  out
+}
+
+inertia_cholesky_min_n <- function() {
+  value <- suppressWarnings(as.numeric(
+    getOption("eigencore.completeness_cholesky_min_n", 400)))
+  if (length(value) == 1L && !is.na(value)) value else 400
+}
+
+# The solver cannot predict its final running time. Use only the fixed
+# part of the auto budget for an early factorization. The regular gate
+# still has to pass before the certificate can use it.
+inertia_edge_factor_allowed <- function(n, target_kind) {
+  if (n > 4096L || n < inertia_cholesky_min_n()) return(FALSE)
+  controls <- inertia_completeness_controls()
+  cost <- inertia_factor_cost(list(kind = "dense", n = n))
+  predicted <- (if (target_kind == 3L) 2 else 1) * cost$flops / controls$dense_rate
+  is.finite(predicted) && predicted <= controls$seconds
 }
 
 # P25: deflated Cholesky proof of the verified dense extremal case.
@@ -429,12 +480,8 @@ inertia_dense_separation <- function(op, target, theta, cert) {
 # applicable, otherwise list(verified, ...).
 #' @keywords internal
 inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
-                                            margin, f) {
-  min_n <- suppressWarnings(as.numeric(
-    getOption("eigencore.completeness_cholesky_min_n", 400)))
-  if (length(min_n) != 1L || is.na(min_n)) {
-    min_n <- 400
-  }
+                                            margin, f, edge_trial = NULL) {
+  min_n <- inertia_cholesky_min_n()
   k <- length(values)
   if (is.null(vectors) || !kind %in% c("largest", "smallest", "largest_magnitude") ||
       !identical(ctx$kind, "dense") || isTRUE(ctx$generalized) ||
@@ -449,10 +496,46 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
   both <- identical(kind, "largest_magnitude")
   signs <- switch(kind, largest = -1, smallest = 1, largest_magnitude = c(-1, 1))
   xf2 <- sum(vectors^2)
-  trA <- max(signs * sum(diag(ctx$A)))
-  delta_for <- function(s, gamma, frob2) {
-    2 * (g(n + 1) * frob2 + g(k + 2) * (gamma * xf2 + ctx$normA + abs(s)))
+  delta_for <- function(s, gamma, frob2, deflator2 = xf2) {
+    2 * (g(n + 1) * frob2 + g(k + 2) * (gamma * deflator2 + ctx$normA + abs(s)))
   }
+  # The rank-one update can use ANY vector. The trial used a preliminary
+  # Ritz vector to form H and improved the pair using the same factor.
+  # Use that deflator's norm for formation error, and the final pair's
+  # E and rho for the lower count. For LM, the opposite tail was bounded
+  # with an unmodified triangle. factor_norm2 is the larger of the two.
+  a <- edge_trial
+  guarded <- a$guarded_factors %||% 0L
+  attempted <- a$guarded_attempts %||% 0L
+  if (k == 1L && isTRUE(a$accepted) && isTRUE(a$factored) &&
+      isTRUE(guarded >= 0L && guarded <= attempted && attempted <= length(signs)) &&
+      isTRUE(a$factorizations == length(signs) + attempted - guarded) &&
+      isTRUE(a$sign %in% signs) && isTRUE(a$sign * values == E) &&
+      isTRUE(!both || a$shift < 0) && isTRUE(a$bump > 0) &&
+      isTRUE(a$deflator_norm2 > 0) && isTRUE(a$factor_norm2 > 0)) {
+    m <- a$shift - E - rho
+    delta <- delta_for(a$shift, a$bump, a$factor_norm2, a$deflator_norm2)
+    update_delta <- 0
+    if (guarded > 0L) {
+      # Each rounded triangle must cover its measured factor error.
+      # Retain the extra allowance for double arithmetic in the bound.
+      bound <- a$rounded_factor_bound
+      if (!isTRUE(is.finite(a$diagonal_guard) && a$diagonal_guard > 0) ||
+          !isTRUE(a$update_width %in% c(32L, 96L, 128L)) ||
+          !is.numeric(bound) || length(bound) != 1L ||
+          !isTRUE(is.finite(bound) && bound > 0 && bound <= a$diagonal_guard)) return(NULL)
+      terms <- sqrt(n) * (ctx$normA + abs(a$shift) + a$diagonal_guard) +
+        a$bump * a$deflator_norm2 + 2 * a$factor_norm2
+      update_delta <- 2 * g(2 * ceiling(n / a$update_width)) * terms
+      delta <- delta + update_delta
+    }
+    if (is.finite(m) && is.finite(delta) && m > delta) {
+      return(list(verified = TRUE, reused = TRUE, factorizations = a$factorizations,
+                  guarded = guarded, update_delta = update_delta,
+                  margin = m, delta = delta, threshold = a$shift - delta))
+    }
+  }
+  trA <- max(signs * sum(diag(ctx$A)))
   # ||R||_F^2 = trace(R'R) ~ trace(H): widen the margin up front when the
   # predicted delta would not fit (large n), as the count widens for its own
   # backward bound.
@@ -471,8 +554,7 @@ inertia_deflated_cholesky_check <- function(ctx, kind, values, vectors, E, rho,
     sign <- signs[[i]]
     X <- if (both) vectors[, sign * values < 0, drop = FALSE] else vectors
     out <- tryCatch(
-      .Call("eigencore_dense_deflated_cholesky", ctx$A, X, sign, s, gamma,
-            PACKAGE = "eigencore"),
+      .Call(eigencore_dense_deflated_cholesky, ctx$A, X, sign, s, gamma),
       error = function(e) NULL
     )
     if (is.null(out)) {

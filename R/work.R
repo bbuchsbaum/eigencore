@@ -7,7 +7,7 @@
 # depend on actual CPU use keep the separate completeness_clock().
 #' @keywords internal
 work_clock <- function() {
-  .Call("eigencore_work_clock", PACKAGE = "eigencore")
+  .Call(eigencore_work_clock)
 }
 
 #' @keywords internal
@@ -33,16 +33,17 @@ work_record_fields <- function() {
   )
 }
 
+.empty_work_counters <- stats::setNames(
+  as.list(integer(length(work_counter_fields()))), work_counter_fields()
+)
+
 #' @keywords internal
 new_work_context <- function(plan) {
   context <- new.env(parent = emptyenv())
   context$phase <- "solve"
   context$operator_depth <- 0L
   context$phase_seconds <- c(solve = 0, certification = 0)
-  context$counters <- stats::setNames(
-    as.list(integer(length(work_counter_fields()))),
-    work_counter_fields()
-  )
+  context$counters <- .empty_work_counters
   context$identity_A <- plan$operator_identity$A %||% NULL
   context$identity_B <- plan$operator_identity$B %||% NULL
   context$operator_observations_authoritative <-
@@ -176,6 +177,10 @@ work_record_preconditioner_call <- function(X) {
 
 #' @keywords internal
 whole_count_or_na <- function(x) {
+  if (is.integer(x) && length(x) == 1L && is.null(attributes(x))) {
+    if (!is.na(x) && x < 0L) return(NA_integer_)
+    return(x)
+  }
   if (is.null(x) || length(x) != 1L || is.na(x) || !is.finite(x) || x < 0) {
     return(NA_integer_)
   }
@@ -195,9 +200,10 @@ first_work_value <- function(...) {
 
 #' @keywords internal
 new_typed_work_record <- function(values) {
-  missing <- setdiff(work_record_fields(), names(values))
-  for (field in missing) {
-    values[[field]] <- NA
+  fields <- work_record_fields()
+  if (!identical(names(values), fields)) {
+    for (field in setdiff(fields, names(values))) values[[field]] <- NA
+    values <- values[fields]
   }
   values$schema_version <- 1L
   count_fields <- c(work_counter_fields(), "iterations", "restarts",
@@ -217,9 +223,7 @@ new_typed_work_record <- function(values) {
       as.numeric(value)
     }
   }
-  required_counters <- work_counter_fields()
-  values$complete <- all(!vapply(values[required_counters], is.na, logical(1L)))
-  values <- values[work_record_fields()]
+  values$complete <- !anyNA(values[work_counter_fields()], recursive = TRUE)
   structure(values, class = "eigencore_work")
 }
 
@@ -433,7 +437,12 @@ finalize_work_record <- function(result, context, setup_seconds,
   }
   values <- unclass(current)
   counters <- context$counters
-  for (kind in c("operator", "adjoint")) {
+  # Most native solves already have typed counts and no observations
+  # to merge. Callback counts are authoritative even when all are zero.
+  observed <- isTRUE(context$operator_observations_authoritative) ||
+    !identical(counters, .empty_work_counters)
+  kinds <- if (observed) c("operator", "adjoint")
+  for (kind in kinds) {
     block_field <- paste0(kind, "_block_calls")
     column_field <- paste0(kind, "_columns")
     cert_block_field <- paste0("certification_", block_field)

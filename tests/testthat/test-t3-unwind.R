@@ -3,7 +3,7 @@
 # at the block Lanczos / LOBPCG / scalar Krylov / Arnoldi entry points).
 
 unwind_selftest <- function(mode) {
-  .Call("eigencore_unwind_selftest", mode, PACKAGE = "eigencore")
+  .Call(eigencore:::eigencore_unwind_selftest, mode)
 }
 
 test_that("C10: every failure kind becomes an R condition after C++ cleanup", {
@@ -76,8 +76,8 @@ test_that("C10: the dense shift-invert singular-sigma error path does not leak",
   A <- diag(as.numeric(seq_len(n)))
   sigma <- 5  # exactly an eigenvalue: A - sigma I is singular
   call_si <- function() {
-    .Call("eigencore_shift_invert_lanczos_dense", A, sigma, 20L, rep(1, n),
-          2L, 0L, 1e-8, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_shift_invert_lanczos_dense, A, sigma, 20L, rep(1, n),
+          2L, 0L, 1e-8)
   }
   expect_error(call_si(), "perturb sigma")
   for (rep in 1:20) try(call_si(), silent = TRUE)  # warm up the allocator
@@ -99,8 +99,8 @@ test_that("C10: the dense shift-invert singular-sigma error path does not leak",
 test_that("C10: absurd native sizes give an R error instead of terminating R", {
   A <- crossprod(matrix(stats::rnorm(400), 20L))
   expect_error(
-    .Call("eigencore_lanczos_dense", A, .Machine$integer.max, rep(1, 20L),
-          2L, 0L, 1e-8, PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_lanczos_dense, A, .Machine$integer.max, rep(1, 20L),
+          2L, 0L, 1e-8)
   )
   expect_error(unwind_selftest("huge_vector"))
   # R is still fully functional afterwards.
@@ -126,51 +126,46 @@ test_that("C28: block Lanczos, LOBPCG, scalar Krylov and Arnoldi CSC entries rej
   # are interpreted.
   entries <- list(
     block_lanczos_csc = function(i, p, x) .Call(
-      "eigencore_block_lanczos_csc", i, p, x, dim, 2L, 6L, 2L, 0L, 1e-8, start2,
-      PACKAGE = "eigencore"),
+      eigencore:::eigencore_block_lanczos_csc, i, p, x, dim, 2L, 6L, 2L, 0L, 1e-8, start2),
     block_thick_restart_lanczos_csc = function(i, p, x) .Call(
-      "eigencore_block_thick_restart_lanczos_csc", i, p, x, dim, 2L, 6L, 2L, 0L,
-      1e-8, 10L, 1, start2, 0L, FALSE, PACKAGE = "eigencore"),
+      eigencore:::eigencore_block_thick_restart_lanczos_csc, i, p, x, dim, 2L, 6L, 2L, 0L,
+      1e-8, 10L, 1, start2, 0L, FALSE),
     normal_thick_restart_lanczos_csc = function(i, p, x) .Call(
-      "eigencore_normal_thick_restart_lanczos_csc", i, p, x, dim, 0L, 2L, 6L, 2L,
-      0L, 1e-8, 10L, 1, start2, PACKAGE = "eigencore"),
+      eigencore:::eigencore_normal_thick_restart_lanczos_csc, i, p, x, dim, 0L, 2L, 6L, 2L,
+      0L, 1e-8, 10L, 1, start2),
     lobpcg_dense_csc_b = function(i, p, x) .Call(
-      "eigencore_lobpcg_dense_csc_b", as.matrix(S), i, p, x, dim, 2L, 10L, 0L,
-      1e-8, start2, numeric(), numeric(), numeric(), NULL, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_dense_csc_b, as.matrix(S), i, p, x, dim, 2L, 10L, 0L,
+      1e-8, start2, numeric(), numeric(), numeric(), NULL),
     lobpcg_csc_diagonal_b = function(i, p, x) .Call(
-      "eigencore_lobpcg_csc_diagonal_b", i, p, x, dim, bdiag, FALSE, 2L, 10L, 0L,
-      1e-8, start2, numeric(), numeric(), numeric(), NULL, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_csc_diagonal_b, i, p, x, dim, bdiag, FALSE, 2L, 10L, 0L,
+      1e-8, start2, numeric(), numeric(), numeric(), NULL),
     lobpcg_csc_csc_b_A = function(i, p, x) .Call(
-      "eigencore_lobpcg_csc_csc_b", i, p, x, dim, S@i, S@p, S@x, dim, 2L, 10L, 0L,
-      1e-8, start2, numeric(), numeric(), numeric(), NULL, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_csc_csc_b, i, p, x, dim, S@i, S@p, S@x, dim, 2L, 10L, 0L,
+      1e-8, start2, numeric(), numeric(), numeric(), NULL),
     lobpcg_csc_csc_b_B = function(i, p, x) .Call(
-      "eigencore_lobpcg_csc_csc_b", S@i, S@p, S@x, dim, i, p, x, dim, 2L, 10L, 0L,
-      1e-8, start2, numeric(), numeric(), numeric(), NULL, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_csc_csc_b, S@i, S@p, S@x, dim, i, p, x, dim, 2L, 10L, 0L,
+      1e-8, start2, numeric(), numeric(), numeric(), NULL),
     lobpcg_csc_operator_b = function(i, p, x) .Call(
-      "eigencore_lobpcg_csc_operator_b", i, p, x, dim, function(X) X, 2L, 10L, 0L,
-      1e-8, start2, numeric(), numeric(), numeric(), NULL, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_csc_operator_b, i, p, x, dim, function(X) X, 2L, 10L, 0L,
+      1e-8, start2, numeric(), numeric(), numeric(), NULL),
     lobpcg_csc = function(i, p, x) .Call(
-      "eigencore_lobpcg_csc", i, p, x, dim, 2L, 10L, 0L, 1e-8, start2,
-      numeric(), numeric(), numeric(), NULL, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_csc, i, p, x, dim, 2L, 10L, 0L, 1e-8, start2,
+      numeric(), numeric(), numeric(), NULL),
     lobpcg_csc_shifted_tridiagonal = function(i, p, x) .Call(
-      "eigencore_lobpcg_csc_shifted_tridiagonal", i, p, x, dim, 2L, 10L, 0L, 1e-8,
-      start2, 0, PACKAGE = "eigencore"),
+      eigencore:::eigencore_lobpcg_csc_shifted_tridiagonal, i, p, x, dim, 2L, 10L, 0L, 1e-8,
+      start2, 0),
     lanczos_csc = function(i, p, x) .Call(
-      "eigencore_lanczos_csc", i, p, x, dim, 6L, start1, 2L, 0L, 1e-8,
-      PACKAGE = "eigencore"),
+      eigencore:::eigencore_lanczos_csc, i, p, x, dim, 6L, start1, 2L, 0L, 1e-8),
     golub_kahan_csc = function(i, p, x) .Call(
-      "eigencore_golub_kahan_csc", i, p, x, dim, 6L, start1, 2L, 0L, 1e-8, FALSE,
-      PACKAGE = "eigencore"),
+      eigencore:::eigencore_golub_kahan_csc, i, p, x, dim, 6L, start1, 2L, 0L, 1e-8, FALSE),
     golub_kahan_centered_scaled_csc = function(i, p, x) .Call(
-      "eigencore_golub_kahan_centered_scaled_csc", i, p, x, dim, rep(0, n),
-      rep(1, n), 6L, start1, 2L, 0L, 1e-8, FALSE, TRUE, TRUE,
-      PACKAGE = "eigencore"),
+      eigencore:::eigencore_golub_kahan_centered_scaled_csc, i, p, x, dim, rep(0, n),
+      rep(1, n), 6L, start1, 2L, 0L, 1e-8, FALSE, TRUE, TRUE),
     arnoldi_csc_cycle = function(i, p, x) .Call(
-      "eigencore_arnoldi_csc_cycle", i, p, x, dim, start1, 6L,
-      PACKAGE = "eigencore"),
+      eigencore:::eigencore_arnoldi_csc_cycle, i, p, x, dim, start1, 6L),
     arnoldi_ks_csc = function(i, p, x) .Call(
-      "eigencore_arnoldi_ks_csc", i, p, x, dim, FALSE, start1, 2L, 8L, "LM",
-      numeric(), 1e-8, 10L, PACKAGE = "eigencore")
+      eigencore:::eigencore_arnoldi_ks_csc, i, p, x, dim, FALSE, start1, 2L, 8L, "LM",
+      numeric(), 1e-8, 10L)
   )
 
   bad_p_len <- p[-1L]

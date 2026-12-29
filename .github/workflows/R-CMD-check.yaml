@@ -96,7 +96,7 @@ jobs:
             writeLines(c(
               sprintf(".libPaths(c(%s, .libPaths()))", deparse(lib)),
               "library(eigencore)",
-              "st <- function(m) .Call('eigencore_unwind_selftest', m, PACKAGE = 'eigencore')",
+              "st <- function(m) .Call(eigencore:::eigencore_unwind_selftest, m)",
               "invisible(st('trace_on'))",
               sprintf("r <- try(st(%s), silent = TRUE)", deparse(m)),
               "cat('RESULT', if (inherits(r, 'try-error')) conditionMessage(attr(r, 'condition')) else format(r), '\\n')",

@@ -174,23 +174,26 @@ reference_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
 #' @keywords internal
 dense_lanczos_spread <- function(op, A) {
   if (nrow(A) < 512L || !isTRUE(dense_exact_symmetric_flag(op))) return(NULL)
-  frob <- two_norm_upper_bound(op)
-  if (!is.finite(frob) || frob <= .Machine$double.xmin / .Machine$double.eps) return(NULL)
-  center <- mean(diag(A))
-  # ||A - cI||_F^2 = ||A||_F^2 - n c^2, c = trace(A)/n. Evaluate in
-  # units of ||A||_F and allow for cancellation when A is nearly scalar.
-  n <- nrow(A)
-  variance <- 1 - n * (center / frob)^2
-  spread <- frob * sqrt(max(0, variance) + 64 * n * .Machine$double.eps)
-  if (!is.finite(spread)) return(NULL)
-  c(center, spread)
+  operator_memoised_value(op, "dense_lanczos_spread", {
+    frob <- two_norm_upper_bound(op)
+    if (!is.finite(frob) || frob <= .Machine$double.xmin / .Machine$double.eps) return(NULL)
+    center <- mean(diag(A))
+    # ||A - cI||_F^2 = ||A||_F^2 - n c^2, c = trace(A)/n. Evaluate in
+    # units of ||A||_F and allow for cancellation when A is nearly scalar.
+    n <- nrow(A)
+    variance <- 1 - n * (center / frob)^2
+    spread <- frob * sqrt(max(0, variance) + 64 * n * .Machine$double.eps)
+    if (!is.finite(spread)) return(NULL)
+    c(center, spread)
+  })
 }
 
 #' @keywords internal
 native_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
                                      maxit = NULL, max_restarts = NULL,
                                      vectors = TRUE, start = NULL,
-                                     check_stride = 0L, adaptive_sparse = FALSE) {
+                                     check_stride = 0L, adaptive_sparse = FALSE,
+                                     dense_edge = FALSE) {
   op <- as_operator(op)
   if (op$dim[1L] != op$dim[2L]) {
     stop("Native Hermitian Lanczos requires a square operator.", call. = FALSE)
@@ -233,16 +236,18 @@ native_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8,
     certificate_fallback = FALSE,
     start = start,
     check_stride = check_stride,
-    adaptive_sparse = adaptive_sparse
+    adaptive_sparse = adaptive_sparse,
+    dense_edge = dense_edge
   )
   out$restart$kind <- "thick_restart"
   if (is.data.frame(out$convergence_history)) {
     out$convergence_history$iteration <- out$convergence_history$m_active
     out$convergence_history$n_locked <- out$convergence_history$locked_after
   }
-  # Adaptive CSC already applied the original operator to the returned block
-  # in native code, including when the caller only asked for values.
-  if (!isTRUE(adaptive_sparse) && isTRUE(vectors) && !is.null(out$vectors)) {
+  # Adaptive CSC and the dense scalar trial measured the final residual
+  # using a fresh application of the original operator in native code.
+  if (!isTRUE(adaptive_sparse) && !isTRUE(out$restart$edge_trial$accepted) &&
+      isTRUE(vectors) && !is.null(out$vectors)) {
     source <- source_or_null(op)
     Av <- if (is.matrix(source) && is.double(source)) {
       source %*% out$vectors
@@ -273,7 +278,8 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
                                            full_subspace = TRUE,
                                            certificate_fallback = TRUE,
                                            start = NULL,
-                                           check_stride = 0L, adaptive_sparse = FALSE) {
+                                           check_stride = 0L, adaptive_sparse = FALSE,
+                                           dense_edge = FALSE) {
   op <- as_operator(op)
   if (op$dim[1L] != op$dim[2L]) {
     stop("Native block Hermitian Lanczos requires a square operator.", call. = FALSE)
@@ -331,10 +337,29 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
            " but is ", nrow(start), " x ", ncol(start), ".", call. = FALSE)
     }
   }
-  iter <- if (identical(storage, "dgCMatrix")) {
+  trial <- NULL
+  search_tol <- tol
+  if (isTRUE(dense_edge) && k == 1L && block == 1L && target_kind %in% 1:3 &&
+      n >= 512L && n <= 32768L && m_max <= 320L && is.matrix(source) &&
+      is.double(source) && isTRUE(dense_exact_symmetric_flag(op)) &&
+      isTRUE(norm_A >= 1e-90 && norm_A <= 1e90)) {
+    factor <- inertia_edge_factor_allowed(n, target_kind)
+    # Without a factor, first leave room for a centered norm proof.
+    # A probe needs a tighter residual when two roots are close. Use
+    # the same tighter target if the ordinary solver has to start over.
+    if (!factor) search_tol <- min(tol, max(128 * .Machine$double.eps, tol / 64))
+    trial <- .Call(eigencore_lanczos_dense_edge, source, start, as.integer(m_max),
+                   as.integer(target_kind), search_tol, norm_A,
+                   dense_lanczos_spread(op, source), factor)
+  }
+  edge <- attr(trial, "edge_trial", exact = TRUE)
+  if (!is.null(edge)) search_tol <- edge$probe_tolerance
+  iter <- if (isTRUE(edge$accepted)) {
+    trial
+  } else if (identical(storage, "dgCMatrix")) {
     A <- op$metadata$matrix
     .Call(
-      "eigencore_block_thick_restart_lanczos_csc",
+      eigencore_block_thick_restart_lanczos_csc,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
@@ -348,25 +373,23 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       as.numeric(norm_A),
       start,
       as.integer(check_stride),
-      isTRUE(adaptive_sparse),
-      PACKAGE = "eigencore"
+      isTRUE(adaptive_sparse)
     )
   } else if (is.matrix(source) && is.double(source)) {
     .Call(
-      "eigencore_block_thick_restart_lanczos_dense",
+      eigencore_block_thick_restart_lanczos_dense,
       source,
       as.integer(k),
       as.integer(m_max),
       as.integer(block),
       as.integer(target_kind),
-      as.numeric(tol),
+      as.numeric(search_tol),
       as.integer(max_restarts),
       as.numeric(norm_A),
       start,
       as.integer(check_stride),
       dense_exact_symmetric_flag(op),
-      if (k == 1L && block == 1L && check_stride > 0L) dense_lanczos_spread(op, source),
-      PACKAGE = "eigencore"
+      if (k == 1L && block == 1L && check_stride > 0L) dense_lanczos_spread(op, source)
     )
   } else if (native_matrix_free_block_lanczos_available(op)) {
     # Matrix-free Hermitian operator: drive the same native block thick-restart
@@ -374,7 +397,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
     # so a single apply closure suffices; residual certification below runs the
     # standard matrix-free path unchanged.
     .Call(
-      "eigencore_block_thick_restart_lanczos_r_operator",
+      eigencore_block_thick_restart_lanczos_r_operator,
       as.integer(op$dim),
       op$apply,
       as.integer(k),
@@ -385,13 +408,22 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
       as.integer(max_restarts),
       as.numeric(norm_A),
       start,
-      as.integer(check_stride),
-      PACKAGE = "eigencore"
+      as.integer(check_stride)
     )
   } else {
     stop("Native block Hermitian Lanczos currently supports dense double matrices, dgCMatrix, and real matrix-free Hermitian operators only.", call. = FALSE)
   }
 
+  if (!is.null(edge) && !edge$accepted) {
+    # The trial returns no usable pair. Charge its work to the ordinary
+    # solver, which used the same starting vector.
+    for (field in c("matvecs", "operator_columns", "operator_block_calls",
+                    "iterations", "restarts", "operator_allocations", "operator_bytes_allocated",
+                    "stage_seconds")) {
+      iter[[field]] <- iter[[field]] + trial[[field]]
+    }
+    iter$restart_history$restart <- iter$restart_history$restart + trial$restarts
+  }
   # The kernel returns pairs in lock order (e.g. 9, 7, 9 when a repeated
   # value locks late); present them in target order (C44). Locked pairs are
   # the kernel's first n_locked columns, so track where they land.
@@ -426,16 +458,10 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
   stage_seconds <- iter$stage_seconds %||% numeric()
   restart_history <- iter$restart_history %||% NULL
   restart_history <- if (is.list(restart_history) && length(restart_history)) {
-    data.frame(
-      restart = as.integer(restart_history$restart),
-      m_active = as.integer(restart_history$m_active),
-      selected_count = as.integer(restart_history$selected_count),
-      locked_before = as.integer(restart_history$locked_before),
-      locked_after = as.integer(restart_history$locked_after),
-      nconv_wanted = as.integer(restart_history$nconv_wanted),
-      max_residual = as.numeric(restart_history$max_residual),
-      max_backward_error = as.numeric(restart_history$max_backward_error)
-    )
+    # The native packer supplies eight named, equally sized columns
+    # with six integer counts and two double diagnostics.
+    structure(restart_history, class = "data.frame",
+              row.names = .set_row_names(length(restart_history$restart)))
   } else {
     data.frame(
       restart = restarts_used,
@@ -473,6 +499,7 @@ native_block_lanczos_hermitian <- function(op, k, target = largest(), tol = 1e-8
     history = restart_history
   )
 
+  if (!is.null(edge)) block_restart$edge_trial <- edge
   certificate_failed_orthogonality <- is.finite(cert$max_orthogonality_loss) &&
     is.finite(cert$orthogonality_tolerance) &&
     cert$max_orthogonality_loss > cert$orthogonality_tolerance
@@ -720,10 +747,9 @@ reference_lanczos_ritz <- function(op, Q, alpha, beta, k, target, tol) {
 #' @keywords internal
 native_tridiagonal_eigen <- function(alpha, beta) {
   out <- .Call(
-    "eigencore_tridiagonal_eigen",
+    eigencore_tridiagonal_eigen,
     as.numeric(alpha),
-    as.numeric(beta),
-    PACKAGE = "eigencore"
+    as.numeric(beta)
   )
   if (is.null(names(out)) && length(out) == 2L) {
     names(out) <- c("values", "vectors")
@@ -734,12 +760,11 @@ native_tridiagonal_eigen <- function(alpha, beta) {
 #' @keywords internal
 native_tridiagonal_eigen_selected <- function(alpha, beta, k, target) {
   out <- .Call(
-    "eigencore_tridiagonal_eigen_selected",
+    eigencore_tridiagonal_eigen_selected,
     as.numeric(alpha),
     as.numeric(beta),
     as.integer(k),
-    as.integer(lanczos_target_kind(target)),
-    PACKAGE = "eigencore"
+    as.integer(lanczos_target_kind(target))
   )
   if (is.null(names(out)) && length(out) == 2L) {
     names(out) <- c("values", "vectors")

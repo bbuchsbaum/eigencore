@@ -5,13 +5,91 @@
 #include <cstdint>
 #include <cstring>
 #include <R_ext/BLAS.h>
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
+#endif
+
+#if defined(__linux__) && defined(__aarch64__) && defined(__ARM_NEON) && __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#include <R_ext/Lapack.h>
+#define EIGENCORE_LINUX_NEON 1
 #endif
 
 // Real, column-major Krylov work arrays with unit strides and disjoint
 // outputs. Keep the ordinary BLAS calls for other shapes and providers.
 namespace krylov {
+
+// R's BLAS interface guarantees DGEMV, not SGEMV. Only use the optional
+// routine when both resolve to the very same loaded library. In particular,
+// do not pair a reference BLAS with a vendor BLAS loaded by another package.
+using Sgemv = void (*)(const char*, const int*, const int*, const float*, const float*,
+                       const int*, const float*, const int*, const float*, float*,
+                       const int* FCLEN);
+
+inline Sgemv single_product() {
+#if (defined(__APPLE__) || defined(__linux__)) && !defined(EIGENCORE_REFERENCE_BLAS)
+  static const Sgemv product = []() -> Sgemv {
+    Dl_info dbl{}, sgl{};
+    void* entry = dlsym(RTLD_DEFAULT, "sgemv_");
+    if (entry && dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &dbl) &&
+        dladdr(entry, &sgl) && dbl.dli_fbase == sgl.dli_fbase) {
+      return reinterpret_cast<Sgemv>(entry);
+    }
+    return nullptr;
+  }();
+  return product;
+#else
+  return nullptr;
+#endif
+}
+
+// The packed search and the guarded factor share this Linux policy.
+// BLAS and LAPACK may be separate libraries. Verify the BLAS products
+// as a group and the OpenBLAS counter against DPOTRF. Cache only the
+// binding, since a caller can change the thread count between solves.
+inline bool linux_arm_serial() {
+#if defined(EIGENCORE_LINUX_NEON) && !defined(__FAST_MATH__) && !defined(EIGENCORE_REFERENCE_BLAS)
+  using ThreadCount = int (*)(void);
+  static const ThreadCount threads = []() -> ThreadCount {
+    void* get = dlsym(RTLD_DEFAULT, "openblas_get_num_threads");
+    Dl_info count{}, lapack{}, mv{}, mm{}, sym{};
+    if (!get || !dladdr(get, &count) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dpotrf)), &lapack) ||
+        count.dli_fbase != lapack.dli_fbase ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) ||
+        !dladdr(reinterpret_cast<const void*>(&F77_CALL(dsymv)), &sym) ||
+        mv.dli_fbase != mm.dli_fbase || mv.dli_fbase != sym.dli_fbase) return nullptr;
+    return reinterpret_cast<ThreadCount>(get);
+  }();
+  return threads && single_product() && threads() == 1;
+#else
+  return false;
+#endif
+}
+
+// Select Apple silicon layouts only when both package bindings resolve
+// to Accelerate. A process can have more than one BLAS loaded.
+inline bool arm_accelerate() {
+#if defined(__APPLE__) && defined(__aarch64__) && !defined(EIGENCORE_REFERENCE_BLAS)
+  static const bool available = []() {
+    Dl_info mv{}, mm{};
+    return dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemv)), &mv) &&
+           dladdr(reinterpret_cast<const void*>(&F77_CALL(dgemm)), &mm) &&
+           mv.dli_fbase == mm.dli_fbase && mv.dli_fname &&
+           std::strstr(mv.dli_fname, "/Accelerate.framework/");
+  }();
+  return available;
+#else
+  return false;
+#endif
+}
+
+inline int packed_stride(int h) {
+  int ld = (h + 15) & ~15;
+  if (ld % 256 == 0) ld += 16;
+  return ld;
+}
 
 enum class Products { blas, reference, arm_openblas, intel_accelerate };
 
@@ -43,6 +121,16 @@ inline Products products() {
   return selected;
 #else
   return Products::blas;
+#endif
+}
+
+// The reference BLAS shipped with arm64 R can lack SGEMV. The local
+// single-precision search and correction need no optional BLAS symbols.
+inline bool arm_reference() {
+#if defined(__APPLE__) && defined(__aarch64__) && !defined(EIGENCORE_REFERENCE_BLAS)
+  return products() == Products::reference;
+#else
+  return false;
 #endif
 }
 
@@ -82,15 +170,16 @@ inline double dot(int n, const double* x, const double* y) {
 }
 
 // out = V' x, where V has n rows and cols columns.
-inline void project(int n, int cols, const double* V, const double* x, double* out) {
-  if (use_local_vectors(n)) {
-    int j = 0;
-    for (; j <= cols - 6; j += 6) {
-      dots<6, 8>(n, V + static_cast<int64_t>(j) * n, x, out + j);
-    }
-    for (; j < cols; ++j) dots<1, 12>(n, V + static_cast<int64_t>(j) * n, x, out + j);
-    return;
+inline void local_project(int n, int cols, const double* V, const double* x, double* out) {
+  int j = 0;
+  for (; j <= cols - 6; j += 6) {
+    dots<6, 8>(n, V + static_cast<int64_t>(j) * n, x, out + j);
   }
+  for (; j < cols; ++j) dots<1, 12>(n, V + static_cast<int64_t>(j) * n, x, out + j);
+}
+
+inline void project(int n, int cols, const double* V, const double* x, double* out) {
+  if (use_local_vectors(n)) return local_project(n, cols, V, x, out);
   const char trans = 'T';
   const int inc = 1;
   const double one = 1.0, zero = 0.0;
@@ -112,15 +201,8 @@ inline bool subtract_short(int n, int cols, const double* V,
 }
 
 // y += alpha V x. Update each slice of y with eight columns per pass.
-inline void add(int n, int cols, double alpha, const double* V,
-                const double* x, double* y) {
-  if (!use_local_vectors(n)) {
-    const char trans = 'N';
-    const int inc = 1;
-    const double one = 1.0;
-    F77_CALL(dgemv)(&trans, &n, &cols, &alpha, V, &n, x, &inc, &one, y, &inc FCONE);
-    return;
-  }
+inline void local_add(int n, int cols, double alpha, const double* V,
+                      const double* x, double* y) {
   int j = 0;
   for (; j <= cols - 8; j += 8) {
     double a[8];
@@ -147,6 +229,15 @@ inline void add(int n, int cols, double alpha, const double* V,
     const double* col = V + static_cast<int64_t>(j) * n;
     for (int i = 0; i < n; ++i) y[i] += a * col[i];
   }
+}
+
+inline void add(int n, int cols, double alpha, const double* V,
+                const double* x, double* y) {
+  if (use_local_vectors(n)) return local_add(n, cols, alpha, V, x, y);
+  const char trans = 'N';
+  const int inc = 1;
+  const double one = 1.0;
+  F77_CALL(dgemv)(&trans, &n, &cols, &alpha, V, &n, x, &inc, &one, y, &inc FCONE);
 }
 
 // On Intel Accelerate, keep each part of a large basis hot between the

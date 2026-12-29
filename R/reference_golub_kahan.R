@@ -1058,7 +1058,7 @@ native_irlba_lbd_retained_call <- function(active_source, initial_start,
   thick_restarts <- if (is.null(thick_restarts)) NA_integer_ else as.integer(thick_restarts)
   if (inherits(active_source, "dgCMatrix")) {
     return(.Call(
-      "eigencore_irlba_lbd_csc_retained",
+      eigencore_irlba_lbd_csc_retained,
       methods::slot(active_source, "i"),
       methods::slot(active_source, "p"),
       methods::slot(active_source, "x"),
@@ -1076,13 +1076,12 @@ native_irlba_lbd_retained_call <- function(active_source, initial_start,
       as.integer(target_kind),
       as.numeric(tol),
       as.integer(reorth_policy),
-      thick_restarts,
-      PACKAGE = "eigencore"
+      thick_restarts
     ))
   }
   if (is.matrix(active_source) && is.double(active_source)) {
     return(.Call(
-      "eigencore_irlba_lbd_dense_retained",
+      eigencore_irlba_lbd_dense_retained,
       active_source,
       as.numeric(initial_start),
       retained_right,
@@ -1097,8 +1096,7 @@ native_irlba_lbd_retained_call <- function(active_source, initial_start,
       as.integer(target_kind),
       as.numeric(tol),
       as.integer(reorth_policy),
-      thick_restarts,
-      PACKAGE = "eigencore"
+      thick_restarts
     ))
   }
   stop("native retained IRLBA/LBD supports only dense double and dgCMatrix sources.",
@@ -1397,7 +1395,7 @@ native_golub_kahan_svd <- function(op, rank, target = largest(), tol = 1e-8,
     if (isTRUE(fused_centered_scaled_csc)) {
       A <- op$metadata$base_matrix
       .Call(
-        "eigencore_golub_kahan_centered_scaled_csc",
+        eigencore_golub_kahan_centered_scaled_csc,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -1411,14 +1409,13 @@ native_golub_kahan_svd <- function(op, rank, target = largest(), tol = 1e-8,
         as.numeric(tol),
         as.logical(projected_stop_enabled),
         as.logical(reorthogonalize_u),
-        as.logical(reorthogonalize_v),
-        PACKAGE = "eigencore"
+        as.logical(reorthogonalize_v)
       )
     } else if (identical(storage, "dgCMatrix")) {
       A <- op$metadata$matrix
       if (isTRUE(prefix_diagnostics) || isTRUE(use_basis_iteration)) {
         .Call(
-          "eigencore_golub_kahan_csc",
+          eigencore_golub_kahan_csc,
           methods::slot(A, "i"),
           methods::slot(A, "p"),
           methods::slot(A, "x"),
@@ -1428,12 +1425,11 @@ native_golub_kahan_svd <- function(op, rank, target = largest(), tol = 1e-8,
           as.integer(rank),
           as.integer(iteration_target),
           as.numeric(tol),
-          as.logical(projected_stop_enabled),
-          PACKAGE = "eigencore"
+          as.logical(projected_stop_enabled)
         )
       } else {
         .Call(
-          "eigencore_golub_kahan_csc_fit",
+          eigencore_golub_kahan_csc_fit,
           methods::slot(A, "i"),
           methods::slot(A, "p"),
           methods::slot(A, "x"),
@@ -1445,26 +1441,24 @@ native_golub_kahan_svd <- function(op, rank, target = largest(), tol = 1e-8,
           as.numeric(tol),
           as.logical(projected_stop_enabled),
           as.logical(reorthogonalize_u),
-          as.logical(reorthogonalize_v),
-          PACKAGE = "eigencore"
+          as.logical(reorthogonalize_v)
         )
       }
     } else if (is.matrix(source) && is.double(source)) {
       if (isTRUE(prefix_diagnostics) || isTRUE(use_basis_iteration)) {
         .Call(
-          "eigencore_golub_kahan_dense",
+          eigencore_golub_kahan_dense,
           source,
           as.integer(active_maxit),
           as.numeric(start),
           as.integer(rank),
           as.integer(iteration_target),
           as.numeric(tol),
-          as.logical(projected_stop_enabled),
-          PACKAGE = "eigencore"
+          as.logical(projected_stop_enabled)
         )
       } else {
         .Call(
-          "eigencore_golub_kahan_dense_fit",
+          eigencore_golub_kahan_dense_fit,
           source,
           as.integer(active_maxit),
           as.numeric(start),
@@ -1473,13 +1467,12 @@ native_golub_kahan_svd <- function(op, rank, target = largest(), tol = 1e-8,
           as.numeric(tol),
           as.logical(projected_stop_enabled),
           as.logical(reorthogonalize_u),
-          as.logical(reorthogonalize_v),
-          PACKAGE = "eigencore"
+          as.logical(reorthogonalize_v)
         )
       }
     } else if (native_matrix_free_golub_kahan_available(op)) {
       .Call(
-        "eigencore_golub_kahan_r_operator",
+        eigencore_golub_kahan_r_operator,
         as.integer(op$dim),
         op$apply,
         op$apply_adjoint,
@@ -1490,8 +1483,7 @@ native_golub_kahan_svd <- function(op, rank, target = largest(), tol = 1e-8,
         as.numeric(tol),
         as.logical(projected_stop_enabled),
         as.logical(reorthogonalize_u),
-        as.logical(reorthogonalize_v),
-        PACKAGE = "eigencore"
+        as.logical(reorthogonalize_v)
       )
     } else {
       stop("Native Golub-Kahan currently supports dense double matrices, dgCMatrix, or real matrix-free operators with adjoints.", call. = FALSE)
@@ -1864,14 +1856,13 @@ native_gram_svd <- function(op, rank, target = largest(), tol = 1e-8,
   if (identical(storage, "dgCMatrix") && m < n &&
       target_kind %in% c("largest", "largest_magnitude")) {
     native <- .Call(
-      "eigencore_csc_left_gram_svd",
+      eigencore_csc_left_gram_svd,
       methods::slot(A, "i"),
       methods::slot(A, "p"),
       methods::slot(A, "x"),
       methods::slot(A, "Dim"),
       as.integer(rank),
-      as.numeric(tol),
-      PACKAGE = "eigencore"
+      as.numeric(tol)
     )
     zero_tol <- gram_svd_zero_tolerance(native$d, tol,
                                           norm_A = sqrt(sum(methods::slot(A, "x")^2)))
@@ -1957,14 +1948,13 @@ native_gram_svd <- function(op, rank, target = largest(), tol = 1e-8,
         )
       }
       native <- .Call(
-        "eigencore_csc_right_gram_svd",
+        eigencore_csc_right_gram_svd,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
         methods::slot(A, "Dim"),
         as.integer(rank),
-        as.numeric(tol),
-        PACKAGE = "eigencore"
+        as.numeric(tol)
       )
       zero_tol <- gram_svd_zero_tolerance(native$d, tol,
                                           norm_A = sqrt(sum(methods::slot(A, "x")^2)))
@@ -2550,14 +2540,13 @@ native_dense_randomized_svd <- function(op, rank, target = largest(), tol = 1e-8
   }
 
   native <- .Call(
-    "eigencore_dense_randomized_svd_controller",
+    eigencore_dense_randomized_svd_controller,
     source,
     as.integer(rank),
     as.integer(oversample),
     as.integer(n_iter),
     normalizer,
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
   cert <- native_randomized_certificate_from_diagnostics(
     native$certificate_diagnostics,
@@ -2694,7 +2683,7 @@ native_csc_randomized_svd <- function(op, rank, target = largest(), tol = 1e-8,
   }
 
   native <- .Call(
-    "eigencore_csc_randomized_svd_controller",
+    eigencore_csc_randomized_svd_controller,
     methods::slot(source, "i"),
     methods::slot(source, "p"),
     methods::slot(source, "x"),
@@ -2703,8 +2692,7 @@ native_csc_randomized_svd <- function(op, rank, target = largest(), tol = 1e-8,
     as.integer(oversample),
     as.integer(n_iter),
     normalizer,
-    as.numeric(tol),
-    PACKAGE = "eigencore"
+    as.numeric(tol)
   )
   cert <- native_randomized_certificate_from_diagnostics(
     native$certificate_diagnostics,
@@ -2901,11 +2889,10 @@ randomized_svd_apply_pair <- function(op) {
   if (is.matrix(source) && is.double(source)) {
     dense_randomized_apply <- function(X, transpose = FALSE) {
       .Call(
-        "eigencore_dense_randomized_apply",
+        eigencore_dense_randomized_apply,
         source,
         X,
-        as.logical(transpose),
-        PACKAGE = "eigencore"
+        as.logical(transpose)
       )
     }
     return(list(
@@ -2914,10 +2901,9 @@ randomized_svd_apply_pair <- function(op) {
       sketch_kind = "native_fused_a_omega",
       sketch = function(cols) {
         .Call(
-          "eigencore_dense_randomized_sketch",
+          eigencore_dense_randomized_sketch,
           source,
-          as.integer(cols),
-          PACKAGE = "eigencore"
+          as.integer(cols)
         )
       },
       apply = function(X) dense_randomized_apply(X, transpose = FALSE),
@@ -2925,10 +2911,9 @@ randomized_svd_apply_pair <- function(op) {
       project_kind = "native_direct_qt_a",
       project = function(Q) {
         .Call(
-          "eigencore_dense_randomized_project_transposed",
+          eigencore_dense_randomized_project_transposed,
           source,
-          Q,
-          PACKAGE = "eigencore"
+          Q
         )
       }
     ))
@@ -2936,14 +2921,13 @@ randomized_svd_apply_pair <- function(op) {
   if (inherits(source, "dgCMatrix")) {
     csc_randomized_apply <- function(X, transpose = FALSE) {
       .Call(
-        "eigencore_csc_randomized_apply",
+        eigencore_csc_randomized_apply,
         methods::slot(source, "i"),
         methods::slot(source, "p"),
         methods::slot(source, "x"),
         methods::slot(source, "Dim"),
         X,
-        as.logical(transpose),
-        PACKAGE = "eigencore"
+        as.logical(transpose)
       )
     }
     return(list(
@@ -2952,13 +2936,12 @@ randomized_svd_apply_pair <- function(op) {
       sketch_kind = "native_fused_a_omega",
       sketch = function(cols) {
         .Call(
-          "eigencore_csc_randomized_sketch",
+          eigencore_csc_randomized_sketch,
           methods::slot(source, "i"),
           methods::slot(source, "p"),
           methods::slot(source, "x"),
           methods::slot(source, "Dim"),
-          as.integer(cols),
-          PACKAGE = "eigencore"
+          as.integer(cols)
         )
       },
       apply = function(X) csc_randomized_apply(X, transpose = FALSE),
@@ -2966,13 +2949,12 @@ randomized_svd_apply_pair <- function(op) {
       project_kind = "native_direct_qt_a",
       project = function(Q) {
         .Call(
-          "eigencore_csc_randomized_project_transposed",
+          eigencore_csc_randomized_project_transposed,
           methods::slot(source, "i"),
           methods::slot(source, "p"),
           methods::slot(source, "x"),
           methods::slot(source, "Dim"),
-          Q,
-          PACKAGE = "eigencore"
+          Q
         )
       }
     ))
@@ -3040,10 +3022,9 @@ reference_golub_kahan_ritz <- function(op, U, V, alpha, beta, rank, target, tol)
 #' @keywords internal
 native_bidiagonal_svd <- function(alpha, beta) {
   .Call(
-    "eigencore_bidiagonal_svd",
+    eigencore_bidiagonal_svd,
     as.numeric(alpha),
-    as.numeric(beta),
-    PACKAGE = "eigencore"
+    as.numeric(beta)
   )
 }
 
@@ -3095,15 +3076,14 @@ native_golub_kahan_ritz <- function(op, U, V, alpha, beta, rank, target, tol,
     ))
   }
   ritz <- .Call(
-    "eigencore_golub_kahan_ritz",
+    eigencore_golub_kahan_ritz,
     U,
     V,
     as.numeric(alpha),
     as.numeric(beta),
     as.integer(rank),
     as.integer(native_svd_target_kind(target)),
-    active_iterations,
-    PACKAGE = "eigencore"
+    active_iterations
   )
   cert <- certify_svd_operator(op, ritz$d, ritz$u, ritz$v, tol = tol)
   list(

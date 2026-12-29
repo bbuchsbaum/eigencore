@@ -38,6 +38,9 @@
 #include <utility>
 #include <vector>
 #include "eigencore_common.h"
+#include "real_norm.h"
+#include "dense_symmetry.h"
+#include <Rversion.h>
 
 
 namespace {
@@ -95,9 +98,19 @@ inline std::uint64_t canonical_double_bits(double value) {
   return bits;
 }
 
+// Optional output for exactly one dense source in a built-in operator
+// payload. These floating-point statistics are never part of the digest.
+struct DenseStats {
+  SEXP source;
+  double* norms;
+  double one = 0.;
+  bool ready = false;
+  int verified = -1;  // Opt in at zero for the eager eigen solver.
+};
+
 class StreamHash {
  public:
-  StreamHash() {
+  explicit StreamHash(DenseStats* stats = nullptr) : stats_(stats) {
     v_[0] = P1 + P2;
     v_[1] = P2;
     v_[2] = 0;
@@ -116,6 +129,26 @@ class StreamHash {
     ++total_;
   }
 
+  void reals(SEXP x) {
+    const double* data = REAL_RO(x);
+    if (stats_ && stats_->source == x && !stats_->ready) {
+      // A finite sum of squares rules out NaNs. On overflow or a
+      // nonfinite input the ordinary digest falls back to canonical
+      // words. A tentative symmetric digest is discarded altogether.
+      if (stats_->verified >= 0) {
+        stats_->ready = scan_columns<true>(data, Rf_nrows(x));
+        return;
+      }
+      const StreamHash saved = *this;
+      if (scan_columns<false>(data, Rf_nrows(x))) {
+        stats_->ready = true;
+        return;
+      }
+      *this = saved;
+    }
+    doubles(data, XLENGTH(x));
+  }
+
   void doubles(const double* x, R_xlen_t n) {
     R_xlen_t i = 0;
     for (; i < n && n_ != 0; ++i) {
@@ -127,10 +160,22 @@ class StreamHash {
     const R_xlen_t whole = (n - i) / 4 * 4;
     const R_xlen_t end = i + whole;
     for (; i < end; i += 4) {
-      a = lane_round(a, canonical_double_bits(x[i]));
-      b = lane_round(b, canonical_double_bits(x[i + 1]));
-      c = lane_round(c, canonical_double_bits(x[i + 2]));
-      d = lane_round(d, canonical_double_bits(x[i + 3]));
+      // Check four binary64 magnitudes together. After shifting out the
+      // sign, only NaNs exceed infinity. They need R's NA distinction.
+      // Ordinary matrix entries need only the signed-zero fixup.
+      std::uint64_t words[4];
+      static_assert(sizeof(words[0]) == sizeof(double), "Expected binary64 doubles");
+      std::memcpy(words, x + i, sizeof(words));
+      bool has_nan = false;
+      for (auto w : words) has_nan |= (w << 1) > UINT64_C(0xFFE0000000000000);
+      if (has_nan) {
+        for (int k = 0; k < 4; ++k) words[k] = canonical_double_bits(x[i + k]);
+      }
+      for (auto& w : words) w = (w << 1) == 0 ? 0 : w;
+      a = lane_round(a, words[0]);
+      b = lane_round(b, words[1]);
+      c = lane_round(c, words[2]);
+      d = lane_round(d, words[3]);
     }
     v_[0] = a;
     v_[1] = b;
@@ -178,6 +223,90 @@ class StreamHash {
   }
 
  private:
+  template<bool verify>
+  bool scan_columns(const double* data, int n) {
+    // Check the first square up front. Many general matrices have two
+    // matching zeros just off the diagonal but diverge within this block.
+    constexpr int panel = 128;
+    if constexpr (verify) {
+      if (!dense_exact_panel<panel>(data, n, 0)) return false;
+      stats_->verified = std::min(panel, n);
+    }
+    for (int j = 0; j < n; ++j) {
+      if ((j & 255) == 0) eigencore_check_interrupt();
+      if (!dense_column(data + static_cast<R_xlen_t>(j) * n, n, stats_->norms[j]))
+        return false;
+      if constexpr (verify) {
+        if (j >= panel && ((j + 1) % panel == 0 || j + 1 == n)) {
+          // Compare while the columns are still in cache.
+          if (!dense_exact_panel<panel>(data, n, j - j % panel)) return false;
+          stats_->verified = j + 1;
+        }
+      }
+    }
+    return true;
+  }
+
+  bool dense_column(const double* col, int n, double& norm) {
+    // Finish the previous four-word round. The norms must still begin
+    // at row zero, so the digest reads up to three entries ahead.
+    const int lead = (4 - n_) % 4;
+    for (int k = 0; k < lead; ++k) word(canonical_double_bits(col[k]));
+    std::uint64_t a = v_[0], b = v_[1], c = v_[2], d = v_[3];
+    double ss = 0., ds = 0., total = 0., dt = 0.;
+    int i = 0, next = lead;
+    while (i < n) {
+      const int end = i + std::min(128, n - i);
+      double squares[8] = {}, absolute[8] = {};
+      // Use the same groups of eight as real_norm::sum_blocks even
+      // when the digest reads ahead. Moving a full group to the scalar
+      // tail can change the rounding of a multiply-add.
+      for (; i <= end - 8; i += 8) {
+        for (int r = 0; r < 8; ++r) {
+          const double x = col[i + r];
+          const double square = x * x;
+          squares[r] += square;
+          absolute[r] += std::abs(x);
+        }
+        // The last group may leave fewer than eight words to hash.
+        // Those words go through word() below, starting at next.
+        if (i > n - lead - 8) continue;
+        // Keep the four words of each round in registers. A loop
+        // over two rounds can spill all eight words on arm64.
+        auto round = [&](const double* p) {
+          std::uint64_t words[4];
+          std::memcpy(words, p, sizeof(words));
+          for (auto& w : words) w = (w << 1) == 0 ? 0 : w;
+          a = lane_round(a, words[0]);
+          b = lane_round(b, words[1]);
+          c = lane_round(c, words[2]);
+          d = lane_round(d, words[3]);
+        };
+        round(col + i + lead);
+        round(col + i + lead + 4);
+        next = i + 8 + lead;
+      }
+      for (int r = 0; i < end; ++i, ++r) {
+        const double x = col[i];
+        const double square = x * x;
+        squares[r] += square;
+        absolute[r] += std::abs(x);
+      }
+      real_norm::add_block(squares, ss, ds);
+      real_norm::add_block(absolute, total, dt);
+    }
+    if (!std::isfinite(ss) || !std::isfinite(total)) return false;
+    v_[0] = a;
+    v_[1] = b;
+    v_[2] = c;
+    v_[3] = d;
+    total_ += static_cast<std::uint64_t>(next - lead);
+    for (; next < n; ++next) word(canonical_double_bits(col[next]));
+    norm = ss >= DBL_MIN / DBL_EPSILON ? std::sqrt(ss) : real_norm::vector(n, col);
+    stats_->one = std::max(stats_->one, total);
+    return true;
+  }
+
   std::uint64_t finish_one(int variant) const {
     std::uint64_t h;
     if (variant == 0) {
@@ -203,6 +332,7 @@ class StreamHash {
   std::uint64_t buf_[4] = {0, 0, 0, 0};
   int n_ = 0;
   std::uint64_t total_ = 0;
+  DenseStats* stats_;
 };
 
 inline void hash_charsxp(StreamHash& h, SEXP s) {
@@ -229,6 +359,15 @@ void hash_serialized(StreamHash& h, SEXP x) {
 // is not part of R's API (R >= 4.5 no longer exports it). The argument is
 // quoted so language objects and symbols are not evaluated.
 void hash_attributes(StreamHash& h, SEXP x) {
+#if R_VERSION >= R_Version(4, 5, 0)
+  // Most fields of a plan are bare scalars. Avoid an R evaluation for
+  // each of them while emitting the same zero attribute count. A pairlist
+  // can expose names through its tags, so keep it on the ordinary path.
+  if (Rf_isVector(x) && !ANY_ATTRIB(x)) {
+    h.word(0);
+    return;
+  }
+#endif
   SEXP quoted = PROTECT(Rf_lang2(Rf_install("quote"), x));
   SEXP call = PROTECT(Rf_lang2(Rf_install("attributes"), quoted));
   SEXP attrs = PROTECT(eigencore_unwind_protect([&] { return Rf_eval(call, R_BaseEnv); }));
@@ -273,7 +412,7 @@ void hash_node(StreamHash& h, SEXP x) {
       break;
     case REALSXP:
       h.word(static_cast<std::uint64_t>(XLENGTH(x)));
-      h.doubles(REAL_RO(x), XLENGTH(x));
+      h.reals(x);
       break;
     case CPLXSXP: {
       const R_xlen_t n = XLENGTH(x);
@@ -331,11 +470,8 @@ void hash_node(StreamHash& h, SEXP x) {
   hash_attributes(h, x);
 }
 
-}  // namespace
-
-extern "C" SEXP eigencore_identity_hash(SEXP x) {
-  EIGENCORE_ENTRY_BEGIN
-  StreamHash h;
+SEXP identity_digest(SEXP x, DenseStats* stats) {
+  StreamHash h(stats);
   h.word(kNodeTag | (kFormatVersion << 16));
   hash_node(h, x);
   std::uint64_t out[2];
@@ -343,5 +479,47 @@ extern "C" SEXP eigencore_identity_hash(SEXP x) {
   char output[33];
   std::snprintf(output, sizeof(output), "%016" PRIx64 "%016" PRIx64, out[0], out[1]);
   return Rf_mkString(output);
+}
+
+}  // namespace
+
+extern "C" SEXP eigencore_identity_hash(SEXP x) {
+  EIGENCORE_ENTRY_BEGIN
+  return identity_digest(x, nullptr);
+  EIGENCORE_ENTRY_END
+}
+
+static SEXP dense_identity(SEXP x, SEXP source, bool verify_symmetric) {
+  if (!Rf_isReal(source) || !Rf_isMatrix(source) || Rf_nrows(source) < 8 ||
+      Rf_nrows(source) != Rf_ncols(source))
+    Rf_error("Expected a square double matrix with at least eight rows.");
+  const int n = Rf_nrows(source);
+  if (static_cast<int64_t>(n) * n != XLENGTH(source))
+    Rf_error("Inconsistent dense matrix dimensions.");
+  SEXP result = PROTECT(Rf_allocVector(VECSXP, 3));
+  SEXP norms = PROTECT(Rf_allocVector(REALSXP, n));
+  DenseStats stats{source, REAL(norms)};
+  if (verify_symmetric) stats.verified = 0;
+  SET_VECTOR_ELT(result, 0, identity_digest(x, &stats));
+  if (stats.ready) {
+    SET_VECTOR_ELT(result, 1, norms);
+    SET_VECTOR_ELT(result, 2, Rf_ScalarReal(stats.one));
+  }
+  UNPROTECT(2);
+  if (verify_symmetric && !stats.ready)
+    return dense_symmetry_flags(REAL_RO(source), XLENGTH(source), true, n,
+                                std::sqrt(DBL_EPSILON), stats.verified);
+  return result;
+}
+
+extern "C" SEXP eigencore_dense_identity(SEXP x, SEXP source) {
+  EIGENCORE_ENTRY_BEGIN
+  return dense_identity(x, source, false);
+  EIGENCORE_ENTRY_END
+}
+
+extern "C" SEXP eigencore_dense_exact_identity(SEXP x, SEXP source) {
+  EIGENCORE_ENTRY_BEGIN
+  return dense_identity(x, source, true);
   EIGENCORE_ENTRY_END
 }

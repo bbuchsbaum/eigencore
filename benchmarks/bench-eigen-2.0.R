@@ -26,8 +26,8 @@ only <- strsplit(arg("cases", ""), ",", fixed = TRUE)[[1L]]
 sides <- match.arg(arg("sides", "right"), c("right", "both"))
 both <- sides == "both"
 settings <- match.arg(arg("settings", "standard"), c("standard", "extended", "window"))
-# Samples 12, 13, 16 and 17 were used for exploratory sparse measurements.
-sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L))))
+# Leave exploratory samples 12, 13, 16, 17, 19 and 20 out of confirmation.
+sample_id <- as.integer(match.arg(arg("sample", "0"), as.character(c(0:11, 14:15, 18L, 21:168))))
 if (sample_id != 0L && profile != "focus") stop("--sample requires --profile=focus")
 if (settings == "window") {
   stopifnot(sample_id == 11L, !both, identical(only, c("sparse8192", "sparse16384", "sparse32768")))
@@ -139,14 +139,163 @@ if (profile == "focus") {
       x
     })
   }
-  # Freeze new dimensions and independent draws for the final archive.
-  # Samples 7 and 8 were already measured on the preliminary build.
-  if (sample_id %in% c(9:10, 14:15)) {
+  # Keep dimensions fixed when drawing fresh matrices for the same task.
+  if (sample_id %in% c(9:10, 14:15, 21:32, 41:42, 49:50, 57:58, 73:74, 89:90)) {
     cases <- lapply(cases, function(x) {
       x$n <- (9L * x$n) %/% 8L + 13L
       if (x$family == "sparse_wide") x$d <- x$d + 2L
       x
     })
+  }
+  # Separate size study for the three original gaps. Each requested
+  # nonsymmetric rank occurs at two sizes and both real-part directions.
+  # The LAPACK reference can add one root to complete a conjugate pair.
+  if (sample_id %in% c(33:40, 59:66, 75:82, 91:98)) {
+    varied <- sample_id >= 59L
+    starts <- c(33L, 59L, 75L, 91L)
+    first <- max(starts[starts <= sample_id])
+    j <- sample_id - first
+    ranks <- if (varied) c(4L, 7L, 10L, 11L) else c(4L, 7L, 9L, 11L)
+    k <- c(ranks, rev(ranks))[j + 1L]
+    cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
+                     "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
+    cases$directed4$n <- if (varied) 5807L + 1141L * j else 5341L + 1117L * j
+    cases$directed6$n <- if (varied) 9811L + 1951L * j else 9239L + 1907L * j
+    ns <- if (varied) 557L + 203L * j else 631L + 199L * j
+    nd <- if (varied) 543L + 180L * j else 527L + 170L * j
+    if (varied) {
+      # Use the same range of average row lengths in opposite orders.
+      degree <- c(3L, 6L, 9L, 12L, 10L, 7L, 4L, 5L)
+      cases$sparse_mod$degree <- degree[j + 1L]
+      cases$sparse_real$degree <- degree[8L - j]
+    }
+    for (id in c("sparse_mod", "sparse_real", "dense_mod", "dense_real")) {
+      cases[[id]]$n <- if (startsWith(id, "sparse")) ns else nd
+      cases[[id]]$k <- k
+    }
+    cases$sparse_real$which <- if (j %% 2L) "LR" else "SR"
+    cases$dense_real$which <- if (j %% 2L) "SR" else "LR"
+    for (id in c("cov_mid", "indefinite", "lower", "decay")) {
+      cases[[id]]$n <- if (varied) 798L + 237L * j else 777L + 211L * j
+    }
+  }
+  # Vary decay on independent orthogonal similarities. Rotate the three
+  # requests so that each exponent gets each target at two dimensions.
+  if (sample_id %in% c(43:48, 51:56, 67:72)) {
+    if (sample_id <= 48L) {
+      j <- sample_id - 43L
+      n <- c(771L, 1033L, 1525L, 1967L, 2297L, 2653L)[j + 1L]
+      rates <- c(power085 = .85, power115 = 1.15, power165 = 1.65)
+    } else {
+      # Include a slow decay for which the residual count may fall short,
+      # and a spectrum that alternates signs on both sides of zero.
+      if (sample_id <= 56L) {
+        j <- sample_id - 51L
+        n <- c(893L, 1195L, 1537L, 1879L, 2221L, 2581L)[j + 1L]
+      } else {
+        j <- sample_id - 67L
+        n <- c(811L, 1117L, 1439L, 1771L, 2101L, 2491L)[j + 1L]
+      }
+      rates <- c(power066 = .66, power073 = .73, power079 = .79,
+                 power085 = .85, power099 = .99, mixed076 = .76)
+    }
+    cases <- setNames(lapply(seq_along(rates), function(i) {
+      target <- c("LA", "SA", "LM")[(i - 1L + j) %% 3L + 1L]
+      sign <- if (target == "SA" || (target == "LM" && j %% 2L)) -1 else 1
+      spec <- list(family = "power", n = n, k = 1L, which = target, sign = sign,
+                   exponent = rates[[i]])
+      if (names(rates)[i] == "mixed076") spec$mixed <- TRUE
+      spec
+    }), names(rates))
+  }
+  # Repeat the factor study on fresh draws and extend it across the
+  # 24 MiB search workspace limit between 3452 and 3453 rows.
+  # Keep an isolated root in each panel to cover the path without a factor.
+  if (sample_id %in% 99:132) {
+    n <- if (sample_id <= 104L) {
+      c(512L, 559L, 613L, 671L, 719L, 767L)[sample_id - 98L]
+    } else {
+      pos <- sample_id - if (sample_id <= 116L) 104L else 116L
+      c(512L, 661L, 767L, 823L, 1024L, 1281L, 1536L, 1939L,
+        2048L, 2431L, 2767L, 3072L, 3271L, 3452L, 3453L, 4096L)[pos]
+    }
+    cases <- cases[c("cov_mid", "indefinite", "lower", "decay")]
+    for (id in names(cases)) cases[[id]]$n <- n
+  }
+  # Fresh sparse column lengths and long one-vector searches. Keep both
+  # dense general targets on each side of the 16 MiB copy limit and an
+  # isolated root as a control. Case order determines the seeds for
+  # both inputs and solves.
+  if (sample_id %in% 133:144) {
+    j <- sample_id - 133L
+    cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
+                     "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
+    cases$directed4$n <- 5549L + 821L * j
+    cases$directed6$n <- 9901L + 1423L * j
+    degree <- c(4L, 9L, 6L, 11L, 5L, 8L, 7L, 12L, 10L, 4L, 6L, 3L)
+    cases$sparse_mod$degree <- degree[j + 1L]
+    cases$sparse_real$degree <- degree[12L - j]
+    ranks <- c(4L, 6L, 7L, 9L, 11L, 10L)
+    for (id in c("sparse_mod", "sparse_real", "dense_mod", "dense_real")) {
+      cases[[id]]$n <- if (startsWith(id, "sparse")) 597L + 109L * j else 545L + 127L * j
+      cases[[id]]$k <- c(ranks, rev(ranks))[j + 1L]
+    }
+    cases$sparse_real$which <- if (j %% 2L) "LR" else "SR"
+    cases$dense_real$which <- if (j %% 2L) "SR" else "LR"
+    n <- c(2048L, 2141L, 2359L, 2483L, 2637L, 2849L, 3025L, 3173L,
+           3331L, 3451L, 3581L, 3959L)[j + 1L]
+    for (id in c("cov_mid", "indefinite", "lower", "decay")) cases[[id]]$n <- n
+  }
+  # Pair the three original gaps with two larger symmetric sparse
+  # problems per draw. Cross the 16 MiB dense copy boundary and both
+  # sides of the sparse packing limit. Only the four general random
+  # problems can grow by one root to complete a conjugate pair.
+  if (sample_id %in% 145:168) {
+    # Draws 157–168 repeat the design on independent matrices. Only
+    # the schedule wraps. Matrix and solver seeds always use sample_id.
+    j <- (sample_id - 145L) %% 12L
+    i <- j + 1L
+    cases <- cases[c("directed4", "directed6", "sparse_mod", "sparse_real",
+                     "dense_mod", "dense_real", "cov_mid", "indefinite", "lower", "decay")]
+    cases$directed4$n <- 5849L + 827L * j
+    cases$directed6$n <- 9389L + 1523L * j
+    degree <- c(3L, 5L, 7L, 8L, 10L, 11L, 4L, 9L, 12L, 6L, 7L, 5L)
+    cases$sparse_mod$degree <- degree[i]
+    cases$sparse_real$degree <- rev(degree)[i]
+    sp <- c(512L, 641L, 731L, 883L, 1007L, 1024L, 1025L, 1211L,
+            1411L, 1561L, 1847L, 2003L)[i]
+    de <- c(559L, 713L, 793L, 991L, 1079L, 1311L, 1448L, 1449L,
+            1537L, 1801L, 2029L, 2048L)[i]
+    ranks <- c(4L, 5L, 7L, 8L, 11L, 10L)
+    for (id in c("sparse_mod", "sparse_real", "dense_mod", "dense_real")) {
+      cases[[id]]$n <- if (startsWith(id, "sparse")) sp else de
+      cases[[id]]$k <- c(ranks, rev(ranks))[i]
+    }
+    cases$sparse_real$which <- if (j %% 2L) "LR" else "SR"
+    cases$dense_real$which <- if (j %% 2L) "SR" else "LR"
+    n <- c(557L, 701L, 768L, 913L, 1193L, 1543L, 2017L, 2197L,
+           2491L, 3089L, 3453L, 4001L)[i]
+    for (id in c("cov_mid", "indefinite", "lower", "decay")) cases[[id]]$n <- n
+    width <- c(5L, 7L, 9L, 11L, 13L, 15L, 16L, 17L, 12L, 8L, 6L, 14L)
+    slot <- 1L + (j + j %/% 3L) %% 3L
+    cases$rank_a <- list(family = "sparse_wide", n = 9997L + 541L * j,
+                         k = c(20L, 24L, 32L)[slot], d = width[i],
+                         which = c("LA", "SA", "LM")[1L + j %% 3L])
+    cases$rank_b <- list(family = "sparse_wide", n = 19681L + 1399L * j,
+                         k = c(60L, 48L, 40L)[slot], d = rev(width)[i],
+                         which = c("LM", "LA", "SA")[1L + j %% 3L])
+  }
+  # Six real dense triangular families. Every family has one rank-one
+  # and one rank-six problem for each of the three nonsymmetric targets.
+  if (sample_id %in% 83:88) {
+    j <- sample_id - 83L
+    n <- c(593L, 863L, 1163L, 1511L, 1907L, 2371L)[j + 1L]
+    ids <- c("band_real", "band_pair", "full_real", "full_pair", "perm_real", "perm_pair")
+    cases <- setNames(lapply(seq_along(ids), function(i) {
+      offset <- j + i - 1L
+      list(family = "dense_triangular", n = n, k = if (offset %% 2L) 6L else 1L,
+           which = c("LM", "LR", "SR")[offset %% 3L + 1L], upper = j >= 3L)
+    }), ids)
   }
   # Hold size and expected degree fixed while varying target and rank.
   # Each cell uses a different matrix. Keep this study separate from the
@@ -210,7 +359,7 @@ if (both) {
   eligible <- names(cases)[vapply(names(cases), function(id) {
     family <- cases[[id]][["family"]]
     if (is.null(family)) family <- id
-    family %in% c("directed", "nonsym", "general", "sparse_edge", "county_walk")
+    family %in% c("directed", "dense_triangular", "nonsym", "general", "sparse_edge", "county_walk")
   }, logical(1))]
   if (!length(only)) only <- eligible
   stopifnot(length(only) > 0L, all(only %in% eligible))
@@ -235,7 +384,7 @@ make_case <- function(id, z) {
   if (!is.null(z[["family"]])) id <- z[["family"]]
   if (id == "sparse_sa") z$seed <- if (held) offset + 71L * 6L else 101L
   if (id == "stress") z$seed <- 102L
-  z$general <- id %in% c("directed", "nonsym", "general", "stress", "sparse_edge", "county_walk")
+  z$general <- id %in% c("directed", "dense_triangular", "nonsym", "general", "stress", "sparse_edge", "county_walk")
   set.seed(z$seed)
   n <- z$n
   full <- NULL
@@ -291,8 +440,12 @@ make_case <- function(id, z) {
   } else if (id %in% c("power", "cluster")) {
     Q <- qr.Q(qr(matrix(rnorm(n * n), n)))
     top <- c(1, 1, 1, 1 - 1e-6 * (1:3), 0.9, 0.9, 0.85, 0.8)
-    full <- if (id == "power") seq_len(n)^(-if (confirm) 1.08 else if (held) 1.15 else 1) else
-      c(top, runif(n - length(top), 0, 0.7))
+    full <- if (!is.null(z$exponent)) {
+      z$sign * seq_len(n)^(-z$exponent)
+    } else if (id == "power") {
+      seq_len(n)^(-if (confirm) 1.08 else if (held) 1.15 else 1)
+    } else c(top, runif(n - length(top), 0, 0.7))
+    if (isTRUE(z$mixed)) full[seq(2L, n, by = 2L)] <- -full[seq(2L, n, by = 2L)]
     A <- Q %*% (full * t(Q))
     A <- (A + t(A)) / 2
   } else if (id == "sparse_edge") {
@@ -337,6 +490,36 @@ make_case <- function(id, z) {
     A <- as_csc(Matrix::kronecker(L, M) + Matrix::kronecker(M, L))
     full <- as.vector(outer(w, w, "+"))
     if (id == "interior") z$sigma <- if (confirm) 3.971 else if (held) 3.943 else 4.01
+  } else if (id == "dense_triangular") {
+    # A real leading root and five more separated from the background.
+    # In pair cases, replace four of the six roots with two rotation blocks.
+    width <- if (startsWith(z$id, "band_")) 6L else n - 1L
+    A <- matrix(0, n, n)
+    for (d in seq_len(width)) {
+      col <- seq_len(n - d)
+      A[cbind(col + d, col)] <- rnorm(n - d, sd = 0.18 / sqrt(width))
+    }
+    full <- runif(n, -1, 1)
+    paired <- endsWith(z$id, "_pair")
+    leading <- if (paired) c(1.6, 1.5, 1.3, 1.2) else c(1.6, 1.5, 1.4, 1.3, 1.2, 1.1)
+    index <- sample.int(n %/% 2L, length(leading)) * 2L - 1L
+    sign <- if (z$which == "SR" || (z$which == "LM" && z$upper)) -1 else 1
+    full[index] <- sign * leading
+    if (paired) {
+      start <- index[c(2L, 4L)]
+      b <- c(.24, .19)
+      A[cbind(start, start + 1L)] <- b
+      A[cbind(start + 1L, start)] <- -b
+      full[start + 1L] <- full[start] - 1i * b
+      full[start] <- full[start] + 1i * b
+    }
+    diag(A) <- Re(full)
+    if (z$upper) A <- t(A)
+    if (startsWith(z$id, "perm_")) {
+      perm <- sample.int(n)
+      A <- A[perm, perm]
+    }
+    source <- "known diagonal blocks"
   } else if (id == "directed") {
     # Non-normal block triangular problem. Three leading conjugate pairs
     # have known eigenvalues. A permutation removes the triangular ordering.
@@ -367,7 +550,10 @@ make_case <- function(id, z) {
   } else if (id %in% c("nonsym", "general")) {
     A <- if (id == "general") {
       matrix(rnorm(n * n), n) / sqrt(n)
-    } else Matrix::rsparsematrix(n, n, 5/n)
+    } else {
+      degree <- if (is.null(z$degree)) 5L else z$degree
+      Matrix::rsparsematrix(n, n, degree / n)
+    }
     full <- eigen(as.matrix(A), symmetric = FALSE, only.values = TRUE)$values
     source <- "LAPACK"
     # Avoid splitting the last conjugate pair.
@@ -575,18 +761,34 @@ audit <- function(z, result) {
     set_error = max(err), valid = as.numeric(isTRUE(ok)))
 }
 
+# On the smallest problems proc.time() can round a successful solve to
+# zero. Use process user + system time in microseconds for every size-study
+# method. Resolve the symbol on the warm-up, outside both timed regions.
+size_study <- sample_id >= 33L
+size_cpu <- local({
+  clock <- NULL
+  function() {
+    if (is.null(clock)) {
+      path <- Sys.getenv("EIGENCORE_BENCH_CLOCK")
+      if (!nzchar(path)) stop("Set EIGENCORE_BENCH_CLOCK to the built process-clock library.")
+      clock <<- getNativeSymbolInfo("eigencore_bench_cpu_seconds", dyn.load(path))
+    }
+    .Call(clock)
+  }
+})
+
 measure <- function(z, engine, seed, rep) {
   warnings <- character()
   invisible(gc())
   set.seed(seed)
-  cpu <- proc.time()
+  cpu <- if (size_study) size_cpu() else proc.time()
   start <- Sys.time()
   obj <- tryCatch(withCallingHandlers(solve_one(z, engine), warning = function(w) {
     warnings <<- c(warnings, conditionMessage(w))
     invokeRestart("muffleWarning")
   }), error = identity)
   elapsed <- as.numeric(difftime(Sys.time(), start, units = "secs"))
-  cpu <- sum((proc.time() - cpu)[1:2])
+  cpu <- if (size_study) size_cpu() - cpu else sum((proc.time() - cpu)[1:2])
   quality <- audit(z, obj)
   if (inherits(obj, "error")) warnings <- c(warnings, conditionMessage(obj))
   cert <- if (engine == "eigencore") isTRUE(obj$certificate$passed) else NA
@@ -597,6 +799,7 @@ measure <- function(z, engine, seed, rep) {
                 c("exact", "inertia_verified", "probed", "repaired"))
   }
   counts <- if (engine == "eigencore" && !inherits(obj, "error")) work(obj)
+  edge <- if (engine == "eigencore" && is.list(obj$restart)) obj$restart$edge_trial
   number <- function(x) if (length(x) == 1L) as.numeric(x) else NA_real_
   left_error <- biorth <- NA_real_
   if (z$general && !is.null(obj$left_vectors)) {
@@ -627,6 +830,7 @@ measure <- function(z, engine, seed, rep) {
     sides_required = if (both) "both" else "right",
     sides_mode = sides, settings = settings, sample_id = sample_id,
     elapsed_ms = elapsed * 1000, cpu_ms = cpu * 1000,
+    cpu_clock = if (size_study) "getrusage" else "proc.time",
     reference = z$reference, count = quality[["count"]],
     max_residual = quality[["residual"]], backward = quality[["backward"]],
     orthogonality = quality[["orth"]], set_error = quality[["set_error"]],
@@ -642,6 +846,10 @@ measure <- function(z, engine, seed, rep) {
     certification_columns = number(counts$certification_operator_columns),
     adjoint_columns = number(counts$adjoint_columns),
     probe_columns = number(obj$certificate$completeness$operator_columns),
+    single_steps = number(edge$single_steps),
+    guarded_attempts = number(edge$guarded_attempts),
+    guarded_factors = number(edge$guarded_factors),
+    factor_ms = 1000 * number(edge$factor_seconds),
     diagnostic = if (length(warnings)) gsub("[\r\n]+", " ", paste(unique(warnings), collapse = " | ")) else "",
     row.names = NULL
   )
@@ -657,6 +865,23 @@ read_case <- function(id, directory = load_inputs) {
     3718219L + 10000019L * sample_id + 71L * index
   # is.finite() on implicit zeros would materialize a dense logical matrix.
   entries <- if (inherits(z$A, "sparseMatrix")) z$A@x else z$A
+  if (sample_id %in% c(43:48, 51:56, 67:72)) {
+    stopifnot(identical(z$exponent, spec$exponent), identical(z$sign, spec$sign),
+              identical(z$mixed, spec$mixed), identical(z$ref, spec$sign))
+  }
+  if (identical(spec$family, "dense_triangular")) {
+    stopifnot(is.matrix(z$A), is.double(z$A), isTRUE(z$general), z$k == spec$k,
+              identical(z$upper, spec$upper), identical(z$reference, "known diagonal blocks"))
+  }
+  if (sample_id %in% 145:168 && identical(spec$family, "sparse_wide")) {
+    stopifnot(identical(z$d, spec$d), identical(z$k, spec$k), identical(z$general, FALSE),
+              identical(z$reference, "oversampled consensus"),
+              inherits(z$A, "dgCMatrix"), Matrix::isSymmetric(z$A, tol = 0))
+  }
+  if (!is.null(spec$degree)) {
+    stopifnot(identical(z$degree, spec$degree), inherits(z$A, "dgCMatrix"),
+              length(entries) == spec$degree * spec$n)
+  }
   stopifnot(!is.na(z$input_md5), identical(z$id, id), z$n > 0L,
             profile == "applications" || z$n == spec$n,
             identical(dim(z$A), c(z$n, z$n)), z$which == spec$which, z$seed == seed,
@@ -671,6 +896,8 @@ case_file <- function(id) {
 }
 
 run_suite <- function() {
+  candidate <- unname(tools::md5sum(getLoadedDLLs()[["eigencore"]][["path"]]))
+  stopifnot(!is.na(candidate))
   for (id in names(cases)) {
     if (length(only) && !id %in% only) next
     # Form the inputs once across BLAS implementations. In particular,
@@ -732,6 +959,7 @@ run_suite <- function() {
         r <- measure(z, engine, z$seed + 10000L + i, i)
         if (i == 0L) next
         r$planned_methods <- paste(methods, collapse = "|")
+        r$candidate_binary <- candidate
         if (nzchar(load_inputs)) r$input_md5 <- z$input_md5
         cat(sprintf("  %s %d %s %.2f ms valid=%s err=%.2g residual=%.2g %s\n",
                     id, i, engine, r$elapsed_ms, r$valid, r$set_error,

@@ -124,7 +124,7 @@ native_implicit_gram_svd <- function(op, rank, target = largest(), tol = 1e-8,
   run_kernel <- function(kernel_tol, start) {
     iter <- if (!is.null(centered)) {
       .Call(
-        "eigencore_normal_thick_restart_lanczos_centered_scaled_csc",
+        eigencore_normal_thick_restart_lanczos_centered_scaled_csc,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -139,12 +139,11 @@ native_implicit_gram_svd <- function(op, rank, target = largest(), tol = 1e-8,
         as.numeric(kernel_tol),
         max_restarts,
         0.0,
-        start,
-        PACKAGE = "eigencore"
+        start
       )
     } else if (is_csc) {
       .Call(
-        "eigencore_normal_thick_restart_lanczos_csc",
+        eigencore_normal_thick_restart_lanczos_csc,
         methods::slot(A, "i"),
         methods::slot(A, "p"),
         methods::slot(A, "x"),
@@ -157,12 +156,11 @@ native_implicit_gram_svd <- function(op, rank, target = largest(), tol = 1e-8,
         as.numeric(kernel_tol),
         max_restarts,
         0.0,
-        start,
-        PACKAGE = "eigencore"
+        start
       )
     } else {
       .Call(
-        "eigencore_normal_thick_restart_lanczos_dense",
+        eigencore_normal_thick_restart_lanczos_dense,
         A,
         as.integer(side),
         as.integer(rank),
@@ -172,8 +170,7 @@ native_implicit_gram_svd <- function(op, rank, target = largest(), tol = 1e-8,
         as.numeric(kernel_tol),
         max_restarts,
         0.0,
-        start,
-        PACKAGE = "eigencore"
+        start
       )
     }
     lambda <- iter$values

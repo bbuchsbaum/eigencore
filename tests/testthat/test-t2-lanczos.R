@@ -105,8 +105,7 @@ test_that("native scalar Lanczos convergence flags are scale invariant", {
   A <- symmetric_with_spectrum(seq(-3, 12, length.out = 60), seed = 8)
   start <- rnorm(60)
   run <- function(s) {
-    .Call("eigencore_lanczos_dense", A * s, 40L, start, 4L, 1L, 1e-10,
-          PACKAGE = "eigencore")
+    .Call(eigencore:::eigencore_lanczos_dense, A * s, 40L, start, 4L, 1L, 1e-10)
   }
   base <- run(1)
   for (s in c(1e-12, 1e12)) {
@@ -160,9 +159,9 @@ test_that("tridiagonal shift-invert is accurate at a pivot-hostile tiny pivot", 
   lower <- rep(1, n - 1L)
   diag_shifted <- rep(d - sigma, n)
   start <- rnorm(n)
-  native <- .Call("eigencore_shift_invert_lanczos_tridiagonal",
+  native <- .Call(eigencore:::eigencore_shift_invert_lanczos_tridiagonal,
                   lower, diag_shifted, lower, as.integer(n), start, 3L, 3L,
-                  1e-12, PACKAGE = "eigencore")
+                  1e-12)
   T_shift <- diag(diag_shifted)
   T_shift[cbind(2:n, 1:(n - 1L))] <- lower
   T_shift[cbind(1:(n - 1L), 2:n)] <- lower
@@ -190,9 +189,8 @@ test_that("tridiagonal shift-invert still rejects a singular shift", {
   lower <- c(1, 1)
   diag_shifted <- c(0, 0, 0)   # tridiag(1, 0, 1) of order 3 is singular
   expect_error(
-    .Call("eigencore_shift_invert_lanczos_tridiagonal",
-          lower, diag_shifted, lower, 3L, c(1, 2, 3), 1L, 3L, 1e-10,
-          PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_shift_invert_lanczos_tridiagonal,
+          lower, diag_shifted, lower, 3L, c(1, 2, 3), 1L, 3L, 1e-10),
     "zero pivot|near-singular"
   )
 })
@@ -210,8 +208,8 @@ test_that("dense shift-invert uses Bunch-Kaufman and stays accurate for interior
   expect_certificate_clean(fit)
   # Exactly singular shift is still reported.
   expect_error(
-    .Call("eigencore_shift_invert_lanczos_dense", diag(c(1, 2, 3)), 2, 3L,
-          c(1, 1, 1), 1L, 3L, 1e-10, PACKAGE = "eigencore"),
+    .Call(eigencore:::eigencore_shift_invert_lanczos_dense, diag(c(1, 2, 3)), 2, 3L,
+          c(1, 1, 1), 1L, 3L, 1e-10),
     "singular"
   )
 })

@@ -203,17 +203,16 @@ test_that("P11: block applies allocate their output once and accept Y = NULL", {
   out2 <- eigencore:::csc_block_apply(A, X, alpha = 2, beta = 0.5, Y = Y2)
   expect_equal(out2, 2 * ref + 0.5, tolerance = 1e-14, ignore_attr = TRUE)
   expect_identical(Y2, matrix(1, 40, 3))
-  out_null <- .Call("eigencore_csc_block_apply", A@i, A@p, A@x, A@Dim, X, 1, 3,
-                    NULL, FALSE, PACKAGE = "eigencore")
+  out_null <- .Call(eigencore:::eigencore_csc_block_apply, A@i, A@p, A@x, A@Dim, X, 1, 3,
+                    NULL, FALSE)
   expect_equal(out_null, ref, tolerance = 1e-14, ignore_attr = TRUE)
   D <- matrix(rnorm(40 * 30), 40)
-  out_dense <- .Call("eigencore_dense_block_apply", D, X, 1, 5, NULL, FALSE,
-                     PACKAGE = "eigencore")
+  out_dense <- .Call(eigencore:::eigencore_dense_block_apply, D, X, 1, 5, NULL, FALSE)
   expect_equal(out_dense, D %*% X, tolerance = 1e-13)
   mu <- rnorm(30)
   w <- runif(30)
-  out_cs <- .Call("eigencore_csc_centered_scaled_block_apply", A@i, A@p, A@x,
-                  A@Dim, mu, w, X, 1, 7, NULL, FALSE, PACKAGE = "eigencore")
+  out_cs <- .Call(eigencore:::eigencore_csc_centered_scaled_block_apply, A@i, A@p, A@x,
+                  A@Dim, mu, w, X, 1, 7, NULL, FALSE)
   expect_equal(out_cs, ref_apply(A, X, FALSE, 1, 0, 0, mu, w),
                tolerance = 1e-13, ignore_attr = TRUE)
 })

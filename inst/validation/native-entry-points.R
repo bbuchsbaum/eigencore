@@ -60,7 +60,7 @@ cert_ok <- function(fit) {
   invisible(cert)
 }
 ns <- asNamespace("eigencore")
-call_native <- function(name, ...) .Call(name, ..., PACKAGE = "eigencore")
+call_native <- function(name, ...) .Call(ns[[name]], ...)
 
 set.seed(20261009)
 path_laplacian <- function(n) {
@@ -136,7 +136,9 @@ section("operator applies (dense, complex, CSC, diagonal)", {
   Cz <- matrix(complex(real = rnorm(9), imaginary = rnorm(9)), 3)
   opz <- as_operator(Cz)
   ns$apply_operator(opz, diag(3))
-  ns$csc_column_moments(R)
+  moments <- ns$csc_column_moments(R)
+  total <- call_native("eigencore_column_square_total", moments$sum_squares)
+  stopifnot(is.null(total) || identical(total, sum(moments$sum_squares)))
   ns$csc_apply_repeat(R, matrix(rnorm(30 * 12), 30), reps = 3L)
   ns$csc_apply_repeat(R, matrix(rnorm(80 * 12), 80), transpose = TRUE, reps = 3L)
 })

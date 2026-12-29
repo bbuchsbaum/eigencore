@@ -150,8 +150,8 @@ shifted_tridiagonal_preconditioner <- function(A, shift = 0) {
   # only inside LOBPCG as a bare "status=-5" (F6).
   if (n > 0L) {
     tryCatch(
-      .Call("eigencore_tridiagonal_solve", as.numeric(lower), as.numeric(diag),
-            as.numeric(upper), matrix(1, n, 1L), PACKAGE = "eigencore"),
+      .Call(eigencore_tridiagonal_solve, as.numeric(lower), as.numeric(diag),
+            as.numeric(upper), matrix(1, n, 1L)),
       error = function(e) {
         stop(
           "shifted_tridiagonal_preconditioner(): A + shift * I is singular ",
@@ -165,12 +165,11 @@ shifted_tridiagonal_preconditioner <- function(A, shift = 0) {
   }
   apply <- function(R) {
     .Call(
-      "eigencore_tridiagonal_solve",
+      eigencore_tridiagonal_solve,
       as.numeric(lower),
       as.numeric(diag),
       as.numeric(upper),
-      as.matrix(R),
-      PACKAGE = "eigencore"
+      as.matrix(R)
     )
   }
   new_eigencore_preconditioner(

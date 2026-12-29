@@ -170,24 +170,22 @@ generalized_schur_sort_key <- function(sort) {
 #' @keywords internal
 native_dense_generalized_schur <- function(A, B, vectors, sort_code) {
   .Call(
-    "eigencore_dense_generalized_schur",
+    eigencore_dense_generalized_schur,
     as.matrix(A),
     as.matrix(B),
     as.logical(vectors),
-    as.integer(sort_code),
-    PACKAGE = "eigencore"
+    as.integer(sort_code)
   )
 }
 
 #' @keywords internal
 native_dense_complex_generalized_schur <- function(A, B, vectors, sort_code) {
   .Call(
-    "eigencore_dense_complex_generalized_schur",
+    eigencore_dense_complex_generalized_schur,
     as.matrix(A),
     as.matrix(B),
     as.logical(vectors),
-    as.integer(sort_code),
-    PACKAGE = "eigencore"
+    as.integer(sort_code)
   )
 }
 

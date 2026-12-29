@@ -84,13 +84,24 @@ match_left_eigenvectors <- function(left_values, left_vectors, values) {
 }
 
 #' @keywords internal
-normalize_left_eigenvectors <- function(left_vectors, right_vectors) {
+normalize_left_eigenvectors <- function(left_vectors, right_vectors, triangular = FALSE) {
   left_vectors <- as.matrix(left_vectors)
   right_vectors <- as.matrix(right_vectors)
   gram <- ritz_overlap(left_vectors, right_vectors)
   diag_gram <- diag(gram)
   stable <- is.finite(Mod(diag_gram)) &
     Mod(diag_gram) > 100 * .Machine$double.eps
+  # In triangular substitution the supports overlap only on the
+  # source block. Test cancellation relative to those entries. A tiny
+  # overlap can be perfectly well resolved even on unit vectors.
+  if (triangular && !all(stable)) {
+    idx <- which(!stable & is.finite(diag_gram) & Mod(diag_gram) >= .Machine$double.xmin)
+    if (length(idx)) {
+      scale <- colSums(Mod(left_vectors[, idx, drop = FALSE]) *
+                       Mod(right_vectors[, idx, drop = FALSE]))
+      stable[idx] <- Mod(diag_gram[idx]) > 100 * .Machine$double.eps * scale
+    }
+  }
   if (any(stable)) {
     left_vectors[, stable] <- sweep(
       left_vectors[, stable, drop = FALSE],
@@ -276,14 +287,26 @@ native_arnoldi_kernel <- function(op) {
 #' @keywords internal
 #' CSC storage of the transpose of the kernel's operator. The Krylov-Schur
 #' kernel applies A x as (A^T)^T x, a row gather that is faster than the
-#' scatter form of a forward CSC product; the adjoint of a dgCMatrix operator
-#' already carries its parent, so only the forward case pays one transpose.
-native_arnoldi_kernel_transpose <- function(kernel) {
+#' scatter form of a forward CSC product. The adjoint already carries its
+#' parent. Only bounded polynomial trials request reuse, so the independent
+#' check and any ordinary retry can read the same rows during this solve.
+native_arnoldi_kernel_transpose <- function(kernel, remember = FALSE) {
   tr <- kernel$transpose %||% NULL
   if (inherits(tr, "dgCMatrix")) {
     return(tr)
   }
-  methods::as(Matrix::t(kernel$matrix), "CsparseMatrix")
+  context <- .eigencore_work_context$current
+  if (!is.null(context) &&
+      identical(context$arnoldi_source, kernel$matrix, num.eq = FALSE)) {
+    return(context$arnoldi_transpose)
+  }
+  tr <- Matrix::t(kernel$matrix)
+  if (!inherits(tr, "dgCMatrix")) tr <- methods::as(tr, "CsparseMatrix")
+  if (remember && !is.null(context)) {
+    context$arnoldi_source <- kernel$matrix
+    context$arnoldi_transpose <- tr
+  }
+  tr
 }
 
 #' @keywords internal
@@ -443,34 +466,31 @@ native_arnoldi_cycle <- function(op, start, m) {
   kernel <- native_arnoldi_kernel(op)
   if (identical(kernel$kind, "dense")) {
     return(.Call(
-      "eigencore_arnoldi_dense_cycle",
+      eigencore_arnoldi_dense_cycle,
       kernel$matrix,
       as.numeric(start),
-      as.integer(m),
-      PACKAGE = "eigencore"
+      as.integer(m)
     ))
   }
   if (identical(kernel$kind, "csc")) {
     source <- kernel$matrix
     return(.Call(
-      "eigencore_arnoldi_csc_cycle",
-      methods::slot(source, "i"),
-      methods::slot(source, "p"),
-      methods::slot(source, "x"),
-      methods::slot(source, "Dim"),
+      eigencore_arnoldi_csc_cycle,
+      source@i,
+      source@p,
+      source@x,
+      source@Dim,
       as.numeric(start),
-      as.integer(m),
-      PACKAGE = "eigencore"
+      as.integer(m)
     ))
   }
   if (native_matrix_free_arnoldi_available(op)) {
     return(.Call(
-      "eigencore_arnoldi_r_operator_cycle",
+      eigencore_arnoldi_r_operator_cycle,
       as.integer(op$dim),
       op$apply,
       as.numeric(start),
-      as.integer(m),
-      PACKAGE = "eigencore"
+      as.integer(m)
     ))
   }
   stop("native Arnoldi requires a dense double, dgCMatrix, or real matrix-free operator.", call. = FALSE)
@@ -496,7 +516,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
   target_values <- if (length(target_values)) as.complex(target_values) else NULL
   if (identical(kernel$kind, "dense")) {
     return(.Call(
-      "eigencore_arnoldi_ks_dense",
+      eigencore_arnoldi_ks_dense,
       kernel$matrix,
       as.numeric(start),
       as.integer(k),
@@ -504,8 +524,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       code,
       target_values,
       tol,
-      maxit,
-      PACKAGE = "eigencore"
+      maxit
     ))
   }
   if (identical(kernel$kind, "csc")) {
@@ -514,11 +533,11 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       stop("native Krylov-Schur Arnoldi requires a dgCMatrix transpose.", call. = FALSE)
     }
     return(.Call(
-      "eigencore_arnoldi_ks_csc",
-      methods::slot(source, "i"),
-      methods::slot(source, "p"),
-      methods::slot(source, "x"),
-      methods::slot(source, "Dim"),
+      eigencore_arnoldi_ks_csc,
+      source@i,
+      source@p,
+      source@x,
+      source@Dim,
       TRUE,
       as.numeric(start),
       as.integer(k),
@@ -526,13 +545,12 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       code,
       target_values,
       tol,
-      maxit,
-      PACKAGE = "eigencore"
+      maxit
     ))
   }
   if (native_matrix_free_arnoldi_available(op)) {
     return(.Call(
-      "eigencore_arnoldi_ks_r_operator",
+      eigencore_arnoldi_ks_r_operator,
       as.integer(op$dim),
       op$apply,
       as.numeric(start),
@@ -541,8 +559,7 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
       code,
       target_values,
       tol,
-      maxit,
-      PACKAGE = "eigencore"
+      maxit
     ))
   }
   stop("native Arnoldi requires a dense double, dgCMatrix, or real matrix-free operator.", call. = FALSE)
@@ -551,44 +568,40 @@ native_krylov_schur <- function(op, start, k, m, target, tol,
 #' @keywords internal
 native_arnoldi_projected_ritz <- function(cycle) {
   .Call(
-    "eigencore_arnoldi_ritz",
+    eigencore_arnoldi_ritz,
     cycle$V,
     cycle$H,
-    as.integer(cycle$iterations),
-    PACKAGE = "eigencore"
+    as.integer(cycle$iterations)
   )
 }
 
 #' @keywords internal
 native_arnoldi_ritz_coefficients <- function(cycle) {
   .Call(
-    "eigencore_arnoldi_ritz_coefficients",
+    eigencore_arnoldi_ritz_coefficients,
     cycle$H,
-    as.integer(cycle$iterations),
-    PACKAGE = "eigencore"
+    as.integer(cycle$iterations)
   )
 }
 
 #' @keywords internal
 native_arnoldi_ritz_vectors <- function(cycle, coefficients) {
   .Call(
-    "eigencore_arnoldi_ritz_vectors",
+    eigencore_arnoldi_ritz_vectors,
     cycle$V,
     as.integer(cycle$iterations),
-    as.matrix(coefficients) + 0i,
-    PACKAGE = "eigencore"
+    as.matrix(coefficients) + 0i
   )
 }
 
 #' @keywords internal
 native_arnoldi_refined_ritz_vectors <- function(cycle, values) {
   .Call(
-    "eigencore_arnoldi_refined_ritz",
+    eigencore_arnoldi_refined_ritz,
     cycle$V,
     cycle$H,
     as.integer(cycle$iterations),
-    as.complex(values),
-    PACKAGE = "eigencore"
+    as.complex(values)
   )
 }
 
@@ -610,6 +623,20 @@ arnoldi_next_start <- function(vectors, n) {
   start / norm
 }
 
+# Estimate the spacing to the first unwanted root already present in
+# the Schur form. A conjugate split by k belongs to the returned real
+# subspace. This hint can only skip a speculative single-precision pass.
+#' @keywords internal
+arnoldi_guard_gap <- function(roots, k) {
+  if (length(roots) <= k || any(!is.finite(roots))) return(NULL)
+  idx <- order(Mod(roots), decreasing = TRUE)
+  edge <- roots[idx[k]]
+  next_idx <- k + 1L
+  if (Im(edge) != 0 && roots[idx[next_idx]] == Conj(edge)) next_idx <- next_idx + 1L
+  if (next_idx > length(idx) || Mod(roots[idx[1L]]) == 0) return(NULL)
+  (Mod(edge) - Mod(roots[idx[next_idx]])) / Mod(roots[idx[1L]])
+}
+
 #' @keywords internal
 native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
                                    maxit = NULL, max_restarts = 0L,
@@ -618,7 +645,8 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
                                    krylov_schur_maxit = native_krylov_schur_default_maxit(),
                                    target_values = NULL,
                                    krylov_schur_tol = tol,
-                                   subspace_limit = NULL) {
+                                   subspace_limit = NULL,
+                                   start = NULL, filter = NULL) {
   op <- as_operator(op)
   extraction <- match.arg(extraction, c("projected_ritz", "refined_ritz"))
   if (op$dim[[1L]] != op$dim[[2L]]) {
@@ -656,8 +684,10 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
   }
   krylov_schur_maxit <- as.integer(krylov_schur_maxit)
 
-  start <- stats::rnorm(n)
-  start <- start / sqrt(sum(start^2))
+  if (is.null(start)) {
+    start <- stats::rnorm(n)
+    start <- start / sqrt(sum(start^2))
+  }
   best <- NULL
   best_score <- NULL
   selected_attempt <- NA_integer_
@@ -675,15 +705,20 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
 
   for (attempt in seq_len(max_restarts + 1L)) {
     cycle_start <- work_clock()
-    cycle <- native_krylov_schur(
-      op, start, k = k, m = m, target = target, tol = krylov_schur_tol,
-      maxit = krylov_schur_maxit, target_values = target_values,
-      subspace_limit = if (length(subspace_limit)) max(subspace_limit, m) else NULL
-    )
+    cycle <- if (is.null(filter)) {
+      native_krylov_schur(
+        op, start, k = k, m = m, target = target, tol = krylov_schur_tol,
+        maxit = krylov_schur_maxit, target_values = target_values,
+        subspace_limit = if (length(subspace_limit)) max(subspace_limit, m) else NULL
+      )
+    } else {
+      sparse_arnoldi_trial_space(op, start, k, filter, tol)
+    }
     cycle_seconds <- work_clock() - cycle_start
     total_cycle_seconds <- total_cycle_seconds + cycle_seconds
     total_matvecs <- total_matvecs + cycle$matvecs
-    total_iterations <- total_iterations + cycle$krylov_schur_restarts + 1L
+    cycles <- min(krylov_schur_maxit, cycle$krylov_schur_restarts + 1L)
+    total_iterations <- total_iterations + cycles
     total_ks_restarts <- total_ks_restarts + cycle$krylov_schur_restarts
     if (length(cycle$stage_seconds)) {
       ks_stage_seconds <- ks_stage_seconds +
@@ -697,14 +732,18 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
                                 target_values = target_values)
     ritz_seconds <- work_clock() - ritz_start
     total_ritz_extraction_seconds <- total_ritz_extraction_seconds + ritz_seconds
-    history[[attempt]] <- data.frame(
+    # All fields are scalars. Construct the row once and skip rbind for
+    # the common case of a single certified attempt.
+    history[[attempt]] <- structure(list(
       attempt = attempt,
       extraction = ritz$extraction,
       max_subspace = m,
       final_subspace = cycle$max_subspace %||% m,
       subspace_growths = cycle$subspace_growths %||% 0L,
-      iterations = cycle$krylov_schur_restarts + 1L,
+      iterations = cycles,
       matvecs = cycle$matvecs,
+      panel_columns = cycle$panel_columns %||% 0L,
+      discarded_columns = cycle$discarded_columns %||% 0L,
       krylov_schur_restarts = cycle$krylov_schur_restarts,
       krylov_schur_nconv = cycle$nconv,
       krylov_schur_converged = isTRUE(cycle$converged),
@@ -719,12 +758,15 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
         min(ritz$refined_residual_estimates)
       } else {
         NA_real_
-      },
-      stringsAsFactors = FALSE
-    )
+      }
+    ), class = "data.frame", row.names = 1L)
     score <- reference_arnoldi_score(ritz$certificate)
     if (is.null(best_score) || reference_arnoldi_score_better(score, best_score)) {
       best <- ritz
+      if (identical(target$kind, "largest_magnitude") && is.null(target_values) &&
+          is.matrix(source_or_null(op))) {
+        best$guard_gap <- arnoldi_guard_gap(cycle$schur_values, k)
+      }
       best_score <- score
       selected_attempt <- attempt
     }
@@ -744,12 +786,13 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
     m <- min(n, max(m + k, 2L * m))
   }
 
-  kept_history <- history[seq_along(Filter(Negate(is.null), history))]
-  attempt_history <- do.call(rbind, kept_history)
+  attempt_history <- if (attempt == 1L) history[[1L]] else
+    do.call(rbind, history[seq_len(attempt)])
   list(
     values = best$values,
     vectors = if (isTRUE(vectors)) best$vectors else NULL,
     certificate = best$certificate,
+    guard_gap = best$guard_gap,
     iterations = total_iterations,
     matvecs = total_matvecs,
     restart = list(
@@ -792,7 +835,7 @@ native_arnoldi_general <- function(op, k, target = largest(), tol = 1e-8,
 #' @keywords internal
 native_krylov_schur_status <- function() {
   paste(
-    "native real Krylov-Schur restart (dgees + dtrsen reordering, CGS2",
+    "native real Krylov-Schur restart (implicit QR or dgees, dtrsen reordering, CGS2",
     "orthogonalization, conjugate pairs kept together, adaptive subspace",
     "growth on stalled convergence)"
   )
@@ -1038,6 +1081,7 @@ native_arnoldi_ritz <- function(op, cycle, k, target, tol,
       vectors_override = refined$vectors,
       extraction = "refined_ritz",
       refined_residual_estimates = refined$refined_residual_estimates,
+      normalized = TRUE,
       value_scale = value_scale
     ))
   }
@@ -1102,14 +1146,16 @@ arnoldi_ritz_from_eigen <- function(op, eigenvalues, eigenvectors, V, m, k, targ
                                     vectors_override = NULL,
                                     extraction = "projected_ritz",
                                     refined_residual_estimates = NULL,
-                                    value_scale = NULL) {
+                                    value_scale = NULL, normalized = FALSE) {
   eig <- list(values = eigenvalues, vectors = eigenvectors)
   idx <- order_indices(eig$values, target)
   idx <- idx[seq_len(min(k, length(idx)))]
   values <- eig$values[idx]
   if (!is.null(vectors_override)) {
     # vectors_override columns follow `eigenvalues`, so reorder them together.
-    vectors <- vectors_override[, idx, drop = FALSE]
+    vectors <- if (identical(idx, seq_len(ncol(vectors_override)))) {
+      vectors_override
+    } else vectors_override[, idx, drop = FALSE]
     if (length(refined_residual_estimates) == length(eigenvalues)) {
       refined_residual_estimates <- refined_residual_estimates[idx]
     }
@@ -1119,8 +1165,10 @@ arnoldi_ritz_from_eigen <- function(op, eigenvalues, eigenvectors, V, m, k, targ
     vectors <- V[, seq_len(m), drop = FALSE] %*%
       eig$vectors[, idx, drop = FALSE]
   }
-  norms <- sqrt(colSums(Mod(vectors)^2))
-  vectors <- sweep(vectors, 2L, pmax(norms, .Machine$double.eps), `/`)
+  if (!normalized) {
+    norms <- sqrt(colSums(Mod(vectors)^2))
+    vectors <- sweep(vectors, 2L, pmax(norms, .Machine$double.eps), `/`)
+  }
 
   if (length(values) &&
       all(arnoldi_real_values(values, value_scale %||% 0))) {

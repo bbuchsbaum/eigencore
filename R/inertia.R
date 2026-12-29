@@ -257,8 +257,8 @@ inertia_normalize <- function(x, arg = "A") {
     storage.mode(x) <- "double"
   }
   if (!trusted) {
-    check <- .Call("eigencore_dense_finite_symmetric", x,
-                   100 * .Machine$double.eps, PACKAGE = "eigencore")
+    check <- .Call(eigencore_dense_finite_symmetric, x,
+                   100 * .Machine$double.eps)
     if (!isTRUE(check[[1L]])) {
       stop(arg, " has non-finite entries.", call. = FALSE)
     }
@@ -332,7 +332,7 @@ inertia_norm1 <- function(part) {
       # Both paths avoid an n x n abs() copy. Use a blocked sum on large
       # real matrices, with LAPACK handling overflow.
       value <- if (nrow(part$matrix) >= 512L) {
-        .Call("eigencore_dense_one_norm", part$matrix, PACKAGE = "eigencore")
+        .Call(eigencore_dense_one_norm, part$matrix)
       }
       value %||% norm(part$matrix, "O")
     } else {
@@ -407,7 +407,12 @@ inertia_context <- function(A, B = NULL) {
   ctx$kind <- kind
   ctx$generalized <- !is.null(b)
   ctx$complex <- FALSE
-  ctx$normA <- inertia_norm1(a)
+  ctx$normA <- if (identical(a$kind, "dense") && isFALSE(a$complex) &&
+                   inherits(A, "eigencore_operator") && identical(A$metadata$source, a$matrix)) {
+    operator_memoised_value(A, "dense_one_norm", inertia_norm1(a))
+  } else {
+    inertia_norm1(a)
+  }
   ctx$normB <- if (is.null(b)) 1 else inertia_norm1(b)
   ctx$factor <- NULL
   ctx$factorizations <- 0L
@@ -501,9 +506,8 @@ inertia_at <- function(ctx, s) {
     return(out)
   }
   if (identical(ctx$kind, "tridiagonal")) {
-    t <- .Call("eigencore_tridiagonal_inertia", as.double(ctx$d), as.double(ctx$e),
-               as.double(s), if (is.null(ctx$b)) NULL else as.double(ctx$b),
-               PACKAGE = "eigencore")
+    t <- .Call(eigencore_tridiagonal_inertia, as.double(ctx$d), as.double(ctx$e),
+               as.double(s), if (is.null(ctx$b)) NULL else as.double(ctx$b))
     out$ok <- TRUE
     out$neg <- t[["neg"]]
     out$zero <- t[["zero"]]
@@ -522,8 +526,7 @@ inertia_at <- function(ctx, s) {
   }
   if (identical(ctx$kind, "dense")) {
     t <- tryCatch(
-      .Call("eigencore_dense_symmetric_inertia", ctx$A, as.double(s), ctx$B,
-            PACKAGE = "eigencore"),
+      .Call(eigencore_dense_symmetric_inertia, ctx$A, as.double(s), ctx$B),
       error = function(e) e
     )
     if (inherits(t, "error")) {
@@ -558,9 +561,8 @@ inertia_at <- function(ctx, s) {
     return(out)
   }
   t <- tryCatch(
-    .Call("eigencore_simplicial_ldl_diagnostics", methods::slot(F, "p"),
-          methods::slot(F, "i"), methods::slot(F, "x"), methods::slot(F, "nz"),
-          PACKAGE = "eigencore"),
+    .Call(eigencore_simplicial_ldl_diagnostics, methods::slot(F, "p"),
+          methods::slot(F, "i"), methods::slot(F, "x"), methods::slot(F, "nz")),
     error = function(e) e
   )
   if (inherits(t, "error")) {
@@ -589,8 +591,7 @@ inertia_at <- function(ctx, s) {
 matrix_simplicial_ldl <- function(A, shift = 0, previous = NULL) {
   if (cholmod_bridge_available() && inherits(A, "dsCMatrix") &&
       (is.null(previous) || inherits(previous, "dCHMsimpl"))) {
-    return(.Call("eigencore_cholmod_ldl", A, as.double(shift), previous,
-                 PACKAGE = "eigencore"))
+    return(.Call(eigencore_cholmod_ldl, A, as.double(shift), previous))
   }
   if (is.null(previous)) {
     Matrix::Cholesky(A, LDL = TRUE, super = FALSE, perm = TRUE, Imult = -shift)
@@ -836,7 +837,7 @@ cholmod_bridge_available <- function() {
     return(cached)
   }
   ok <- isTRUE(tryCatch({
-    abi <- .Call("eigencore_cholmod_abi", PACKAGE = "eigencore")
+    abi <- .Call(eigencore_cholmod_abi)
     v <- Matrix::Matrix.Version()
     ss <- as.integer(strsplit(as.character(v$suitesparse), ".", fixed = TRUE)[[1L]])
     identical(as.integer(as.character(v$abi)), abi[[1L]]) &&
@@ -876,8 +877,7 @@ inertia_factor_cost <- function(ctx) {
       a <- if (cholmod_bridge_available()) {
         M <- if (is.null(ctx$B)) ctx$A else
           Matrix::forceSymmetric(methods::as(ctx$A + ctx$B, "CsparseMatrix"), uplo = "U")
-        tryCatch(.Call("eigencore_cholmod_analyze", methods::as(M, "CsparseMatrix"),
-                       PACKAGE = "eigencore"),
+        tryCatch(.Call(eigencore_cholmod_analyze, methods::as(M, "CsparseMatrix")),
                  error = function(e) NULL)
       }
       if (is.null(a) || !is.finite(a[["flops"]])) {

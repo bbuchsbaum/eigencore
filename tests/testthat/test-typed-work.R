@@ -83,6 +83,27 @@ test_that("typed work schema is stable and preserves legacy matvecs", {
   )))
 })
 
+test_that("default records stay independent across work contexts and solves", {
+  fit <- eig_partial(diag(c(5, 3, 1)), 2L)
+  first <- eigencore:::new_work_context(fit$plan)
+  second <- eigencore:::new_work_context(fit$plan)
+  first$counters$certification_operator_columns <- 17L
+  expect_identical(second$counters$certification_operator_columns, 0L)
+  expect_identical(eigencore:::new_work_context(fit$plan)$counters, second$counters)
+  finish <- function(context) {
+    eigencore:::finalize_work_record(fit, context, 0, 1, 1)
+  }
+  expect_identical(finish(first)$certification_operator_columns, 17L)
+  expect_identical(finish(second)$certification_operator_columns,
+                   fit$work$certification_operator_columns)
+
+  fit$state_transition$reason$message <- "changed by the caller"
+  again <- solve(fit$plan, reuse = "basis_only")
+  expect_identical(again$state_transition$reuse, "basis_only")
+  expect_identical(again$state_transition$reason$message, "no restart state supplied")
+  expect_identical(solve(fit$plan)$state_transition, eigencore:::new_state_transition())
+})
+
 test_that("Lanczos callback work separates solve and certification exactly", {
   set.seed(11)
   counted <- counted_operator(diag(seq(60, 1)), operator_id = "work-lanczos")
@@ -231,4 +252,23 @@ test_that("metric and preconditioner work agrees with independent counters", {
   expect_identical(record$preconditioner_calls, preconditioner_calls)
   expect_identical(record$preconditioner_columns, preconditioner_columns)
   expect_true(record$complete)
+})
+
+test_that("a native complex residual block adds to the optional norm estimate", {
+  # The residual lies between the cheap lower and upper bound cutoffs.
+  # The nonsymmetric norm search needs all 24 steps on this spectrum.
+  n <- 64L
+  A <- Matrix::sparseMatrix(i = c(seq_len(n), 1L), j = c(seq_len(n), n),
+                            x = c(seq_len(n), 1))
+  op <- as_operator(A)
+  X <- diag(n)[, 1:2] + 0i
+  X[n, ] <- 2e-8i
+  context <- eigencore:::new_work_context(list())
+  cert <- eigencore:::with_work_context(context,
+    eigencore:::certify_general_eigen_operator(op, c(1, 2), X))
+  expect_false(cert$passed)
+  expect_match(cert$norm_source, "lanczos")
+  expect_equal(context$counters$certification_operator_block_calls, 1L + 24L)
+  expect_equal(context$counters$certification_operator_columns, 2L + 24L)
+  expect_equal(context$counters$certification_adjoint_columns, 23L)
 })

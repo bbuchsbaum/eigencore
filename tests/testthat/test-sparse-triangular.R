@@ -83,7 +83,7 @@ test_that("block substitution respects budgets and declines larger cycles or tie
   good <- eigencore:::sparse_triangular(eigen_problem(A), 3L, 2L)
   good[[3L]][, 1] <- 1
   p <- plan_solver(eigen_problem(A), 3L)
-  expect_null(eigencore:::solve_sparse_triangular(p, good))
+  expect_null(eigencore:::solve_block_triangular(p, good))
 })
 
 test_that("source and sink conjugate blocks have the correct sparse supports", {
@@ -115,8 +115,8 @@ test_that("source and sink conjugate blocks have the correct sparse supports", {
 })
 
 test_that("invalid CSC pointers cannot reach triangular substitution", {
-  probe <- function(i, p) .Call("eigencore_csc_triangular", i, p, c(1, 2),
-                               1L, 0L, 2L, PACKAGE = "eigencore")
+  probe <- function(i, p) .Call(eigencore:::eigencore_csc_triangular, i, p, c(1, 2),
+                               1L, 0L, 2L)
   expect_error(probe(0:1, c(0L, 3L, 2L)), "pointers")
   expect_error(probe(0:1, c(0L, -1L, 2L)), "pointers")
   expect_error(probe(c(1L, 0L), c(0L, 2L, 2L)), "index")
@@ -172,9 +172,61 @@ test_that("complex sparse certificates measure the submitted vector on either si
   U[8:17, ] <- V[1:10, c(1L, 2L, 2L)]
   expect_equal(eigencore:::ritz_overlap(U, U, TRUE), Conj(t(U)) %*% U)
   expect_equal(eigencore:::ritz_overlap(U, U), t(U) %*% U)
-  expect_error(.Call("eigencore_csc_ritz_norms", 1:2, 0:2, c(1, 2),
-                     c(2L, 2L), vals, V[1:2, ], FALSE, PACKAGE = "eigencore"),
+  expect_error(.Call(eigencore:::eigencore_csc_ritz_norms, 1:2, 0:2, c(1, 2),
+                     c(2L, 2L), vals, V[1:2, ], FALSE),
                "row indices")
+})
+
+test_that("sparse certificates retain isolated entries and last-row conjugacy differences", {
+  n <- 521L
+  j <- seq_len(n)
+  down <- c(j[-1L], 1L)
+  up <- c(n, j[-n])
+  A <- Matrix::sparseMatrix(i = c(j, down), j = rep(j, 2L),
+                            x = rep(c(2, -1), each = n))
+  op <- as_operator(A)
+  lambda <- c(2 + 1i, 2 - 1i)
+  v <- complex(length.out = n, real = -0, imaginary = 0)
+  v[c(8L, 9L, 16L, 17L)] <- c(1i, 1, -2i, 3)
+  V <- unname(cbind(v, Conj(v)))
+  for (delta in c(0i, 3i, -2 + 0i)) {
+    V[n, 2L] <- delta
+    expect_equal(eigencore:::ritz_overlap(V, V, TRUE), Conj(t(V)) %*% V)
+    expect_equal(eigencore:::ritz_overlap(V, V), t(V) %*% V)
+    for (left in c(FALSE, TRUE)) {
+      AV <- 2 * V - V[if (left) down else up, ]
+      R <- AV - sweep(V, 2L, lambda, "*")
+      for (scale in c(2^-600, 1, 2^600)) {
+        a <- eigencore:::general_ritz_norms(op, lambda, V * scale, left)
+        expect_equal(a$vectors / scale, sqrt(colSums(Mod(V)^2)))
+        expect_equal(a$applied / scale, sqrt(colSums(Mod(AV)^2)))
+        expect_equal(a$residuals / scale, sqrt(colSums(Mod(R)^2)))
+      }
+    }
+  }
+
+  # A nonzero component can be smaller than the least normal double.
+  # Multiplying by another column makes a dropped term visible.
+  x <- y <- matrix(0i, n, 1L)
+  x[512L] <- 2^1022
+  y[512L] <- (2^-1023) * 1i
+  if (Im(y[512L]) > 0) {
+    expect_equal(eigencore:::ritz_overlap(x, y)[1L], .5i)
+  }
+})
+
+test_that("sparse symmetry checks every column before rejecting a missing transpose", {
+  symmetric <- function(i, x = rep(1, length(i))) {
+    .Call(eigencore:::eigencore_csc_is_symmetric, i, c(0L, 1L, 1L, 3L), x, c(3L, 3L),
+          0)
+  }
+  # A[2,1] has no transpose partner. An empty column separates the two runs.
+  expect_false(symmetric(c(1L, 0L, 1L)))
+  expect_error(symmetric(c(1L, 0L, 0L)), "strictly increasing")
+  expect_error(symmetric(c(1L, 2L, 1L)), "strictly increasing")
+  expect_error(symmetric(c(1L, -1L, 1L)), "row indices")
+  expect_false(symmetric(c(1L, 0L, 1L), c(0, 0, Inf)))
+  expect_true(symmetric(c(1L, 0L, 1L), c(0, -0, 0)))
 })
 
 test_that("sparse symmetry compares implicit and stored zeros at the relative tolerance", {
@@ -187,6 +239,83 @@ test_that("sparse symmetry compares implicit and stored zeros at the relative to
     expect_false(eigencore:::is_square_symmetric(M))
     expect_false(eigencore:::is_square_symmetric(Matrix::t(Matrix::drop0(M))))
   }
+})
+
+test_that("closed right blocks can exclude a cyclic complement by its squared norm", {
+  # The cycle has one large edge. Its one-norm exceeds every wanted
+  # modulus, but each path of length two contains a small edge.
+  n <- 541L
+  A <- Matrix::sparseMatrix(
+    i = c(1, 2, 1, 2, 3, 5:n, 4, 1), j = c(1, 1, 2, 2, 3, 4:n, n),
+    x = c(4, 2, -2, 4, -5, 12, rep(0.05, n - 4L), 0.1)
+  )
+  set.seed(814)
+  perm <- sample.int(n)
+  M <- A[perm, perm]
+  for (case in list(list(largest_magnitude(), c(-5, 4 + 2i, 4 - 2i)),
+                    list(largest_real(), c(4 + 2i, 4 - 2i)),
+                    list(smallest_real(), -5), list(smallest_imaginary(), 4 - 2i))) {
+    k <- length(case[[2L]])
+    fit <- eig_partial(M, k, case[[1L]], left_vectors = "none")
+    proof <- fit$certificate$completeness
+    expect_identical(proof$method, "closed_block_bound")
+    expect_identical(proof$closed_block_size, 3L)
+    expect_identical(fit$certificate$target_completeness, "exact")
+    expect_true(fit$certificate$passed)
+    expect_lt(proof$complement_bound, 1)
+    expect_gte(proof$complement_bound, sqrt(12 * 0.05))
+    expect_equal(sort(fit$values), sort(case[[2L]]))
+    expect_true(all(fit$vectors[perm > 3L, ] == 0))
+    expect_equal(fit$work$certification_operator_columns, k)
+    expect_identical(fit$work$operator_columns, 0L)
+    replay <- solve(unserialize(serialize(fit$plan, NULL)))
+    expect_identical(replay$values, fit$values)
+    expect_identical(replay$vectors, fit$vectors)
+  }
+  P <- eigen_problem(A, target = largest_magnitude())
+  expect_match(plan_solver(P, 3L, left_vectors = "compute")$method, "Arnoldi")
+  expect_match(plan_solver(P, 3L, left_vectors = "none", maxit = 7L)$method, "Arnoldi")
+  # A cycle near the selection boundary defeats either bound. Changing
+  # the support of a candidate block must also force reconsideration.
+  A[cbind(c(5:n, 4L), 4:n)] <- sqrt(20) * (1 - 1e-12)
+  expect_match(plan_solver(eigen_problem(A, target = largest_magnitude()), 3L,
+                           left_vectors = "none")$method, "Arnoldi")
+  B <- M
+  B[which(perm == 5L), which(perm == 1L)] <- 0.125
+  expect_null(eigencore:::sparse_closed_blocks(
+    eigen_problem(B, target = largest_magnitude()), 3L, 1L
+  ))
+})
+
+test_that("sparse residuals include every reached row and every submitted column", {
+  n <- 1051L
+  A <- Matrix::sparseMatrix(i = c(4L, 8L, 20L, 21L, 4L, 8L, 20L, 21L, 99L),
+                             j = c(rep(4L, 4), rep(8L, 4), 99L),
+                             x = c(1, 2, 3, -4, 2, 1, -3, 4, 7), dims = c(n, n))
+  V <- matrix(0i, n, 4)
+  V[c(4, 8), 1] <- c(1+1i, 1+1i)
+  V[, 2] <- Conj(V[, 1])
+  V[99, 2] <- 1e-4i
+  V[1, 3] <- 2i
+  lambda <- c(3+1i, 3-1i, 0, 1)
+  op <- as_operator(A)
+  norms <- eigencore:::general_ritz_norms(op, lambda, V)
+  AV <- as.matrix(A) %*% V
+  expect_equal(norms$residuals, sqrt(colSums(Mod(AV - sweep(V, 2, lambda, "*"))^2)))
+  expect_equal(norms$vectors, sqrt(colSums(Mod(V)^2)))
+  expect_equal(norms$applied, sqrt(colSums(Mod(AV)^2)))
+  expect_equal(eigencore:::ritz_overlap(V, V, TRUE), Conj(t(V)) %*% V)
+  expect_equal(eigencore:::ritz_overlap(V, V[, 2:3], FALSE), t(V) %*% V[, 2:3])
+})
+
+test_that("CSC moment screening distinguishes non-finite entries from overflow", {
+  M <- Matrix::sparseMatrix(i = 1:3, j = c(1, 1, 2), x = c(1, 2, 3), dims = c(3, 3))
+  for (x in c(NA_real_, NaN, -Inf, Inf)) {
+    M@x[2] <- x
+    expect_error(as_operator(M), "NA, NaN, or Inf")
+  }
+  M@x[2] <- 2^700
+  expect_equal(as_operator(M)$metadata$frobenius_norm, 2^700)
 })
 
 test_that("one-shot substitution does one pass and leaves a replayable plan", {
@@ -227,7 +356,7 @@ test_that("a recognised matrix still uses Arnoldi if one-shot substitution fails
   testthat::local_mocked_bindings(
     sparse_triangular = function(problem, k, sides) {
       calls <<- c(calls, sides)
-      p$controls$two_by_two_blocks
+      list(p$controls$two_by_two_blocks, p$controls$block_values, NULL, NULL)
     }, .package = "eigencore"
   )
   set.seed(142)
@@ -255,4 +384,71 @@ test_that("an unsuccessful substitution uses the frozen Arnoldi fallback", {
   expect_true(fit$certificate$passed)
   expect_true(fit$certificate$target_completeness %in% c("probed", "repaired"))
   expect_lt(max(abs(sort(Mod(fit$values)) - c(sqrt(20), sqrt(20), 6, 7))), 1e-8)
+})
+
+test_that("only opposite-signed return paths tighten the complement bound", {
+  # The first pair is closed. The second feeds the first and has
+  # column sums of at least 4.5, above the requested modulus sqrt(20).
+  # Its eigenvalues are 3 +/- 1.5i, or 4.5 and 1.5 after one sign change.
+  n <- 543L
+  A <- Matrix::sparseMatrix(
+    i = c(1, 2, 1, 2, 3, 4, 3, 4, 1), j = c(1, 1, 2, 2, 3, 3, 4, 4, 3),
+    x = c(4, 2, -2, 4, 3, 1.5, -1.5, 3, 0.25), dims = c(n, n)
+  )
+  set.seed(52412)
+  p <- sample.int(n)
+  for (s in 2^c(-180, 0, 180)) {
+    M <- s * A[p, p]
+    ans <- eig_partial(M, 2L, largest_magnitude(), left_vectors = "none")
+    proof <- ans$certificate$completeness
+    expect_true(ans$certificate$passed)
+    expect_identical(proof$method, "closed_block_bound")
+    expect_equal(sort(ans$values / s), c(4 - 2i, 4 + 2i))
+    expect_gte(proof$complement_bound / s, Mod(3 + 1.5i))
+    expect_lt(proof$complement_bound / s, sqrt(20))
+    expect_equal(solve(ans$plan)$values, ans$values)
+  }
+  A[3, 4] <- 1.5
+  M <- A[p, p]
+  P <- eigen_problem(M, target = largest_magnitude())
+  expect_null(eigencore:::sparse_closed_blocks(P, 2L, 1L))
+  ans <- eig_partial(M, 2L, largest_magnitude(), left_vectors = "none")
+  expect_true(ans$certificate$passed)
+  expect_equal(Mod(ans$values), c(4.5, sqrt(20)))
+})
+
+test_that("sparse symmetry distinguishes row inversions from column boundaries", {
+  # Adjacent columns can repeat an index or decrease it. Gaps of empty
+  # columns must count as one transition even if the pointers repeat.
+  sym <- function(i, p, x, tol = 0) {
+    n <- length(p) - 1L
+    .Call(eigencore:::eigencore_csc_is_symmetric, i, p, x, c(n, n), tol)
+  }
+  for (nz in c(255L, 256L, 257L, 263L, 264L)) {
+    i <- c(seq_len(nz - 2L), 0L, 1L)
+    p <- c(rep(0L, 4L), rep(nz - 2L, nz), nz)
+    x <- rep(1, nz)
+    expect_false(sym(i, p, x))
+    expect_true(sym(i, p, x * 0))
+    # The last column is invalid even though the first nonzero
+    # column has an asymmetric entry.
+    for (end in list(c(0L, 0L), c(1L, 0L))) {
+      bad <- c(i[seq_len(nz - 2L)], end)
+      expect_error(sym(bad, p, x), "strictly increasing")
+    }
+    expect_false(sym(i, p, replace(x, nz, Inf), 1))
+    expect_false(sym(i, p, replace(x, 1L, NaN), 1))
+  }
+})
+
+test_that("sparse symmetry uses the largest magnitude even in the short tail", {
+  for (n in 256:264) {
+    j <- seq_len(n)
+    x <- rep(1, n)
+    x[n] <- -2^27
+    A <- Matrix::sparseMatrix(i = c(j, 2L), j = c(j, 1L), x = c(x, 2))
+    expect_true(eigencore:::is_square_symmetric(A))
+    A[2, 1] <- 2 + 2^-50
+    expect_false(eigencore:::is_square_symmetric(A))
+  }
 })
